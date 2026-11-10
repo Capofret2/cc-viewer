@@ -31,6 +31,19 @@ from instance import ACCOUNTS, ALIAS_ONLY, API, CALL, DATA, GPT, GUEST_DATA, HOS
 
 CWD = hostfs.Path(str(GUEST_DATA / ".usage_cwd"))
 WAIT_SECS = 40   # 从打开界面到看到用量，最多等这么久
+CLI_EXITED = "__ccv_usage_cli_exited__"   # CLI 退出以后窗格里打出的标记（见 probe）
+# 不是出错原因的两样：bash -i 自己的抱怨和退出时打的 exit，启动脚本写给终端用户的指路（这里本来就在网页上）
+EXIT_NOISE = re.compile(r"cannot set terminal process group|no job control in this shell|^\s*exit\s*$")
+LAUNCH_HINT = re.compile(r"\s*Claude Code 请在网页上用[:：]\s*\S+")
+
+
+def exit_reason(alias: str, screen: str) -> str:
+    """CLI 还没显示用量就退出了，报给用户的话：屏幕上标记前面它自己说的最后几行。"""
+    head, _, tail = screen.partition(CLI_EXITED)
+    said = [LAUNCH_HINT.sub("", ln).strip() for ln in head.splitlines() if not EXIT_NOISE.search(ln)]
+    said = [ln for ln in said if ln]
+    code = tail.split()[0] if tail.split() else "未知"
+    return f"{alias} 打不开，这次刷新不了额度：" + (" / ".join(said[-4:]) or f"它一启动就退出了（退出码 {code}），没有留下说明")
 
 
 async def tmux(*args: str) -> str:
@@ -203,7 +216,9 @@ async def probe(alias: str, quota_dir: Path, source: str = "usage") -> dict:
     other = f'echo "~/.bashrc 里没有 {alias} 这个别名" >&2; exit 127' if ALIAS_ONLY else f"{conf}claude"
     run = f'if [ "$(type -t {alias})" = alias ]; then {alias}; else {other}; fi'
     await tmux("new-session", "-d", "-s", name, "-x", "160", "-y", "50", "-c", str(CWD),
-               f"CC_VIEWER_LAUNCH=1 bash -i -c {shlex.quote(env + run)}")
+               # CLI 一退出 tmux 会话就没了，抓屏只拿到空的，报错原文也跟着没了，还要干等到超时：
+               # 退出后打个标记、窗格多留一会儿，下面看到标记就报；窗格由 finally 收掉，sleep 只是查看器中途没了时的兜底
+               f"CC_VIEWER_LAUNCH=1 bash -i -c {shlex.quote(env + run)}; echo {CLI_EXITED} $?; sleep {WAIT_SECS + 20}")
     screen, sent, t0 = "", False, time.monotonic()
     try:
         while time.monotonic() - t0 < WAIT_SECS:
@@ -216,6 +231,8 @@ async def probe(alias: str, quota_dir: Path, source: str = "usage") -> dict:
                 break
             if "trust" in low and "folder" in low:   # 「信任这个文件夹吗」是安全确认，不替用户答，停下来报给用户
                 raise RuntimeError(f"{alias} 还没信任 {CWD}：请{CALL}在终端里进这个目录运行一次 {alias}，自己确认信任后再刷新")
+            if CLI_EXITED in screen:   # 再等也等不来面板，当场把它说的话报出去
+                raise RuntimeError(exit_reason(alias, screen))
             if not sent and "❯" in screen:
                 await tmux("send-keys", "-t", name, "/usage")
                 await asyncio.sleep(0.5)

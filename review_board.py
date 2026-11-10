@@ -6,6 +6,26 @@ def ws_from_result(text):
     return None
 
 
+def ws_all(text):
+    return []
+
+
+def transcript_ws(path):
+    return []
+
+
+def sibling(ws):
+    return None
+
+
+def has_history(ws, run_as=None):
+    return False
+
+
+def summary(ws_path, run_as=None):
+    raise FileNotFoundError("开源版不含审稿看板")
+
+
 def board(ws_path, run_as=None):
     raise FileNotFoundError("开源版不含审稿看板")
 

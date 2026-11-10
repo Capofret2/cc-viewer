@@ -1,7 +1,7 @@
 // 花费：单价、账本、余额在服务器上都按「点」存，界面上一律换成人民币写（FEN 换成分，yuan 再写成元）。气泡头部写这次请求花了几分，
 // 各处会话标题前写这个会话一共花了几分；写的都是余额实际扣掉的钱，免费、折扣免掉的和预定付掉的在悬停的分项卡片里（见下面的 callCharge、vSplit）。
 // 不写成 5 小时额度的百分之几：关掉计费标记时，同样的 token 只扣一半 5 小时额度，周额度却照扣，
-// 点数和 5 小时额度对不上（见 FITTING.md）。
+// 点数和 5 小时额度对不上。
 // 单价是服务器 points_rates.json 里的（取配置时拿到）：各模型每百万 token 算几个点，输入、缓存写入、缓存命中、
 // 输出各一个。表里没有的模型（还没拟合过）不算花费
 const { reactive, ref, watch } = Vue;
@@ -28,10 +28,16 @@ export function setRates(r) {
 
 // 模型名后面可能带日期或 [1m]：取最长的前缀匹配。号自己有一套价的（中转号，服务器 rates.billing_model）先查「模型@account=号」。
 // 返回用的是单价表里哪一条，价目表要靠它认出号自己的价、把同一条价的几个号并成一行
+// 号自己配了价的（单价表里有「…@account=号」的行），回包里不管是哪个模型都只查这个号的价：没有就是没有单价，
+// 不按同名模型退回订阅号的单价（同服务器 rates.billing_model：这种号的回包里可能出现别的模型名）
+const ownPriced = account => !!account && Object.keys(rates).some(k => k.endsWith(`@account=${account}`));
 export function rateKey(model, account) {
   const tagged = `${(model || '').split('[')[0]}@account=${account}`;
   if (account && rates[tagged]) return tagged;
-  return Object.keys(rates).filter(k => (model || '').startsWith(k)).sort((a, b) => b.length - a.length)[0] || null;
+  if (ownPriced(account)) return null;
+  const own = (model || '').includes('@account=');   // 服务器给的汇总按「模型@account=号」分：只在号自己的价里找
+  return Object.keys(rates).filter(k => (model || '').startsWith(k) && k.includes('@account=') === own)
+    .sort((a, b) => b.length - a.length)[0] || null;
 }
 function rateOf(model, account) {
   const k = rateKey(model, account);
@@ -63,6 +69,12 @@ function missingHourRate(use, model, account, r) {
 // 一次请求花了几点：use 是 {in, cw, cr, out}；这个模型没有单价就是 null
 export function callPoints(use, model, account, mid) {
   const r = tiered(rateOf(model, account), use);
+  if (use && !r) {
+    // 模型没有单价，但平台实扣到了：照实扣写；实扣没到就是 null，气泡上写「单价未知 · 等实扣」（callUnpriced）
+    if ('charge_yuan' in use) return use.charge_yuan * (100 / FEN);
+    const actual = callPrices.get(mid);
+    if (actual && actual.account === account && !actual.estimated && actual.yuan != null) return actual.yuan * (100 / FEN);
+  }
   if (!use || !r) return null;
   if ('charge_yuan' in use && r.yuan) return use.charge_yuan * r.yuan;
   const actual = callPrices.get(mid);
@@ -91,7 +103,12 @@ export function callEstimated(use, model, account, mid) {
   if (use && 'estimated_calls' in use) return use.estimated_calls > 0;
   return !value || value.account !== account || value.estimated || value.yuan == null;
 }
-const spentEstimated = spent => Object.values(spent || {}).some(use => use.estimated_calls > 0);
+// 号的单价表里没有这个模型、平台实扣也还没到：先不收钱，气泡上写「单价未知 · 等实扣」，到了换成实扣
+export function callUnpriced(use, model, account, mid) {
+  return !!use && ownPriced(account) && !rateOf(model, account) && callPoints(use, model, account, mid) == null;
+}
+// 还有单价未知、等实扣的（服务器 use.unpriced_calls）也算预估：总数里少了这几次
+const spentEstimated = spent => Object.values(spent || {}).some(use => use.estimated_calls > 0 || use.unpriced_calls > 0);
 
 // 气泡头部：几分
 export const callText = (use, model) => {
@@ -210,46 +227,132 @@ export function callCharge(p0, mid, ts) {
   const p = p0 * (1 - freeOf(mid, ts)), f = coveredOf(mid);
   return { pay: p, red: p * (1 - f), blue: p * f, free: p0 - p, why: '特惠或折扣免掉' };
 }
-// 分项卡片里的字：一项一行，不到 0.05 分的不写；有免掉的就在最前面写全价，几项加起来对得上。
+// 分项卡片的内容（SplitPop 照它排版）：{ full 按单价全价, rows 各项 [{label, value, free}], notes 出错说明 }，
+// 一项一行，不到 0.05 分的不写；有免掉的才写全价，写在最上面、底下各项加起来对得上。一项都没有、也没有说明就是 null（不弹卡片）。
+// 气泡头上的再由 item-row.js 补上 usage（缓存写入、命中、输出各多少 token、按单价各几分）和 meta（账号、峰谷）。
 // full 给 null 就不写全价（余额看板那种按花钱算的，下单付的预定不是调用的全价）；blueLabel 换掉「由预定付掉」的说法
 export function chargeSplit(c, fmt = fen, blueLabel = '由预定付掉') {
-  const rows = [['照常扣钱', Math.max(0, c.red - (c.remote || 0))], ['远端费用，本地不重复扣费', c.remote || 0], [blueLabel, c.blue], [c.why, c.free]].filter(([, p]) => p * FEN >= 0.05);
+  const rows = [['照常扣钱', Math.max(0, c.red - (c.remote || 0))], ['远端费用，本地不重复扣费', c.remote || 0], [blueLabel, c.blue], [c.why, c.free, true]]
+    .filter(([, p]) => p * FEN >= 0.05).map(([label, p, free]) => ({ label, value: fmt(p), free: !!free }));
   const full = c.full === undefined ? c.pay + c.free : c.full;
-  if (full != null && c.free * FEN >= 0.05) rows.unshift(['按单价全价', full]);
-  return rows.map(([label, p]) => `${label} ${fmt(p)}`).concat(c.error ? [c.error] : []).join('\n');
+  const notes = c.error ? String(c.error).split('\n').filter(Boolean) : [];
+  if (!rows.length && !notes.length) return null;
+  return { full: full != null && c.free * FEN >= 0.05 ? fmt(full) : '', rows, notes };
 }
 
-// 分项卡片：v-split="字"，有鼠标的设备悬停立刻浮出，手机上点一下浮出、再点或点别处收起（点到的这下不再交给外面，
-// 免得侧边栏这类一点就打开会话的行抢走）。不用 title（停一会儿才冒，界面上不用）。
-// 卡片只有一张，由 index.html 最底下的 .split-pop 画、position: fixed，不会被侧边栏、表格这些会裁剪的容器挡住
-export const splitPop = reactive({ text: '', x: 0, top: 0, bottom: 0 });
+// 分项卡片：v-split="chargeSplit 给的内容"，有鼠标的设备悬停立刻浮出，手机上点一下浮出、再点或点别处收起（点到的这下不再交给外面，
+// 免得别的一点就有动作的行抢走）。不用 title（停一会儿才冒，界面上不用）。
+// v-split.hover：只在有鼠标时悬停浮出，触屏上点它不弹卡片、照常交给外面（侧边栏会话卡片上的花费，用户要求手机上点哪儿都是进会话）。
+// 卡片只有一张，由 index.html 最底下的 <split-pop> 画、position: fixed，不会被侧边栏、表格这些会裁剪的容器挡住。
+// 卡片开着时数字挂 .split-open（数字左边的小三角转向，告诉人卡片是它的）
+export const splitPop = reactive({ card: null, x: 0, top: 0, bottom: 0 });
 const canHover = matchMedia('(hover: hover)').matches;
-let popEl = null;
+let popEl = null, hideTimer = 0;
 function popAt(el) {
+  clearTimeout(hideTimer);
   const r = el.getBoundingClientRect();
-  // 卡片最宽 300px、以数字为中心，靠屏幕边时往里挪，不顶出去
-  Object.assign(splitPop, { text: el._split, x: Math.min(Math.max(r.left + r.width / 2, 158), innerWidth - 158), top: r.top, bottom: r.bottom });
+  if (popEl && popEl !== el) popEl.classList.remove('split-open');
+  el.classList.add('split-open');
+  Object.assign(splitPop, { card: el._split, x: r.left + r.width / 2, top: r.top, bottom: r.bottom });
   popEl = el;
 }
-function popHide() { splitPop.text = ''; popEl = null; }
+function popHide() {
+  clearTimeout(hideTimer);
+  popEl?.classList.remove('split-open');
+  splitPop.card = null; popEl = null;
+}
+// 鼠标从一个花费挪到挨着的另一个（工作过程那一列）：晚一点再收，下一个接上的话卡片不收不弹、直接挪过去换内容
+const popLeave = () => { clearTimeout(hideTimer); hideTimer = setTimeout(popHide, 90); };
 document.addEventListener('click', e => { if (popEl && !popEl.contains(e.target)) popHide(); }, true);
 addEventListener('scroll', () => popEl && popHide(), true);   // 卡片是按数字当时的位置放的，一滚就对不上了
 export const vSplit = {
-  mounted(el, { value }) {
+  mounted(el, { value, modifiers }) {
     el._split = value;
     el.addEventListener('mouseenter', () => { if (canHover && el._split) popAt(el); });
-    el.addEventListener('mouseleave', () => { if (canHover && popEl === el) popHide(); });
+    el.addEventListener('mouseleave', () => { if (canHover && popEl === el) popLeave(); });
     el.addEventListener('click', e => {
-      if (canHover || !el._split) return;
+      if (canHover || modifiers.hover || !el._split) return;
       e.stopPropagation();
       if (popEl === el) popHide(); else popAt(el);
     });
   },
   updated(el, { value }) {
     el._split = value;
-    if (popEl === el) value ? (splitPop.text = value) : popHide();
+    if (popEl === el) value ? (splitPop.card = value) : popHide();
   },
   beforeUnmount(el) { if (popEl === el) popHide(); },
+};
+
+// 分项卡片本身（index.html 底下一张）。排成几段，段与段之间一道细线：
+// 最上面「按单价全价」（有免掉的才有），下面各项名目靠左、金额靠右，免掉的那项灰一点；
+// 气泡头上的再接一段「用量」（缓存写入、命中、输出：token 数和按单价的几分各一列），最后一行灰字写账号、峰谷，出错说明写在最底下。
+// 动画：出现时从数字那边轻轻放大淡入，收起时缩回去淡出；开着时换了内容（挪到别的花费、数变了）卡片尺寸平滑过渡、内容淡入，位置也滑过去。
+// 放在数字上面，上面放不下才放下面；左右按量出来的宽度往里挪，不顶出窗口
+const POP_GAP = 8, POP_EDGE = 8;
+export const SplitPop = {
+  data: () => ({ pop: splitPop, last: null, ver: 0, sig: '', w: 0, h: 0 }),
+  computed: {
+    // 有内容的几段，按顺序：主会话和分身子会话各多少（侧边栏主会话那行才有，SpentPts 的 kids）、全价、扣费各项、用量、账号峰谷、出错说明
+    secs() {
+      const c = this.last;
+      if (!c) return [];
+      return [c.parts?.length && 'parts', c.full && 'full', c.rows.length && 'rows', c.usage?.length && 'usage', c.meta?.length && 'meta', c.notes.length && 'notes'].filter(Boolean);
+    },
+    below() { return this.h > 0 && this.pop.top - POP_GAP - this.h < POP_EDGE && this.pop.bottom + POP_GAP + this.h <= innerHeight - POP_EDGE; },
+    style() {
+      const half = (this.w || 240) / 2;
+      const x = Math.min(Math.max(this.pop.x, half + POP_EDGE), innerWidth - half - POP_EDGE);
+      return { left: `${x}px`, top: `${this.below ? this.pop.bottom + POP_GAP : this.pop.top - POP_GAP}px` };
+    },
+  },
+  watch: {
+    'pop.card': {
+      // 换内容之前先量一下旧尺寸（flush: 'pre'），换完再量新的、从旧尺寸过渡过去
+      handler(card) {
+        if (!card) return;
+        const sig = JSON.stringify(card);
+        if (sig === this.sig) return;
+        const box = this.$refs.box, old = this.last && box ? box.getBoundingClientRect() : null;
+        this.sig = sig; this.last = card;
+        if (old) this.ver++;   // 开着时换了内容：换一把 key，新内容淡入
+        this.$nextTick(() => this.measure(old));
+      },
+      flush: 'pre',
+    },
+  },
+  methods: {
+    measure(old) {
+      const box = this.$refs.box;
+      if (!box) return;
+      box.getAnimations?.().forEach(a => a.id === 'sp-size' && a.cancel());
+      const r = box.getBoundingClientRect();
+      this.w = r.width; this.h = r.height;
+      if (!old || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (Math.abs(old.width - r.width) < 1 && Math.abs(old.height - r.height) < 1) return;
+      const a = box.animate([{ width: `${old.width}px`, height: `${old.height}px` }, { width: `${r.width}px`, height: `${r.height}px` }],
+        { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+      a.id = 'sp-size';
+    },
+    // 收起的动画播完：下次弹出是新的一张，不从这次的尺寸过渡
+    gone() { if (!this.pop.card) { this.last = null; this.sig = ''; } },
+    zeroLead,
+  },
+  // 整张卡片是一个三列的网格（名目、token 数、金额），各段的金额都落在最右那一列、右边对齐；扣费那几行没有 token 数，名目占前两列。
+  // 段与段之间一道细线（.sp-hr），只画在两段中间
+  template: `<Transition name="sp" @after-leave="gone"><div v-if="pop.card && last" ref="box" class="split-pop" :class="{ below }" :style="style">
+    <div class="sp-body" :key="ver"><template v-for="(s, k) in secs" :key="s"><i v-if="k" class="sp-hr"></i>
+      <template v-if="s === 'full'"><span class="sp-k sp-wide sp-dim">按单价全价</span><span class="sp-v sp-dim"><i
+        class="pts-zero">{{ zeroLead(last.full)[0] }}</i>{{ zeroLead(last.full)[1] }}</span></template>
+      <template v-else-if="s === 'parts'"><template v-for="r in last.parts" :key="r.label"><span class="sp-k sp-wide">{{ r.label }}</span><span
+        class="sp-v sp-pay"><i class="pts-zero">{{ zeroLead(r.value)[0] }}</i>{{ zeroLead(r.value)[1] }}</span></template></template>
+      <template v-else-if="s === 'rows'"><template v-for="r in last.rows" :key="r.label"><span class="sp-k sp-wide" :class="{ 'sp-dim': r.free }">{{ r.label }}</span><span
+        class="sp-v" :class="r.free ? 'sp-dim' : 'sp-pay'"><i class="pts-zero">{{ zeroLead(r.value)[0] }}</i>{{ zeroLead(r.value)[1] }}</span></template></template>
+      <template v-else-if="s === 'usage'"><span class="sp-title">用量 · 按单价</span><template v-for="u in last.usage" :key="u.label"><span
+        class="sp-k">{{ u.label }}</span><span class="sp-n">{{ u.n }}</span><span class="sp-v sp-dim"><template v-if="u.p"><i
+        class="pts-zero">{{ zeroLead(u.p)[0] }}</i>{{ zeroLead(u.p)[1] }}</template><i v-else class="pts-zero">–</i></span></template></template>
+      <span v-else-if="s === 'meta'" class="sp-line sp-dim">{{ last.meta.join(' · ') }}</span>
+      <template v-else><span v-for="n in last.notes" :key="n" class="sp-line sp-note">{{ n }}</span></template>
+    </template></div></div></Transition>`,
 };
 // 按花钱算的总数（余额看板、用户管理按最近用量排序用）：r 是 {all, paid, blue, bought}，和上面 bought 那种写法加起来一样
 export function spentMoney(r) {
@@ -261,7 +364,7 @@ export function spentMoney(r) {
 // bought（点数）给了就是按花钱算（余额看板、用户管理里每个人最近 N 分钟）：预定下了单钱就花掉了，
 // 这时写的是照常扣钱的 + 这段时间下单付的预定，预定付掉的那些调用不再算（钱下单时已经算过）
 // stack：最近会话、标签下拉、全部会话的卡片上，数固定在标题右上角（.pts-stack 是右浮动，写在标题文字前面，标题绕着它排）
-// bare：不写「元」、只留到分，只写数（简洁模式侧边栏的会话底下那行，接在几分钟前后面，省地方）
+// bare：不写「元」、只留到分，只写数（简洁模式侧边栏的会话底下那行，接在几分钟前后面，省地方）；分项卡片只悬停浮出，手机上点它照常进会话
 // 底下那排的花费小标签：两位有效数字，一百元以上不留小数，数后面写 ¥（和对话里气泡头一样）
 export function chipYuan(points) {
   const y = points * FEN / 100;
@@ -269,25 +372,56 @@ export function chipYuan(points) {
   return (y >= 99.5 ? String(Math.round(y)) : y.toPrecision(2)) + '¥';
 }
 
+// 两份按模型的用量（{模型: {字段: 数}}）加在一起，返回新的一份，原来的两份不动（SpentPts 的 kids 合进自己的）
+function addUse(a, b) {
+  const out = {};
+  for (const u of [a, b]) for (const [model, use] of Object.entries(u || {})) {
+    const t = out[model] ||= {};
+    for (const [key, v] of Object.entries(use || {})) t[key] = typeof v === 'number' ? (t[key] || 0) + v : t[key] || v;
+  }
+  return out;
+}
+
 export const SpentPts = {
   // chip：底下那排的花费小标签用，写短的（chipYuan，估的也不加记号），不挂分项卡片（点它要开自己的卡片，分项卡片会抢走这一下）
-  props: { spent: Object, paid: Object, blue: Object, bought: { type: Number, default: null }, stack: Boolean, bare: Boolean, chip: Boolean },
+  // sign：和 bare 一起用，写成对话里那列的样子（三位小数、「¥」在数后面，fenSign），分身卡片那列用
+  // noEst：不在数后面写「预估」（侧边栏那列只留数、靠右对齐）
+  // kids：侧边栏主会话那行，它的分身、子会话（一层层往下）的花费之和（{spent, paid, blue}，server.kids_spend）：
+  // 数写合起来的，分项卡片最上面分「主会话」「分身和子会话」两行，下面各项按合起来的算
+  props: { spent: Object, paid: Object, blue: Object, bought: { type: Number, default: null }, stack: Boolean, bare: Boolean, chip: Boolean,
+           sign: Boolean, noEst: Boolean, kids: Object },
   directives: { split: vSplit },
   computed: {
     t() {
       pointsVer.value;
-      const all = spentPoints(this.spent), p = spentPoints(this.paid) || 0, b = Math.min(spentPoints(this.blue) || 0, p);
+      const k = this.kids, spent = k ? addUse(this.spent, k.spent) : this.spent, paid = k ? addUse(this.paid, k.paid) : this.paid;
+      const all = spentPoints(spent), p = spentPoints(paid) || 0, b = Math.min(spentPoints(k ? addUse(this.blue, k.blue) : this.blue) || 0, p);
       const money = this.bought != null, pay = money ? p - b + this.bought : p;
       if (all == null && !pay) return null;
-      let text = fen(pay, this.bare ? 2 : 3);
-      if (this.bare) text = text.replace(/元$/, '');
-      if (spentEstimated(this.spent)) text += ' 预估';
-      const remote = Object.values(this.paid || {}).reduce((n, use) => n + (use.remote_yuan || 0), 0) * (100 / FEN);
-      const split = chargeSplit({ red: p - b, remote, blue: money ? this.bought : b, free: Math.max(0, (all || 0) - p), why: '免费或折扣免掉',
+      let text = this.sign ? fenSign(pay, 3) : fen(pay, this.bare ? 2 : 3);
+      if (this.bare && !this.sign) text = text.replace(/元$/, '');
+      if (spentEstimated(spent) && !this.noEst) text += ' 预估';
+      const remote = Object.values(paid || {}).reduce((n, use) => n + (use.remote_yuan || 0), 0) * (100 / FEN);
+      let split = chargeSplit({ red: p - b, remote, blue: money ? this.bought : b, free: Math.max(0, (all || 0) - p), why: '免费或折扣免掉',
                                   full: money ? null : all || 0 }, fen, money ? '这段时间下单付的预定' : '由预定付掉');
+      if (k) {   // 合并了分身、子会话：分项卡片最上面先分开写主会话自己的和它们的
+        const parts = [['主会话', spentPoints(this.paid) || 0], ['分身和子会话', spentPoints(k.paid) || 0]].map(([label, v]) => ({ label, value: fen(v) }));
+        split = { ...(split || { full: '', rows: [], notes: [] }), parts };
+      }
       return { text, split, chip: chipYuan(pay) };
     },
   },
   template: `<span v-if="stack" v-show="t" class="pts-stack"><b v-if="t" class="pts" v-split="t.split">{{ t.text }}</b></span><b
-    v-else-if="t && chip" class="pts">{{ t.chip }}</b><b v-else-if="t" class="pts" v-split="t.split">{{ t.text }}</b>`,
+    v-else-if="t && chip" class="pts">{{ t.chip }}</b><b v-else-if="t && bare" class="pts" v-split.hover="t.split"><i
+    v-if="kids" class="pts-total">总</i><i class="pts-zero">{{ zeroLead(t.text)[0] }}</i>{{ zeroLead(t.text)[1] }}</b><b v-else-if="t" class="pts" v-split="t.split">{{ t.text }}</b>`,
+  // 侧边栏会话底下那行（bare）的花费是等宽字体，前面的「0.0」画成灰的，同对话里那列花费
+  // 合并了分身、子会话的（kids，旧后端不给就没有）数前面一个灰的「总」字，表明写的是合计
+  methods: { zeroLead },
 };
+
+// 等宽字体的一列花费里，数前面的零画成灰的（.pts-zero，全写成黑的看着累），有效数字一眼就出来：
+// 「0.031¥」拆成 ["0.0", "31¥"]，小数点前后、第一个非零数字之前的零是前缀；一元以上的没有前缀
+export function zeroLead(s) {
+  const m = /^0\.0*/.exec(s || '');
+  return m ? [m[0], s.slice(m[0].length)] : ['', s];
+}

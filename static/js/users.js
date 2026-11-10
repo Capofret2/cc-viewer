@@ -1,5 +1,5 @@
 // 用户（后端见 users.py）：设置卡片最上面那行身份、注册登录、改密码、自己的账本、查看器账号的用户管理，
-// 以及会话的主人和可见范围、限量号能不能用。
+// 以及会话归属的用户和可见范围、限量号能不能用。
 // 登录、注册、退出以后整页刷新：标签页、推送连接、各处列表都按新身份重来一遍，不用一样样去换
 const { reactive, ref, computed } = Vue;
 import { api, me, say, fail } from './util.js';
@@ -98,7 +98,9 @@ export function useUsers({ current, openTab, view, promoTag }) {
   // 余额看板：谁都能看，除查看器账号以外每个人的余额，还有最近 N 分钟的用量（N 同用户管理，view.mins）。
   // 服务器按余额从多到少排好；view.boardSort 换成注册先后 join、最近用量 recent 时在这里重排。
   // 最近用量和会话那边一样按实际用掉的算：蓝的是由预定付掉的调用，不是这段时间下单付的预定，排序按三段的和（就是 all）
-  const board = reactive({ open: false, loading: false, error: '', users: [], overdraft: null, recentOf: 0 });
+  // 屏幕时间排法 screen：新后端每人带 screen（同一段 N 分钟里看了几分钟，口径同用量统计页）；旧后端不给就不出这个排法。
+  // screenOf 是这批数是最近几分钟的（0 是没有），screenErr 是算不出来的原因，screenNote 是实测坏了、会话没读完这类要照实写的话
+  const board = reactive({ open: false, loading: false, error: '', users: [], overdraft: null, recentOf: 0, screenOf: 0, screenErr: '', screenNote: '' });
   async function openBoard() {
     Object.assign(board, { open: true, loading: true, error: '' });
     try {
@@ -109,6 +111,9 @@ export function useUsers({ current, openTab, view, promoTag }) {
       const stale = r.users.some(u => !u.recent);
       Object.assign(board, { users: r.users, overdraft: r.overdraft, recentOf: stale ? 0 : mins });
       if (stale) board.error = '服务器版本过旧，暂不支持最近用量，已按余额排序';
+      const sc = r.users.length && r.users.every(u => u.screen) ? r.users[0].screen : null;
+      Object.assign(board, { screenOf: sc && !sc.error ? mins : 0, screenErr: sc?.error || '',
+        screenNote: sc?.measErr || (sc?.unread ? `还有 ${sc.unread} 个会话没读完，屏幕时间可能偏少，过一会儿刷新` : '') });
     } catch (e) { board.error = e.message; }
     board.loading = false;
   }
@@ -116,6 +121,7 @@ export function useUsers({ current, openTab, view, promoTag }) {
     const s = view.boardSort;
     const used = u => spentPoints(u.recent?.all) || 0;
     if (s === 'recent' && board.recentOf) return [...board.users].sort((a, b) => used(b) - used(a));
+    if (s === 'screen' && board.screenOf) return [...board.users].sort((a, b) => (b.screen.min || 0) - (a.screen.min || 0));
     if (s === 'join') return [...board.users].sort((a, b) => (a.ts || 0) - (b.ts || 0));
     return board.users;
   });
@@ -269,7 +275,7 @@ export function useUsers({ current, openTab, view, promoTag }) {
   }
   const canShare = tab => !!tab?.owner && (me.admin || me.name === tab.owner);
   const canPublicShare = tab => !!tab && !tab.fresh && !!me.name && (me.admin || (!!tab.owner && me.name === tab.owner));
-  // 会话主人自己也算一个人
+  // 会话归属的用户自己也算一个人
   const visText = s => (!s?.owner ? '无主' : s.visible === 'public' ? 'public'
     : s.visible?.length ? `visible to ${s.visible.length + 1}` : 'private');
   // 查看器账号才看得到的别人的私有会话：卡片上标出来
@@ -283,7 +289,7 @@ export function useUsers({ current, openTab, view, promoTag }) {
   async function changeShare(url, body, what) {
     const tab = current.value;
     if (!tab || shareBusy.value) return;
-    // 新会话标签页还没有会话：先记在标签页上，建会话时一起交给服务器（会话主人在那里改不了，只有可见范围）
+    // 新会话标签页还没有会话：先记在标签页上，建会话时一起交给服务器（会话归属的用户在那里改不了，只有可见范围）
     if (tab.fresh) {
       if (url === 'share') tab.visible = body.visible;
       return;
@@ -305,9 +311,9 @@ export function useUsers({ current, openTab, view, promoTag }) {
   }
   const setOwner = owner => changeShare('owner', { owner: owner || null }, '改会话的主人');
 
-  // 限量号能不能用、为什么不能（空字符串就是能用）：游客不能；已有的会话还得有主人（新会话建出来就是自己的）；
-  // 花费记在自己头上时，自己的余额透支到 me.overdraft 就不能用。别人名下的会话这里不知道主人的余额，靠服务器拦。
-  // 单用户实例没有游客，也没有无主会话（都算主人的）。服务器那边同样会拦，这里只是先说清楚。
+  // 限量号能不能用、为什么不能（空字符串就是能用）：游客不能；已有的会话还得有归属的用户（新会话建出来就是自己的）；
+  // 花费记在自己头上时，自己的余额透支到 me.overdraft 就不能用。别人名下的会话这里不知道归属用户的余额，靠服务器拦。
+  // 单用户实例没有游客，也没有无主会话（都算这一个用户的）。服务器那边同样会拦，这里只是先说清楚。
   // blue：自己在这个号上还有预定的蓝，用蓝不扣钱，余额透支也照样能用（服务器 users.paid_why 同样放行）
   // 自己是这个号的号主（me.owns）也不看余额：花的钱又流回自己
   function paidBlock(a, tab, blue = false) {

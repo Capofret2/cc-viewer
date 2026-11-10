@@ -70,6 +70,9 @@ cc-viewer 读取 Claude Code 本地的会话记录并在网页上完整显示，
 - 添加电脑：在电脑上运行一行安装命令后，AI 可连接该电脑（需另行配置，见 [pc-tunnel/README.md](pc-tunnel/README.md)）
 - 多用户（可选）：各自登录，会话和花费分开
 - 脚本接口：本机脚本按官方 SDK 的写法经 cc-viewer 调用 Claude Code（见「脚本接口」）
+- 分身和子会话：会话里用 `ccsub` 把一件事交出去做（分身带着全部上下文，子会话从头开始），在侧边栏中挂在原会话下面，做完自动把结果转回原会话
+- 会话分组、改名、标签和归档：在网页侧边栏中整理，会话里也可以用 `ccgroup`
+- 群聊会话（可选）：把一个会话和它下面的分身、子会话当成一个群聊，成员之间共享用户的话和各自每轮的汇报（需在配置中开启 `group_users`）
 
 ## 环境要求
 
@@ -122,6 +125,11 @@ CC_VIEWER_DATA=~/.cc-viewer python3 server.py --port 8777 --mode full
 - `gw_socket`：开启 ssh 门卫，AI 可连接「设备」页登记的服务器
 - `recall`：设为 `true` 时，管理员的网页会话可以用 `sessions.py grep` 搜索以前所有会话的正文（系统提示词里会附上用法）；`recall_users` 设为 `true` 时，普通用户也可以用 `ccrecall` 搜索自己的会话
 - `recall_cmd`：会话里运行回忆搜索的命令（写到 `sessions.py` 为止），不设则在本机直接运行。Claude Code 以另一个系统用户运行（`run_as`）时读不到查看器的数据目录，可经 ssh 门卫以查看器的用户运行，格式见 `instance.py` 开头
+- `admins_only`：只给管理员（`admins` 里的用户）看到和使用的账号列表，其他用户的选号、额度面板和自动挑号里都没有这些账号
+- `group_users`：群聊会话开放给哪些用户：`true` 为所有人，写成列表只开放给其中的用户，不写、写空列表或 `false` 都不开放
+- `quota_of`：套餐比 Pro 大的账号按账号写名义倍数，如 `{"<账号>": {"scale": 5}}`，`five_in_week` 也可以单独写，不写则按 `quota` 的
+- `icon_theme`：网页图标改用 `static/icons/<主题>/` 下同名的一套（例如换了配色的图标），同一台机器开几个实例时便于在浏览器里区分；那套里没有的图标仍用默认的
+- `isolation`、`oauth_accounts`：独立系统用户环境和集中登录的配置，开源版不含这两项功能，不用写
 
 ## 接入模型
 

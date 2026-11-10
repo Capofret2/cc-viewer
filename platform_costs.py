@@ -38,6 +38,11 @@ def accounts():
     return [a for a in instance.API if enabled(a)]
 
 
+def settles(account):
+    """这个号的每次调用迟早能拿到平台实扣（本机对账或远端结算）：上游回了单价表里没有的模型也能记账，不用当场拦下"""
+    return enabled(account) or instance.remote_billed(account)
+
+
 def check_account(account):
     if not enabled(account):
         raise CostError('这个账号没有开启平台账单查询')
@@ -338,6 +343,48 @@ def version():
     return _price_generation + remote_costs.version()
 
 
+_sid_gen = {}   # 会话编号 → 它名下调用的实扣（连同远端费用）变了几次，见 version_of
+_all_gen = 0    # 所有会话一起变：整份重读（第一次读、换了数据目录），或者变了的调用在调用记录里有号、没写会话
+
+
+def version_of(sid):
+    """这个会话的平台实扣（连同远端费用）的版本：只有它名下调用的实扣变了才变，
+    账本、花费的缓存和统一汇总（agg.py）按它作废，不再像 version() 那样一变就全部会话一起重算。
+    会话名下的调用按调用记录（api_calls.INDEX.owner）和回环记录（api_usage）认"""
+    return _all_gen + _sid_gen.get(sid, 0)
+
+
+def touched(mids):
+    """这些调用的实扣刚换了（换完再叫，不然在中间算的人会拿旧金额配上新版本）：它们所在的会话各加一。
+    调用记录里有号、没写会话的调用，算在哪个会话文件里有它的会话名下（users.own_calls），不知道是哪个，所有会话一起变；
+    调用记录、回环记录里都没有的调用不在任何会话的账里（没有号就不按实扣算），等调用记录记下它时那个会话的条数变了，自然重算"""
+    global _all_gen
+    import api_calls
+    import api_usage
+    sids, everyone = set(), False
+    for mid in mids:
+        hit = api_calls.INDEX.first.get(mid)
+        if hit is not None:
+            if hit[1] is None:
+                everyone = True
+            sids.add(hit[1])
+        row = api_usage.STORE.rows.get(mid)
+        if row:
+            sids.add(row.get("sid"))
+    sids.discard(None)
+    with _price_lock:
+        if everyone:
+            _all_gen += 1
+        for sid in sids:
+            _sid_gen[sid] = _sid_gen.get(sid, 0) + 1
+
+
+def touch_all():
+    global _all_gen
+    with _price_lock:
+        _all_gen += 1
+
+
 def refresh_prices():
     """同步/本地回包落盘后更新费用快照；没有回复编号的消费不猜归属。"""
     global _prices, _price_generation, _price_loaded
@@ -356,8 +403,14 @@ def refresh_prices():
                 # 同一个回复编号如果确实产生多笔平台扣费，按不同请求编号相加，不漏重试实扣。
                 current[k] = current.get(k, Decimal(0)) + _decimal(r['actual_yuan'])
         if current != _prices or _price_loaded != str(instance.DATA):
+            first = _price_loaded != str(instance.DATA)
+            moved = set() if first else {k[1] for k in current.keys() | _prices.keys() if current.get(k) != _prices.get(k)}
             _prices = current
             _price_generation += 1
+            if first:
+                touch_all()
+            else:
+                touched(moved)   # 只有这几次调用所在的会话要重算（version_of）
         _price_loaded = str(instance.DATA)
 
 
@@ -418,7 +471,9 @@ def quote(mid, account, model, use):
         import rates
         r = rates.api_price(account, model)
         if not r:
-            raise CostError('平台费用尚未取得，且此模型没有可用的预估单价')
+            # 上游回了号的单价表里没有的模型（比如中转站换了模型回复）：不报错拖垮整本账，记成「单价未知、等实扣」，
+            # 这次先不收钱、账本和网页上单独写出来，实扣到了再按实扣记
+            return {**use, 'unpriced_calls': 1}
         r = rates.tier_row(r, use)   # 长上下文分档：超过门槛的整笔按长档算
         hour = use.get('cw1h', 0)
         amount = sum(Decimal(str(use.get(k, 0))) * _decimal(r[k]) for k in ('in', 'out', 'cr', 'cw'))

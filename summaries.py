@@ -96,6 +96,17 @@ def begin(sid: str, ctx: int, calls: int, end: str):
         _save()
 
 
+def touched(sid: str, end: str) -> float | None:
+    """这次空闲（主会话最后一次调用是 end）里的摘要分叉是什么时候发出的；没触发、还没跑完、没发出去（没有用量）都是 None。
+    会话保温（keepwarm.py）拿它当「最后一次碰到缓存」的一种：发出去了的分叉命中缓存，主会话的缓存期限就从那时重新算起。"""
+    with _lock:
+        r = _state["sessions"].get(sid) or {}
+        base, last = dict(r.get("base") or {}), dict(r.get("last") or {})
+    if base.get("end") != end or (last.get("at") or 0) < (base.get("at") or 0):
+        return None
+    return base["at"] if any((last.get("usage") or {}).values()) else None
+
+
 def parse(text: str) -> dict:
     """回复里的三样东西；缺了、空的、太长的抛 ValueError，写明是哪一样。"""
     out = {}

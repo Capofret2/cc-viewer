@@ -32,8 +32,9 @@ case "$req" in
             is_my_sshd "$p" && break
             p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) || break
         done
-        is_my_sshd "$p" && echo "$p $(starttime "$p")" > "$pidf"
-        exec sleep infinity
+        if is_my_sshd "$p"; then echo "$p $(starttime "$p")" > "$pidf"; else p=$PPID; fi
+        # 跟着 sshd 会话进程一起退出：直接 sleep infinity 的话，会话被 hello 收掉或断线以后 sleep 收不到任何信号，变成孤儿永远留着
+        exec tail --pid="$p" -f /dev/null
         ;;
     user=?*)
         hello "${req#user=}"

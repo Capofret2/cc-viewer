@@ -62,3 +62,8 @@ def cut(driver):
 def listed_cards(user=None):
     """账号页列外部会话用：开源版没有对外接口，一张都没有。"""
     return []
+
+
+def listed_states(user):
+    """侧边栏里外部会话的状态：开源版没有对外接口，一个都没有。"""
+    return {}

@@ -1,0 +1,205 @@
+#!/usr/bin/python3 -I
+"""ccsub：在你所在的这个会话下面分身、开子会话。要把一件事交出去做时用：用户要你交出去的，或者小事、顺手就能做完的（不用先问）。只能在网页上开的会话里用。
+  ccsub new "任务说明" [--name 名字] [--effort 强度] [--fresh [--model 模型] [--account 号]] [--now | --wait]
+                                  不加 --fresh 是分身：整段分叉这个会话（带着到此为止的全部上下文，它就是你自己，你知道的它都知道，说明不超过 10 个字）。
+                                  设想由你自己马上去做：要用的东西上下文里都有、立刻能动手，规模又相对不大时才分身；分身用这个会话的号和模型；
+                                  --name 给它起个名字，侧边栏里显示（不超过 6 个字，字母、数字和半角符号算半个），不给就叫「分身N」；
+                                  --fresh 开子会话：不带上下文，它只知道任务说明，要把路径、背景写全。几乎用不上你现在上下文的事
+                                  （简单的就当子代理用），或者规模大、步数多的事（每一步都要命中你这一大段上下文）都开子会话。用户点名哪种就照用户的。
+                                  子会话的号照网页新建会话那样挑，也可以加 --account 指定（先用 ccsub 号 看此刻能挑哪些；分身不能指定号）；
+                                  模型和这个会话一样；用户点名要某个模型时加 --model（模型名见 ccagent models）。
+                                  思考强度不跟这个会话，默认 high；用户点名了、或者你判断这件事要别的强度，加 --effort（low、medium、high、xhigh、max）
+  ccsub ls [--all]                看这个会话开过的分身、子会话和它们的状态，每个写着冷热（热的接着聊几乎不花钱、还热多久，冷的为什么冷、整段重写要花多少）；
+                                  已归档的默认不列，末尾写着有几个，加 --all 连它们一起列
+  ccsub read <编号开头>            看某一个最近一次停下时说的全文（传过话的会话回的话也在这里看）
+  ccsub 号 [--model 模型]          看这个会话开子会话时此刻能挑哪些号：和网页账号表一样，每个号 5 小时剩多少、最近 30 分钟用掉多少、多久后重置，
+                                  本周额度用尽的收成一行，标出不写 --account 时会挑哪个；--model 是打算给子会话点名的模型（号按模型分家）
+  ccsub say <编号开头> "话" [--force] [--now | --wait]
+                                  给另一个会话传话。自己开出的分身、子会话就是你自己，想问那边的细节、拿不准那边的结论、要那边接着做，随时都可以说；回忆里找到的别的会话只在用户明确要你带话时用（编号开头从 ls 或回忆里来）。
+                                  话只该是几 K 以内的一句话：对方冷了（缓存过了时效、换了号，或者号的额度用完、接着用得换号），
+                                  这句话会让它把整段上下文重写，查看器先拒、说清是哪种冷、大约多少钱，
+                                  用户明确要了才加 --force；对方这一轮停下时最后说的话会自动转回给你
+顶层的会话是表会话：直接面向用户，用户就在里面说话；挂在它下面的分身、子会话是里会话：用户大多不看、也不在里面说话。下面两个命令让会话在表和里之间换位置：
+  ccsub up <编号开头>              升级成表会话：一个会话要变成用户直接对话的入口时用。它指向父会话的指针删掉，侧边栏里单独一行、和普通会话一样；
+                                  它停下时不再转回原来的父会话，分身也不再算分身（额度用完照普通会话的规矩自动换号），它下面的分身、子会话照旧跟着它。
+                                  用户要你开一个普通会话：先 ccsub new "开场说明" --fresh --name 名字，再 ccsub up（还在启动时过几秒再试）
+  ccsub pull <编号开头>            拉到你所在的会话下面变成里会话：只在后台干活的放这里。之后它停下时最后说的话转回你这里，算子会话，用它自己的上下文和号
+                                  最多到孙会话（顶层下面两层）：你所在的会话已经是孙会话时开不出分身、子会话，拉进来以后会出现更深一层的也会被拒绝，照提示交回父会话去做或先升级。
+                                  不是你自己开出的会话，只在用户明确要时才升级或拉进来；能动哪些照用户在网页上的权限，查看器会核对。
+                                  被动的那个会话下一次请求会收到查看器附上的一句通知，不用你另外告诉它
+那边停下以后，你在那边说的会自动转回来，不用等：默认等你名下的分身和子会话都停下了再一起发；
+new、say 加 --now 的那一个，下一次停下就单独先报、不等别的（只管这一次，之后还要就再加）
+new、say 加 --wait（阻塞，比 --now 还快）：ccsub 发完不回来，停在原地等那边这一轮停下，把那边最后说的话直接打出来当返回值，
+  这一轮不再另外汇报。等的时候你什么也做不了，没有并发，只图过程不进你的上下文。用在两种地方：
+  问一个问题、要那边马上答回来的传话；五步左右就能回来的快分身（去查点东西、回忆一下、改一小处代码）。
+  让那边接着去干活的传话不要加，照常 --now 或默认；一般也不用它开新的子会话。
+  Bash 默认两分钟就掐，用 --wait 时把 Bash 的 timeout 给到 600000；ccsub 自己最多等 9 分钟，
+  等不到（或者被掐了）就退回 --now：那边停下时照样单独先报
+开了「群聊会话」的会话组里（系统提示词或附进来的【群聊】那段会写明）：分身、子会话停下时最后那句直接进群，不再另转汇报，
+  你下一次请求时附进来；进群 4 分钟内用户没说话，查看器叫醒你一次。--now 的那一个停下就马上叫醒你，--wait 照旧当场拿到；
+  额度用完停下的照旧转汇报。不分叉的子会话开出来时第一句话里带着群聊记录
+"""
+# 上面那段是 --help 打印给会话里的 AI 看的，只写用法。服务端是查看器的 subsessions.py，经人设卡接口的套接字（personas.py，op=sub）：
+# 靠内核报来的进程号认出是哪个会话；套接字地址和 ccpersona 一样经环境变量 CC_VIEWER_PERSONA 给。
+import json
+import os
+import socket
+import sys
+import time
+
+WAIT_MARK = "\x1eccsub-wait "   # 和 subsessions.WAIT_MARK 一致：回话末尾这一行写着 --wait 要等什么、等到没有
+WAIT_MAX = 540                  # --wait 一共最多等多少秒：Bash 工具最长给 10 分钟，留出余量；等不到退回 --now
+WAIT_RETRY = 3                  # 等的中途查看器连不上（多半在重启）隔多久再试，记录在磁盘上，重启以后接着等
+
+
+def parse(a: list[str]) -> dict | None:
+    if a[:1] == ["new"]:
+        rest, opts, fresh, i = [], {}, False, 1
+        while i < len(a):
+            if a[i] == "--fresh":
+                fresh = True
+            elif a[i] in ("--now", "--wait"):
+                if a[i][2:] in opts:
+                    return None
+                opts[a[i][2:]] = True
+            elif a[i] in ("--name", "--model", "--effort", "--account"):
+                key = a[i][2:]
+                if i + 1 >= len(a) or key in opts:
+                    return None
+                opts[key], i = a[i + 1], i + 1
+            else:
+                rest.append(a[i])
+            i += 1
+        # 只有一个以 - 开头、不带空格的词，多半是拼错的选项，不当任务说明开出一个分身去
+        if len(rest) == 1 and rest[0].strip() and not (rest[0].startswith("-") and not any(c.isspace() for c in rest[0])):
+            return {"op": "sub", "cmd": "new", "text": rest[0], "fresh": fresh, **opts}
+        return None
+    if a == ["ls"]:
+        return {"op": "sub", "cmd": "ls"}
+    if a == ["ls", "--all"]:   # 还没重启的查看器不认 all，本来就全列，结果一样
+        return {"op": "sub", "cmd": "ls", "all": True}
+    if a[:1] in (["号"], ["accounts"]):
+        if len(a) == 1:
+            return {"op": "sub", "cmd": "号"}
+        if len(a) == 3 and a[1] == "--model" and a[2].strip():
+            return {"op": "sub", "cmd": "号", "model": a[2]}
+        return None
+    if len(a) == 2 and a[0] == "read":
+        return {"op": "sub", "cmd": "read", "id": a[1]}
+    if len(a) == 2 and a[0] in ("up", "pull") and not a[1].startswith("-"):
+        return {"op": "sub", "cmd": a[0], "id": a[1]}
+    if a[:1] == ["say"]:
+        flags = [x for x in a[1:] if x in ("--force", "--now", "--wait")]
+        rest = [x for x in a[1:] if x not in ("--force", "--now", "--wait")]
+        if len(rest) == 2 and rest[1].strip() and len(flags) == len(set(flags)):
+            req = {"op": "sub", "cmd": "say", "id": rest[0], "text": rest[1], "force": "--force" in flags}
+            return {**req, **{f[2:]: True for f in flags if f in ("--now", "--wait")}}
+        return None
+    return None
+
+
+def main() -> int:
+    # -h、--help 出现在哪都只看用法：`ccsub new --help` 曾把 --help 当任务说明开出了一个分身
+    if not sys.argv[1:] or sys.argv[1:2] == ["help"] or any(x in ("-h", "--help") for x in sys.argv[1:]):
+        print(__doc__.strip())
+        return 0
+    req = parse(sys.argv[1:])
+    if req is None:
+        print(f"ccsub：参数不对：{' '.join(sys.argv[1:])}（任务说明、传的话要用引号包成一个参数）\n{__doc__.strip()}", file=sys.stderr)
+        return 2
+    path = os.environ.get("CC_VIEWER_PERSONA")
+    if not path:
+        print("ccsub：只能在网页上开的会话里使用（这个会话里找不到查看器的接口）", file=sys.stderr)
+        return 2
+    if req["cmd"] == "new" and req.get("account"):
+        if not req.get("fresh"):
+            print("ccsub：分身沿用这个会话的号，不能指定号；要换号就加 --fresh 开子会话，靠回忆接上", file=sys.stderr)
+            return 2
+        try:   # 先问一句查看器认不认 ccsub 号：还没重启的查看器不认 --account，会照自动挑号开出来，不能让它悄悄用了别的号
+            probe = call(path, {"op": "sub", "cmd": "号"})
+        except (OSError, ValueError):
+            probe = {}
+        if "不认识的操作" in probe.get("err", ""):
+            print("ccsub：查看器还没重启到认 --account 的版本，重启以后才能用；这次没有开出来（不指定号就去掉 --account 再开）", file=sys.stderr)
+            return 1
+    try:
+        r = call(path, req)
+    except OSError as e:
+        print(f"ccsub：连不上查看器的接口（{path}：{e}），网页查看器可能正在重启，过一会儿再试", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("ccsub：查看器的接口没回话就断开了", file=sys.stderr)
+        return 1
+    out, code = r.get("out", ""), int(r.get("exit", 1))
+    out, mark = split(out)
+    sys.stdout.write(out)
+    sys.stderr.write(r.get("err", "").replace("ccpersona：", "ccsub：", 1))
+    if req["cmd"] in ("up", "pull", "号") and "不认识的操作" in r.get("err", ""):   # 客户端是现读的，查看器还是旧进程
+        print("ccsub：查看器还没重启到认这个命令的版本，重启以后才能用", file=sys.stderr)
+    if req.get("now") and not req.get("wait") and code == 0 and "--now" not in out:   # 还没重启的查看器不认这个标记，照旧发，不能让 AI 以为标上了
+        print("ccsub：查看器还没重启到认 --now 的版本，这次没带上 --now，汇报照查看器现在的规矩发回", file=sys.stderr)
+    if not req.get("wait") or code != 0:
+        return code
+    if mark is None:
+        print("ccsub：查看器还没重启到认 --wait 的版本，这次没有等，汇报照查看器现在的规矩发回", file=sys.stderr)
+        return code
+    sys.stdout.flush()
+    return wait(path, mark)
+
+
+def call(path: str, req: dict) -> dict:
+    """发一条命令、收一条回话。连不上抛 OSError，没回话就断开抛 ValueError。"""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(40)   # 分身、开子会话要等查看器核对额度、登记好；传话要等它把话交给对方；wait 一次在那边最多挂 30 秒
+    try:
+        s.connect(path)
+        s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        s.close()
+    return json.loads(buf)
+
+
+def split(out: str) -> tuple[str, dict | None]:
+    """回话末尾 WAIT_MARK 那一行拿出来解开，剩下的是要打出来的字。"""
+    at = out.rfind(WAIT_MARK)
+    if at < 0:
+        return out, None
+    return out[:at], json.loads(out[at + len(WAIT_MARK):])
+
+
+def wait(path: str, mark: dict) -> int:
+    """--wait：一次一次问查看器那边停了没有（每次在那边最多挂 30 秒），停了就把最后说的话打出来，再告诉查看器这一轮不用再汇报；
+    一共最多等 WAIT_MAX 秒，等不到照实说，汇报退回 --now 的规矩。"""
+    end = time.time() + WAIT_MAX
+    ask = {"op": "sub", "cmd": "wait", "kind": mark["kind"], "id": mark["id"], "since": mark.get("since", 0)}
+    while time.time() < end:
+        try:
+            r = call(path, ask)
+        except (OSError, ValueError):   # 查看器多半在重启：记录在磁盘上，起来以后接着等
+            time.sleep(WAIT_RETRY)
+            continue
+        if int(r.get("exit", 1)) != 0:
+            sys.stderr.write(r.get("err", "").replace("ccpersona：", "ccsub：", 1))
+            print("ccsub：不等了，那边停下时汇报照常转回来", file=sys.stderr)
+            return int(r.get("exit", 1))
+        out, got = split(r.get("out", ""))
+        if got and got.get("done"):
+            sys.stdout.write(out)
+            sys.stdout.flush()
+            try:
+                call(path, {**ask, "cmd": "took", "t": got.get("t", 0)})
+            except (OSError, ValueError):
+                print("ccsub：没能告诉查看器这一轮已经拿到了，它之后可能还会再汇报一次这段话", file=sys.stderr)
+            return 0
+    print(f"ccsub：等了 {WAIT_MAX // 60} 分钟那边还没停下，不等了：那边停下时不等别的、单独先转回来", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

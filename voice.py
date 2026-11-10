@@ -1,4 +1,5 @@
-"""讯飞语音输入：每个网页账号自己配讯飞开放平台的服务和密钥，配过的人输入框发送按钮左边多一个语音按钮。
+"""讯飞语音输入：每个网页账号可以自己配讯飞开放平台的服务和密钥；没配的人用查看器账号配的那份，
+所以所有用户都有语音输入，除非自己配了；两边都没有才不出语音按钮。别人只知道能用、用的是哪种识别服务，查看器账号的 APPID、APIKey 不给他们看。
 
 浏览器直接连讯飞的 WebSocket 送音频、收文字，这里只做两件事：存各人的配置，按配置签好连接地址交给本人的浏览器。
 APISecret 只在服务器上用来签名，任何接口都不往外给；APIKey 在签好的地址里本来就带着（讯飞的鉴权就是这样），界面上只显示末四位。
@@ -19,7 +20,7 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
-from instance import DATA, MULTI
+from instance import ADMINS, DATA, MULTI
 
 VOICE_FILE = DATA / "voice_keys.json"
 
@@ -57,15 +58,33 @@ def _save(data: dict):
 keys: dict[str, dict] = _load()
 
 
+def _service_name(service) -> str:
+    svc = SERVICES.get(service)
+    return svc["name"] if svc else f"服务 {service}"
+
+
+def _shared() -> dict | None:
+    """查看器账号配的那份，给没自己配的人用；查看器账号有几个时按名字顺序取第一个配过的"""
+    return next((keys[n] for n in sorted(ADMINS) if n in keys), None)
+
+
+def _rec(who) -> dict | None:
+    """这个人开口时用哪份：自己配了用自己的，没配用查看器账号的；游客和单用户实例没有"""
+    if not (MULTI and who.name):
+        return None
+    return keys.get(who.name) or _shared()
+
+
 def info(who) -> dict | None:
-    """给前端的：没配是 {}，配了是服务、APPID 和 APIKey 末四位；游客和单用户实例是 None（设置里不出这一项）"""
+    """给前端的：自己配了是服务、APPID 和 APIKey 末四位；没配但能用查看器账号那份是 {"shared": True, "serviceName"}；
+    都没有是 {}；游客和单用户实例是 None（设置里不出这一项）"""
     if not (MULTI and who.name):
         return None
     rec = keys.get(who.name)
     if not rec:
-        return {}
-    svc = SERVICES.get(rec["service"])
-    return {"service": rec["service"], "serviceName": svc["name"] if svc else f"服务 {rec['service']}",
+        shared = _shared()
+        return {"shared": True, "serviceName": _service_name(shared["service"])} if shared else {}
+    return {"service": rec["service"], "serviceName": _service_name(rec["service"]),
             "appid": rec["appid"], "keyTail": rec["apiKey"][-4:]}
 
 
@@ -104,7 +123,7 @@ def clear(who) -> dict:
 def sign(who) -> dict:
     """签一个连讯飞的地址给本人的浏览器（讯飞只认签名时刻前后 5 分钟内的，每次开口都现签一个）。
     签名原文是 host、date、请求行三行，用 APISecret 做 HMAC-SHA256，和笔记本上那份 create_url 一样"""
-    rec = keys.get(who.name) if MULTI and who.name else None
+    rec = _rec(who)
     if not rec:
         raise HTTPException(400, "还没有配置语音输入（设置 → 个人设置 → 语音输入）")
     svc = SERVICES.get(rec["service"])

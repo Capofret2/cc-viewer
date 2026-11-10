@@ -11,7 +11,8 @@
   accounts 的值是这个号的 Claude Code 配置目录（null 表示不设 CLAUDE_CONFIG_DIR 的默认目录），顺序就是界面上的顺序。
   CLI 经 claude_via_bashrc.sh 启动：~/.bashrc 里有和号同名的别名就用别名，没有就直接运行 claude，配置目录按这里设。
 - 用户（见 users.py）：users 为 true 是多用户实例，网页上能注册登录、不登录就是游客；不写就是单用户，
-  谁打开都是同一个人（界面上的称呼见 call）。admins 是查看器账号的用户名。限量号是额度有限、按点数记账的号（不一定是花钱买的；用它的调用记进会话主人的账本）：
+  谁打开都是同一个人（界面上的称呼见 call）。admins 是查看器账号的用户名。
+  admins_only 写一串号：只有查看器账号看得到、用得了，别人的选号下拉、额度面板、自动挑号里都没有，指名要用也拦下（ADMINS_ONLY）。限量号是额度有限、按点数记账的号（不一定是花钱买的；用它的调用记进会话归属用户的账本）：
   accounts 里的号默认都是限量号，只有写进 free 的才是免费号；
   free 必须写（没有免费号就写 []），旧配置没写 free、又有不在 paid 里的号时启动就报错，免得它们以前免费的花费被补扣。
   paid 写成 {"cc2": "2026-10-10T16:47:25+08:00", "cc3": null}：值是从什么时候起算限量号（null 是一直都是，新号不写进来也一样）。
@@ -32,6 +33,8 @@
   配置目录按 accounts 设。别名里管着代理、账号这些启动约束时打开，免得哪个号漏配别名就绕了过去。
 - 看板娘：xxlb 写 true 表示已经自己放好了 static/live2d/xxlb/ 的模型和 Live2D 运行库（开源版不带，见 static/js/xxlb.js），
   新会话页才画她；不写就不去请求这些文件。
+- 网页图标：icon_theme 写 "pink" 这样（make_icons.py 的 THEMES 里有的、static/icons/ 下有那一套），标签页和装到桌面的图标用换了发色的那套，
+  同一台机器上开着几个实例时一眼分得清；不写或那套不在就用原来的。
 - 电脑通路：pc_setup_url 写装电脑脚本、卸载脚本对外的地址（比如 "https://example.com"，不带结尾的斜杠），
   设备页给的卸载命令从这里下；不写就用打开设备页时的地址。
 - 分享链接的地址：share_url 写成 "https://example.com" 这样（不带结尾的斜杠），主动分享时签发的只读链接在它后面接 /share/<随机凭证>。
@@ -40,6 +43,10 @@
   （点数单价见 points_rates.json；关了计费标记时，同样的 token 只扣一半 5 小时额度，要另写这个数），
   five_in_week 是 5 小时窗口的 1% 约合本周额度的百分之几。血条按本周砍短、预定额度的定价和折算、预测拦截都用这两个数；
   不写就是 1 和 0.071。
+  查看器里所有 Claude 号的 1% 都是一个 Pro 号的 1%。个别号的套餐比 Pro 大（比如升成 Max 5x），按号写名义倍数在 quota_of 里：
+  {"cc2": {"scale": 5}}（five_in_week 也可以单写，没写按 quota 的）。这个号的官方读数乘上倍数，满额是 500%（plan_scale、server.quota 的 cap），
+  预定、拦截、挑号都按这个单位，5 小时 1% 照旧合 pts_per_five 那么多点。热重读当场换上（reload），
+  这个号上还没过期的预定由 server 列进日志（reserve.conversion_report）。token 单价和账本不看这些数；GPT 号照旧写在 gpt 里。
 - 运行 Claude 的系统用户：run_as 写成 "claude-runner" 这样。会话记录、各号的配置目录、工作目录都在他名下，查看器拉起 CLI、
   读写那边的文件都换成他的身份（见 hostfs.py）；不写就是跑查看器的这个用户自己。多人共用时让查看器以专用用户运行、
   Claude 以 run_as 运行，大家的 Claude 就碰不到查看器的数据。
@@ -168,6 +175,10 @@ RECALL_CMD: str | None = _conf.get("recall_cmd")            # 会话里运行回
 RECALL_USERS: bool = bool(_conf.get("recall_users"))        # 普通用户能不能用 ccrecall 回忆自己的会话（见开头）
 TODOS_SHARED: dict | None = _conf.get("todos_shared")       # 待办共用的文件和账号对应（见开头）
 CHANNELS: dict | None = _conf.get("channels")               # 频道存在哪份文件（见开头）
+# 群聊会话（groupchat.py）开放给哪些网页账号：写 true 是所有人，写成列表只给这几个，
+# 写空列表或 false 就谁都不开，不写也是谁都不开
+_group_users = _conf.get("group_users", [])
+GROUP_USERS: bool | list = True if _group_users is True else list(_group_users or [])
 # 运行 Claude 的那个用户的家目录。没分 run_as 时按环境变量 HOME 来
 HOME: str = pwd.getpwnam(RUN_AS).pw_dir if RUN_AS else str(Path.home())
 
@@ -213,6 +224,18 @@ def web_account(account):
 
 def base_account(account):
     return (API_ENTRIES.get(account) or {}).get("account", account)
+
+
+# 查看器账号专属的号（instance.json 的 admins_only，比如查看器账号自己拿来测东西的号）：
+# 只有 admins 里的网页账号看得到、用得了。不按号主做，是因为号主那套（替他订满额度）别人照样看得到这个号
+ADMINS_ONLY: set[str] = set(_conf.get("admins_only") or [])
+if _bad := [a for a in ADMINS_ONLY if a not in ACCOUNTS]:
+    raise ValueError(f"instance.json 的 admins_only 里 {'、'.join(_bad)} 不在 accounts 里")
+
+
+def admins_only(account) -> bool:
+    """这个号（连同它的回环入口）是不是只给查看器账号。"""
+    return base_account(account) in ADMINS_ONLY
 
 
 # 远端回环：把同一台机器上另一个实例已经做成回环的号当成本地账号用。每个入口一把只开那个号的密钥，
@@ -304,6 +327,7 @@ PROXIES: dict[str, dict | None] = {a: _proxy_row(a) for a in ACCOUNTS}
 HOST_NAME: str = _conf.get("host_name") or "服务器"
 ALIAS_ONLY: bool = _conf.get("alias_only") is True
 XXLB: bool = _conf.get("xxlb") is True
+ICON_THEME: str | None = _conf.get("icon_theme") if re.fullmatch(r"[a-z]+", str(_conf.get("icon_theme") or "")) else None
 PC_SETUP_URL: str | None = (_conf.get("pc_setup_url") or "").rstrip("/") or None
 
 # GPT 号 → {codex_home, bridge_port, five_in_week, pts_per_five, week_only}（见开头的说明）；bridge_port 是这个号的翻译层在本机哪个端口
@@ -331,14 +355,41 @@ def is_gpt_model(model: str | None) -> bool:
     return bool(model) and model.startswith("gpt-")
 
 
+# 套餐比 Pro 大的 Claude 号（见开头的说明）：号 → {scale 名义倍数, five_in_week}，five_in_week 没写就按实例的
+QUOTA_OF: dict[str, dict] = {}
+for _a, _q in (_conf.get("quota_of") or {}).items():
+    if _a not in ACCOUNTS:
+        raise ValueError(f"quota_of 里的 {_a} 不在号表里")
+    if _a in GPT:
+        raise ValueError(f"quota_of 里的 {_a} 是 GPT 号，它的换算写在 gpt 里")
+    if not isinstance(_q, dict) or "scale" not in _q or set(_q) - {"scale", "five_in_week"}:
+        raise ValueError(f"quota_of 里的 {_a} 要写 scale（是 Pro 的几倍），另外只能写 five_in_week")
+    for _k, _v in _q.items():
+        if isinstance(_v, bool) or not isinstance(_v, (int, float)) or _v <= 0:
+            raise ValueError(f"quota_of 里 {_a} 的 {_k} 要写正数，现在是 {_v!r}")
+    if _q["scale"] < 1:
+        raise ValueError(f"quota_of 里 {_a} 的 scale 不能小于 1（比 Pro 小的套餐没有）")
+    QUOTA_OF[_a] = {k: float(v) for k, v in _q.items()}
+
+
+def plan_scale(account: str | None) -> float:
+    """这个号的额度是 Pro 的几倍（quota_of 的 scale，名义倍数，比如 Max 5x 是 5）。查看器里所有号的 1% 都是一个 Pro 号的 1%：
+    官方读数（这个号自己满额的百分比）在 server.quota 乘上它，满额 cap = 100 × 它；没写就是 1。"""
+    return (QUOTA_OF.get(account or "") or {}).get("scale", 1.0)
+
+
 def five_in_week(account: str | None) -> float:
-    """这个号 5 小时窗口的 1% 约合本周额度的百分之几：GPT 号各写各的，其余按实例的。"""
+    """这个号 5 小时窗口的 1% 约合本周额度的百分之几：GPT 号、quota_of 里写了的号各写各的，其余按实例的。
+    两头都按 Pro 的 1% 算，倍数约掉了，Max 号不写就和 Pro 一样。"""
+    if account in QUOTA_OF and "five_in_week" in QUOTA_OF[account]:
+        return QUOTA_OF[account]["five_in_week"]
     return float((GPT.get(account or "") or {}).get("five_in_week") or FIVE_IN_WEEK)
 
 
 def pts_per_five(account: str | None) -> float:
     """这个号 5 小时额度的 1% 合多少点。GPT 号按周额度同价：它本周的 1% 和这组 Claude 号本周的 1% 一样多点。
-    没有 5 小时限额的 GPT 号（WEEK_ONLY）和别的 GPT 号同一套 token 单价，它的「5 小时 1%」就是 GPT_SCALE 这么多点。"""
+    没有 5 小时限额的 GPT 号（WEEK_ONLY）和别的 GPT 号同一套 token 单价，它的「5 小时 1%」就是 GPT_SCALE 这么多点。
+    Claude 号一律是 Pro 的 1%（套餐更大的号读数已经乘过 plan_scale），不再按号乘倍数，免得乘两遍。"""
     if account in GPT:
         if GPT[account].get("pts_per_five"):
             return float(GPT[account]["pts_per_five"])
@@ -493,3 +544,205 @@ def promo_factor(account: str | None, t: float | None) -> float:
     if t is None:
         return 1.0
     return min((p["factor"] for p in PROMO.get(account or "", ()) if p["from"] <= t < p["until"]), default=1.0)
+
+
+# ---------- 热重读：加号、下号不用重启 ----------
+# 别的模块都是 from instance import 把上面的字典、集合拿过去用的，拿到的是同一个对象，所以重读时不换对象、原地增删，
+# 各处自然就看到新号。新配置先整份照上面的代码在一份独立的副本里读一遍（_fresh），校验不过就一项不动、照旧用旧的。
+# 只认下面几种改动，别的一律记进 rejected、照旧要重启才生效：
+# - 新加的 Claude 订阅号，连同它自己的收钱、号主、到期、特惠、端口、集中登录这几项（新号没有历史调用，账本不会变）；
+# - 任何号的下架名单（banned），保底号（protect，实例启动用的号）不许下架；
+# - 已有号的到期时间（自动特惠的时段要照新到期时间从头重算，见 server.reload_config 调的 reserve.rehistory）；
+# - 只给查看器账号的号（admins_only）、不开放预定的号（no_reserve）：只管能不能看、能不能订，不碰账本；
+# - 升了套餐的号的倍数（quota_of）：只管额度显示和以后的预定结算、拦截、挑号，不碰账本；改了哪些号放在 quotaChanged 里，已有预定由 server 列进日志。
+# 已有号的收钱起算、免费号、号主、特惠会让整段历史重算（写错了要有重启前的机会发现），
+# 配置目录、端口、集中登录换了要和正在跑的 CLI 对得上，GPT 号、API 号、回环、远端的口令表和翻译层只在启动时装，这些都不热改。
+import hashlib  # noqa: E402
+import importlib.util  # noqa: E402
+import sys  # noqa: E402
+import threading  # noqa: E402
+from datetime import timedelta, timezone  # noqa: E402
+
+_CN = timezone(timedelta(hours=8))   # 重读结果里写的时刻按北京时间，和网页上一致
+
+
+def _clock(t: float) -> str:
+    return datetime.fromtimestamp(t, _CN).strftime("%m-%d %H:%M")
+
+VERSION = 0   # 重读认下过改动就加一：/api/quota 带给前端（configVersion），变了前端重新要号表，不用刷新页面
+_reload_lock = threading.Lock()
+# 按号的几项：新号的照收；已有号的分项核对（见 reload）。isolation 只有 shared_only 是按号的，别的子项照整项比
+_PER_ACCOUNT = ("accounts", "banned", "paid", "free", "owners", "expires", "promo", "oauth_accounts", "admins_only", "no_reserve", "quota_of")
+
+
+def disk_stamp() -> str:
+    """配置文件和端口表现在的内容指纹：开窗服务每圈比一次，变了就换成新进程（keeper.py）。读不了的照读不了记，不当成没变"""
+    h = hashlib.sha256()
+    for p in (_file, PROXY_TABLE):
+        if p is not None:
+            try:
+                h.update(p.read_bytes())
+            except OSError as e:
+                h.update(f"读不了：{e}".encode())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+STAMP: str = disk_stamp()   # 这个进程导入时读进来的那一份（开窗服务拿它比；查看器热重读不改它）
+
+
+def _fresh():
+    """照这个文件的代码把磁盘上现在的配置整份读一遍，得到一份独立的模块（不登记进 sys.modules），校验不过就把错误往外抛。
+    配置文件不在的话，上面会退回单用户的默认配置，那不是这份配置，直接报错；读之前、读之后各取一次内容，
+    中途被改了（同步脚本正在写）就再读，三次都对不上才报错"""
+    for _ in range(3):
+        before = _file.read_bytes()   # 不在就是 FileNotFoundError，不能当成默认配置
+        json.loads(before)            # 写了一半的先在这里报出来
+        spec = importlib.util.spec_from_file_location("instance_candidate", __file__)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        if _file.read_bytes() == before:
+            return m
+    raise RuntimeError("配置文件一直在变，三次都没读到一份完整的，稍后再试")
+
+
+def _slot(a: str, m) -> dict:
+    """一个号在这几张表里的样子：比较已有号改了什么用"""
+    iso = ((m._conf.get("isolation") or {}).get("shared_only") or [])
+    return {"配置目录": m.ACCOUNTS.get(a), "收钱": (a in m.PAID, m.PAID_SINCE.get(a)), "号主": m.OWNERS.get(a), "特惠": m.PROMO.get(a),
+            "端口": m._ports.get(a), "集中登录": (m._conf.get("oauth_accounts") or {}).get(a), "只给共用环境": a in iso}
+
+
+def reload(protect=()) -> dict:
+    """把磁盘上的配置重读进来，能热改的原地换上（见上面这一节开头）。返回
+    {ok, error, applied: [认下了什么], rejected: [没认的、要重启才生效的], version, expiresChanged: 到期时间改了的已有号}。
+    ok 为假时一项都没动。protect 是不许下架的号（实例启动用的保底号）。"""
+    global VERSION, _conf
+    me = sys.modules[__name__]   # 自己这几张表和新读的副本用同一个 _slot 比
+    with _reload_lock:
+        out = {"ok": False, "error": "", "applied": [], "rejected": [], "version": VERSION, "expiresChanged": [], "quotaChanged": []}
+        try:
+            new = _fresh()
+        except Exception as e:   # 文件不在、写了一半、校验不过：照旧用旧的，原因原样交出去
+            out["error"] = f"{type(e).__name__}: {e}"
+            return out
+        applied, rejected = out["applied"], out["rejected"]
+        old_c, new_c = _conf, new._conf
+        for k in sorted(set(old_c) | set(new_c)):
+            if k in _PER_ACCOUNT:
+                continue
+            a, b = old_c.get(k), new_c.get(k)
+            if k == "isolation":   # shared_only 下面按号核对，别的子项照整项比
+                a = {x: y for x, y in (a or {}).items() if x != "shared_only"}
+                b = {x: y for x, y in (b or {}).items() if x != "shared_only"}
+            if a != b:
+                rejected.append(f"配置项 {k} 改了，要重启才生效")
+        if new.DEFAULT_PROXY_PORT != DEFAULT_PROXY_PORT:
+            rejected.append(f"这一组的默认代理端口从 {DEFAULT_PROXY_PORT} 改成了 {new.DEFAULT_PROXY_PORT}，要重启才生效")
+        # GPT 号、API 号、回环、远端：口令表、翻译层、网关只在启动时装，新加的这几类也要重启
+        special = set(new.GPT) | set(new.API) | set(new.REMOTE) | set(new.API_ENTRIES) | set(GPT) | set(API) | set(REMOTE) | set(API_ENTRIES)
+        added = []
+        for a in new.ACCOUNTS:
+            if a in ACCOUNTS:
+                continue
+            if a in special:
+                rejected.append(f"新号 {a} 是 GPT 号、API 号或回环，要重启才生效")
+            else:
+                added.append(a)
+        for a in ACCOUNTS:
+            if a not in new.ACCOUNTS:
+                rejected.append(f"{a} 从配置里删掉了，要重启才生效（只是不让用的话写进 banned）")
+            else:
+                was, now = _slot(a, me), _slot(a, new)
+                rejected.extend(f"{a} 的{k}改了，要重启才生效" for k in was if was[k] != now[k])
+        # 下架名单：任何号都认（回环入口跟着底层号，新配置里已经算好了），保底号不许下架
+        banned, kept = {}, set()
+        for a in set(BANNED) | set(new.BANNED):
+            if a not in ACCOUNTS and a not in added:
+                continue
+            if a in protect and a in new.BANNED and a not in BANNED:
+                rejected.append(f"{a} 是这个实例启动用的保底号，不能下架：先换保底号再重启，或者别把它写进 banned")
+                kept.add(a)
+                continue
+            if BANNED.get(a) != new.BANNED.get(a):
+                banned[a] = new.BANNED.get(a)
+        expires = {a: new.EXPIRES.get(a) for a in ACCOUNTS if a in new.ACCOUNTS and EXPIRES.get(a) != new.EXPIRES.get(a)}
+        have = set(ACCOUNTS) | set(added)   # 换上以后的号表：没认下的新号不进别的名单
+        admins_only, no_reserve = new.ADMINS_ONLY & have, new.NO_RESERVE & have
+        # 先全部算好再一口气换上：中途出错不能只换了一半
+        merged = dict(old_c)
+        for k in ("accounts", "owners", "expires", "promo", "oauth_accounts"):
+            src = dict(old_c.get(k) or {})
+            src.update({a: v for a, v in (new_c.get(k) or {}).items() if a in added})
+            if k == "expires":
+                src.update({a: v for a, v in (new_c.get(k) or {}).items() if a in expires})
+                for a in expires:
+                    if a not in (new_c.get(k) or {}):
+                        src.pop(a, None)
+            if src or k in old_c:
+                merged[k] = src
+        raw = {a: why for a, why in (new_c.get("banned") or {}).items() if a not in kept and (a in have)}
+        raw.update({a: why for a, why in (old_c.get("banned") or {}).items() if a in kept})
+        merged["banned"] = raw
+        if "admins_only" in new_c or "admins_only" in old_c:
+            merged["admins_only"] = sorted(admins_only)
+        if "no_reserve" in new_c or "no_reserve" in old_c:
+            merged["no_reserve"] = [a for a in new_c.get("no_reserve") or [] if a in have]
+        # 按号的额度换算（升了套餐的 Claude 号）：当场换，预定、拦截、挑号下一次取就是新的；已有的预定由调用的地方列进日志
+        quota_of = {a: q for a, q in new.QUOTA_OF.items() if a in have}
+        quota_changed = sorted(a for a in set(QUOTA_OF) | set(quota_of) if QUOTA_OF.get(a) != quota_of.get(a))
+        if "quota_of" in new_c or "quota_of" in old_c:
+            merged["quota_of"] = {a: (new_c.get("quota_of") or {})[a] for a in quota_of}
+        iso_new = (new_c.get("isolation") or {}).get("shared_only") or []
+        if any(a in iso_new for a in added):
+            merged["isolation"] = {**(old_c.get("isolation") or {}),
+                                   "shared_only": list((old_c.get("isolation") or {}).get("shared_only") or []) + [a for a in iso_new if a in added]}
+        # 换上：原地增删，别的模块手里的还是这几个对象
+        for a in added:
+            ACCOUNTS[a] = new.ACCOUNTS[a]
+            for table, src in ((PAID_SINCE, new.PAID_SINCE), (OWNERS, new.OWNERS), (EXPIRES, new.EXPIRES), (PROMO, new.PROMO),
+                               (_ports, new._ports), (PROXIES, new.PROXIES)):
+                if a in src:
+                    table[a] = src[a]
+            for table, src in ((PAID, new.PAID), (AUTO_ACCOUNTS, new.AUTO_ACCOUNTS)):
+                if a in src:
+                    table.add(a)
+            if FREE is not None and a in (new.FREE or ()):
+                FREE.add(a)
+            applied.append(f"加了 {a}（{'限量号' if a in new.PAID else '免费号'}"
+                           + (f"，号主 {new.OWNERS[a][0]}" if a in new.OWNERS else "")
+                           + (f"，{_clock(new.EXPIRES[a])} 到期" if a in new.EXPIRES else "")
+                           + f"，端口 {new._ports.get(a, new.DEFAULT_PROXY_PORT)}）")
+        for a, why in banned.items():
+            if why is None:
+                BANNED.pop(a, None)
+                applied.append(f"{a} 不再下架")
+            else:
+                BANNED[a] = why
+                applied.append(f"{a} 下架：{why}")
+        for a, t in expires.items():
+            if t is None:
+                EXPIRES.pop(a, None)
+                applied.append(f"{a} 不再写到期时间")
+            else:
+                EXPIRES[a] = t
+                applied.append(f"{a} 的到期时间改成 {_clock(t)}")
+            out["expiresChanged"].append(a)
+        for table, want, what in ((ADMINS_ONLY, admins_only, "只给查看器账号"), (NO_RESERVE, no_reserve, "不开放预定")):
+            if table != want:
+                gone, more = table - want, want - table
+                table.difference_update(gone)
+                table.update(more)
+                applied.append(f"{what}的号：" + "，".join([f"加上 {'、'.join(sorted(more))}"] * bool(more) + [f"去掉 {'、'.join(sorted(gone))}"] * bool(gone)))
+        for a in quota_changed:
+            if a in quota_of:
+                QUOTA_OF[a] = quota_of[a]
+            else:
+                QUOTA_OF.pop(a, None)
+            applied.append(f"{a} 的额度改成 Pro 的 {plan_scale(a):g} 倍（满额 {100 * plan_scale(a):g}%）、5 小时 1% 合本周 {five_in_week(a):g}%")
+        out["quotaChanged"] = quota_changed
+        _conf = merged
+        if applied:
+            VERSION += 1
+        out.update(ok=True, version=VERSION)
+        return out

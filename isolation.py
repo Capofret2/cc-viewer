@@ -78,3 +78,8 @@ def prepare(env):
 
 def launch_env(env, account):
     raise RuntimeError("这个版本没有独立环境")
+
+
+def refresh_shared_only():
+    """配置重读以后刷新只给共用环境的号：没有独立环境，不用刷新。"""
+    pass

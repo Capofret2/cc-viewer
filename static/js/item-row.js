@@ -1,8 +1,9 @@
 // 对话里的一行：气泡、思考、工具卡片、系统消息，按条目种类分派
 const { ref, reactive, watch } = Vue;
-import { clock, clockSpan, kilo, frameOnce, shortModel, modelName, modelTier, modelFamily, OFFPEAK } from './util.js';
+import { clock, clockSpan, kilo, frameOnce, shortModel, modelName, modelTier, modelFamily, OFFPEAK, isAuto, todoSplit, fail } from './util.js';
+import { qunTone, qunOpen, qunToggle, qunText } from './qun.js';
 // 这个文件里的 fen 是写成「0.03¥」的那个（points.js 的 fenSign）：这里画的都是对话里的回复
-import { callPoints, callEstimated, partPoints, accountOf, fenSign as fen, callCharge, chargeSplit, vSplit } from './points.js';
+import { callPoints, callEstimated, callUnpriced, partPoints, accountOf, fenSign as fen, callCharge, chargeSplit, vSplit, zeroLead } from './points.js';
 import { vMd } from './markdown.js';
 import { ToolCard, TOOL_HEAD, TOOL_ICON, ICON_OTHER } from './tool-card.js';
 
@@ -15,11 +16,13 @@ const shortSpan = ms => {
   return `${Math.floor(s / 3600)}h${m ? ` ${m}m` : ''}`;
 };
 
-// 手机上没有悬停：点到哪个 Claude 气泡（点开里面的工具也算），就摊开它头部的四个数，同一时间只摊一个，
-// 点到气泡外面收起。用点击事件来摊，点击照常交给工具卡片，不像 :hover 那样第一下被浏览器拿去当悬停。
-// 电脑上也这样：气泡头上那行整行平时藏着，点了才出来（用户的气泡也是）
+// 点到哪个气泡（点开里面的工具也算），就摊开它头部的细项，同一时间只摊一个，点到气泡外面收起。
+// 用点击事件来摊，点击照常交给工具卡片，不像 :hover 那样第一下被浏览器拿去当悬停。
+// 手机上只有用户的气泡这样（点了露出时间）；Claude 的气泡点了不摊开，细项折成两行会把上下挤动，改放在花费的分项卡片里
 const tappedUse = ref(0);
 let tapSeq = 0;
+const canHover = matchMedia('(hover: hover)').matches;   // 手机上 Claude 气泡点了不摊开细项（见 onBubbleClick）
+const narrowMq = matchMedia('(max-width: 760px)');       // 窄窗口放不下一行，有鼠标也一样不摊开
 document.addEventListener('click', e => { if (!e.target.closest?.('.bubble')) tappedUse.value = 0; });
 // 细项藏回去也要淡出：细项平时是 display: none，Firefox 不会等透明度过渡播完再切 display，
 // 一藏就没了。所以藏的时候先留着显示、透明度降到 0（样式里的 .fading / .hov-out），播完才真藏掉。
@@ -71,11 +74,16 @@ const shutPrefix = k => { prefixOpen.delete(k); prefixShut.add(k); };
 const prefixOf = new Map(), tailOf = new Map(), cardShut = new Map(), cardReport = new Map();
 // 调没调工具：请求气泡看它包着的全部条目（藏起来的工具也算），别的看画出来的那几段
 const usesTool = r => (r.all || r.parts || []).some(p => p.kind === 'tool');
-// 工作过程里特别长的正文是在跟用户说话：像汇报一样露在过程外面，把这一轮从它后面断开、前后各收各的过程。
+// 工作过程里特别长的正文是在跟用户说话：像汇报一样露在过程外面，把这一轮从它后面断开、前后各收各的过程（开头那句另有门槛，见 OPEN_CHARS）。
 // 阈值看了多用户实例 30 天的数据：只数正文块时过程正文 95% 不到 170 字、98% 不到 275 字，
 // 300 字以上的抽出来看都是在讲原因、讲方案、认错；带字的思考块（session.py 标了 thought：过渡话、英文的内心独白）不算字数。
 // 旧后端不标 thought，就连它一起数
 const TALK_CHARS = 300;
+// 一轮开头那句（第一个气泡）门槛低得多：开头的话常常是先回答用户、复述理解、交代要改哪几处，说完才动手干活，
+// 露在过程上面，和收起的过程、末尾的汇报叠成「汉堡包」。统计过一批有过程的轮：
+// 开头带字的那句中位 61 字、90% 分位 186 字，比过程中间的长（中位 53 字、90% 分位 88 字）；
+// 抽例子看，100 字以下大多是「先读某某再做某某」的开工话，100 字以上大多在跟用户说话，150 字以上几乎全是
+const OPEN_CHARS = 100;
 const talkLen = r => (r.kind === 'call' ? r.all || [] : [r])
   .reduce((n, p) => n + (p.kind === 'text' && !p.thought ? (p.text || '').trim().length : 0), 0);
 // 一个请求气泡里画出来的工具调用
@@ -86,12 +94,16 @@ setInterval(() => { nowTick.value = Date.now(); }, 1000);
 // 有标题栏、此刻展开着的过程里的行（连同夹在中间的系统消息这些）→ 那一轮的编号：给标题栏到「收起工作过程」这一整段
 // 垫一块底，看得出过程是一个整体、有多大（style.css 的 .row.proc）。按行对象记，过程收起时行不在了，再展开时重新挂上去画
 const procOf = new WeakMap();
+// 对话行的 v-memo 带上它（index.html）：procOf 不是响应式的，气泡对象没变、只是进出了展开着的过程时，不带上就不重画
+export const procMark = it => procOf.get(it);
 // 三级折叠的中间那级：展开着的工作过程，每一步（一次请求的气泡）默认收成一行，
 // 点开才是原样的气泡，里面的工具照旧各自收着；汇报不收。这里记被点开的那几步（按 foldKey）
 const stepOpen = reactive(new Set());
 // 点开了思考药丸的请求气泡（按 foldKey）：明文思考（API 号）平时收着，点头部的「思考 3.2k」才摊在气泡最上面
 const thinkOpen = reactive(new Set());
 const thinkClosing = reactive(new Set());   // 正在收起的：小三角先转回去，原文等缩完才拿掉
+// 点开了原文的子会话汇报（那一行小字，按 foldKey）
+const subOpen = reactive(new Set());
 // 收成一行时写的那句：去掉 Markdown 记号、并成一行
 const flat = s => (s || '').replace(/[`*_#>|]/g, '').replace(/\s+/g, ' ').trim();
 // 只调了工具、没写字的一步，按工具补上动词，对象一个个写出来（只写「读 3 个文件」太简陋）：
@@ -131,6 +143,9 @@ const foldKey = it => (it.kind === 'user' ? `u:${it.ts}:${(it.text || '').slice(
   : `${it.kind}:${it.mid || it.all?.[0]?.mid || it.ts}:${it.cont ? it.seq : ''}`);
 const AI_KINDS = new Set(['call', 'text']);
 const FOLD_LINES = 4;     // 收起后露几行，和样式里 .bubble.folded > .fold-body 的高度一致
+// 菜单里「选择文字」一次选中的一块：正文里离手指最近的段落级元素，用户没开 Markdown 时就是整段原文
+const SEL_BLOCK = ['p', 'li', 'pre', 'blockquote', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.katex-display']
+  .map(s => '.md ' + s).concat('.md', '.plain').join(', ');
 
 // 一行大约能写几个汉字：对话区最宽 920px、两边各留 16px；电脑上 Claude 的气泡最宽 85%，手机上占满；气泡左右内边距加边框 26px，正文 14px
 const textCols = ref(40);
@@ -203,13 +218,17 @@ export function foldPrefixes(rows, running, cuts = []) {
   for (const idx of runs) {
     let from = 0;
     for (let k = 0; k < idx.length - 1; k++) {
-      if (talkLen(rows[idx[k]]) >= TALK_CHARS) { segs.push({ idx: idx.slice(from, k + 1), talk: true, run: idx }); from = k + 1; }
+      if (talkLen(rows[idx[k]]) >= (k ? TALK_CHARS : OPEN_CHARS)) { segs.push({ idx: idx.slice(from, k + 1), talk: true, run: idx }); from = k + 1; }
     }
     segs.push({ idx: idx.slice(from), talk: false, run: idx });
   }
   // 一个规矩：每一轮都收进工作过程块，不分长短，块外面最多只留最后一个不调工具的汇报，
   // 不再有散落的气泡；正在回复时块展开（里面每一步收成一行，见 isStep），这一轮停下来就整块收起，用户点过的照点的来。
   // 断开的几段各是一块；正在回复的那一轮里几段都展开着（open），用时只在最后一段上往上走（isLive）
+  // 这批行的「在展开着的过程里」先全部清掉，下面只给此刻展开着的过程记上：同一个气泡对象会在两次排行之间换身份
+  // （正在回复时开头那句先当过程里的一步，下一个气泡来了才够得上 OPEN_CHARS 断出去；TALK_CHARS 断出来的长话也一样），
+  // 只在过程里逐个清的话断出去的那个漏清，一直收成一行，刷新页面才露出来
+  for (const r of rows) procOf.delete(r);
   for (const { idx, talk, run: whole } of segs) {
     const open = whole === live, isLive = open && !talk;
     if (idx.length < 2 && (talk || !usesTool(rows[idx[0]]))) {   // 只有一个汇报（或一段长话）：没有过程
@@ -232,7 +251,7 @@ export function foldPrefixes(rows, running, cuts = []) {
     cardShut.set(key, shut);
     cardReport.set(key, report);
     const end = report ? lastAt : lastAt + 1;   // 过程到这一行为止（不含）
-    for (let j = idx[0]; j < end; j++) shut ? procOf.delete(rows[j]) : procOf.set(rows[j], key);
+    if (!shut) for (let j = idx[0]; j < end; j++) procOf.set(rows[j], key);
     const calls = report ? [...pre, last] : pre;
     let head = heads.get(key);
     if (!head || head.shut !== shut || head.live !== isLive || head.calls.length !== calls.length || calls.some((r, i) => head.calls[i] !== r)) {
@@ -296,20 +315,29 @@ const FOLD_BTNS = `<button v-if="isFolded" type="button" class="fold-more">展�
 // （.pts-right 右浮动，所以写在头的最前面），工作过程里外一个样子，
 // 和收成一行时最右边那列花费、标题栏右边的总价对齐
 // 只写余额实际扣掉的一个数，免费、折扣免掉的和预定付掉的在悬停（手机上点一下）的分项卡片里（points.js 的 vSplit）
-const PTS_BODY = `<b v-for="x in pts" :key="x" class="pts" v-split="split">{{ x }}</b><small v-if="priceEstimated"> · 预估</small>`;
+// 数前面的「0.0」这些零画成灰的（points.js 的 zeroLead）；「预估」写在整段花费左边（用户要求）：数字还是贴着右缘，那一列照样对齐
+// 数字左边一颗小三角（同思考药丸那颗，.pts-tri）：告诉人点它（电脑上悬停）有分项卡片，卡片开着时转向朝上
+const PTS_TRI = `<svg class="pts-tri" viewBox="0 0 8 8"><path d="M2 1 6.5 4 2 7z"/></svg>`;
+const PTS_BODY = `<small v-if="priceEstimated" class="pts-est">预估 · </small><small v-if="priceUnknown"
+  class="pts-est">单价未知 · 等实扣</small><b v-for="x in pts" :key="x" class="pts" v-split="split">${PTS_TRI}<i
+  class="pts-zero">{{ zeroLead(x)[0] }}</i>{{ zeroLead(x)[1] }}</b>`;
 // 限量号照常扣钱的那份不另写「非预定的消耗」，红色的花费已经说明了。
 // DeepSeek 这次调用按峰还是谷计价（peakMark），写在花费左边，悬停才显示
 const PTS_PEAK = `<span v-if="peakMark" class="pts-note pts-peak" :class="{ shown: showUse, fading: fadeUse }">{{ peakMark }}</span>`;
-const PTS_HEAD = `<span v-if="pts.length" class="pts-right">${PTS_PEAK}${PTS_BODY}</span>`;
+const PTS_HEAD = `<span v-if="pts.length || priceUnknown" class="pts-right">${PTS_PEAK}${PTS_BODY}</span>`;
 export const ItemRow = {
   name: 'ItemRow',
   props: ['item', 'result', 'results'],
-  emits: ['open'],
+  emits: ['open', 'qun-at'],
   components: { ToolCard },
   directives: { md: vMd, split: vSplit },
-  inject: { menu: { default: null }, canQuote: { default: () => () => true }, mdUser: { default: null } },
+  inject: { menu: { default: null }, canQuote: { default: () => () => true }, mdUser: { default: null }, askLive: { default: null }, askAnswer: { default: null } },
   created() { this.tapId = ++tapSeq; },
+  // 申请卡片的按钮亮不亮（markAsk）：卡片是 v-md 画进去的，正文重画以后要重新标一次
+  mounted() { this.$nextTick(this.markAsk); },
+  updated() { this.$nextTick(this.markAsk); },
   watch: {
+    isAskLive() { this.$nextTick(this.markAsk); },
     // 头上那行点开时折行摊开、收起时回到一行，高度平滑过渡（一下跳过去的话，下面的正文跟着蹦）。
     // 侦听器在页面更新前跑：先量旧高度，更新完再量新高度，从旧的动画过去；动画半路又变了，从眼下的高度接着走
     headOpen() {
@@ -326,8 +354,30 @@ export const ItemRow = {
         head._resize.onfinish = () => { head.style.overflow = ''; };
       });
     },
+    // 群聊气泡点开、收回（qun.js）：高度从旧的动画到新的，同上
+    qunFolded() {
+      const b = this.$el?.querySelector?.('.qun-b');
+      if (!b) return;
+      const h0 = b.offsetHeight;
+      this.$nextTick(() => {
+        b._resize?.cancel();
+        const h1 = b.offsetHeight;
+        if (Math.abs(h1 - h0) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        b.style.overflow = 'hidden';
+        b._resize = b.animate([{ height: `${h0}px` }, { height: `${h1}px` }], { duration: 220, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' });
+        b._resize.onfinish = () => { b.style.overflow = ''; };
+      });
+    },
   },
   computed: {
+    // 群聊会话插进来的气泡（qun.js）：气泡上写的字（全文）、这个成员的配色；过长的（估出来超过收起后露的行数）默认收起，点开了的才展开
+    qunShown() { return this.item.kind === 'qun' ? qunText(this.item) : ''; },
+    qunLong() { return this.item.kind === 'qun' && textLines(this.qunShown, textCols.value) > FOLD_LINES + 1; },
+    qunFolded() { const r = this.item; return this.qunLong && !qunOpen[`${r.tid}:${r.post.i}`]; },
+    qunCls() { return qunTone(this.item.post?.n); },
+    // 这一条是不是会话最后那个还没人回的申请（app.js 的 askLive）。注入的计算属性在选项式组件里自动解包（Vue 3.3 起），
+    // 拿到的就是那一行，不用再 .value
+    isAskLive() { return !!this.askLive && this.askLive === this.item; },
     // 手机上最近点过的就是这个气泡：头部的四个数摊开
     showUse() { return tappedUse.value === this.tapId; },
     fadeUse() { return fadedUse.value === this.tapId; },
@@ -359,12 +409,22 @@ export const ItemRow = {
     // 免费号、特惠和折扣免掉的（freeOf：绿条不够时免得少）不算进这个数，和账本一致，各项在分项卡片里（split）。
     // 悬停摊开的写入、命中、输出后面跟的是照单价的全价，是分项，不是实扣
     priceEstimated() { return callEstimated(this.item.use, this.item.model, accountOf(this.item.mid), this.item.mid); },
+    // 中转站回了号的单价表里没有的模型、实扣还没到：没有数可写，写一句「单价未知 · 等实扣」，到了换成实扣
+    priceUnknown() { return !this.item.cont && callUnpriced(this.item.use, this.item.model, accountOf(this.item.mid), this.item.mid); },
     charge() {
       const p0 = this.item.cont ? null : callPoints(this.item.use, this.item.model, accountOf(this.item.mid), this.item.mid);
       return p0 == null ? null : callCharge(p0, this.item.mid, this.item.ts);
     },
     pts() { return this.charge ? [fen(this.charge.pay)] : []; },
-    split() { return this.charge ? chargeSplit(this.charge, fen) : ''; },
+    // 分项卡片：扣费各项之外，还放这次请求的用量（缓存写入、命中、输出）、账号和峰谷。
+    // 手机上点气泡不再在头上摊开这些（摊开要折成两行，把上下的内容挤动），统一点花费看卡片（points.js 的 SplitPop）
+    split() {
+      if (!this.charge) return null;
+      const base = chargeSplit(this.charge, fen) || { full: '', rows: [], notes: [] };
+      const names = { 写入: '缓存写入', 命中: '缓存命中', 输出: '输出' };
+      return { ...base, usage: this.useParts.map(u => ({ label: names[u.label], n: u.n, p: u.p })),
+               meta: [`账号 ${this.account}`, this.peakMark && (this.peakMark === '峰' ? '按高峰价' : '按空闲价')].filter(Boolean) };
+    },
     // 这次请求是哪个号发的，写在四个数后面；查不到就说没有记录，不拿现在选的号顶替
     account() { return accountOf(this.item.mid) || '没有记录'; },
     // 用户说的话要不要按 Markdown 和公式渲染（设置里的开关，默认不渲染）
@@ -372,6 +432,15 @@ export const ItemRow = {
     // 电脑上右键；手机上安卓长按、iPhone 和 iPad 双击（menu.js 的 on）
     menuEvents() { return this.menu ? this.menu.on(this.onMenu) : {}; },
     fkey() { return foldKey(this.item); },
+    subShown() { return subOpen.has(this.fkey); },
+    // 汇报那一行写「分身汇报」「子会话汇报」（后端按汇报里的叫法给 who，旧后端没有就是子会话），再写哪几个停下了（后端认出的名字），认不出就只写前半句
+    subWho() { return (this.item.who || '子会话') + '汇报'; },
+    subLine() { return (this.item.names || []).map(n => `「${n}」`).join(''); },
+    // 传话那一行：别的会话传来的写「来自「名字」的传话」，转回来的回话写「传话回复：「名字」」（session.on_relay），名字认不出就只写前半句
+    relayHead() {
+      if (this.item.back) return '传话回复' + (this.subLine ? '：' + this.subLine : '');
+      return this.subLine ? `来自${this.subLine}的传话` : '别的会话传来的话';
+    },
     // 有没有明文思考（tabs.js 已经去掉了空的思考块），有才画能点的药丸；订阅号照旧只写跳数
     thinkText() { return (this.item.parts || []).some(p => p.kind === 'thinking'); },
     thinkShown() { return thinkOpen.has(this.fkey); },
@@ -382,11 +451,11 @@ export const ItemRow = {
       const ps = this.item.parts || [];
       return this.thinkShown ? ps : ps.filter(p => p.kind !== 'thinking');
     },
-    // 够不够长、值不值得收起（估出来超过四行）：不够长的收起了也看不出变化，菜单里就不给「收起」
+    // 能不能收起：用户的话和 Claude 的气泡一律能收，不按长短判断。字少图大的气泡按行数估不出有多高，
+    // 以前估出来不到四行就不给「收起」，现在一视同仁；收起用的是 max-height，矮的收了也不会变高
     foldable() {
-      const it = this.item, cols = textCols.value;
-      if (it.kind === 'user') return textLines(it.text || '', cols) + (it.image ? 5 : 0) > FOLD_LINES + 0.5;
-      return AI_KINDS.has(it.kind) && rowLines(it, cols) - 1 > FOLD_LINES + 0.5;
+      const it = this.item;
+      return it.kind === 'user' || AI_KINDS.has(it.kind);
     },
     // 正文估出来比一屏还高（行数的估法同 foldable）
     tall() {
@@ -395,9 +464,13 @@ export const ItemRow = {
       return n > screenLines.value;
     },
     // 默认收着、点开了才展开的：CLI 自己排进来的绿色气泡，和比一屏还高的（在这一页里看着写出来的除外）
+    notMe() { return this.item.kind === 'user' && isAuto(this.item); },
+    // 从待办开出、用户又写了话：页面代写的说明单独一个灰气泡，用户的话留在下面自己的气泡里。只是画法，记录里还是一条
+    todoParts() { const t = this.item.kind === 'user' && todoSplit(this.item.text); return t && t.said ? t : null; },
+    mdItem() { return this.todoParts ? { ...this.item, text: this.todoParts.said } : this.item; },
     autoFold() {
       const it = this.item;
-      return (it.kind === 'user' && it.auto) || (this.tall && !seenLive.has(this.fkey));
+      return this.notMe || (this.tall && !seenLive.has(this.fkey));
     },
     isFolded() {
       if (!this.foldable) return false;
@@ -470,7 +543,8 @@ export const ItemRow = {
       const it = this.item;
       if (it.kind !== 'thead') return null;
       let reqs = 0, tools = 0, missing = 0, estimated = false;
-      const money = { pay: 0, red: 0, blue: 0, free: 0, why: '免费或折扣免掉' }, models = new Set(), names = {};
+      // remote：远端结算的号（一个实例经另一个实例统一结算）那部分，分项卡片里单列「远端费用，本地不重复扣费」，不并进照常扣钱；errors 是这些号查费用时报的错，去重后接在卡片末尾
+      const money = { pay: 0, red: 0, blue: 0, free: 0, remote: 0, why: '免费或折扣免掉' }, errors = new Set(), models = new Set(), accts = new Set(), names = {};
       const parts = [['缓存写入', ['in', 'cw']], ['缓存命中', ['cr']], ['输出', ['out']]].map(([label, keys]) => ({ label, keys, n: 0, p: 0 }));
       for (const c of it.calls) {
         // 汇报那次（有汇报时是 calls 的最后一个，见 foldPrefixes）的请求和花费不算进标题栏，写在汇报自己的头上；
@@ -483,6 +557,7 @@ export const ItemRow = {
         if (c.cont || !c.use) continue;   // 被打断后接着的那截和前面是同一次请求
         reqs++;
         if (c.model) models.add(shortModel(c.model));
+        accts.add(accountOf(c.mid) || '没有记录');
         const all = callPoints(c.use, c.model, accountOf(c.mid), c.mid);
         estimated ||= callEstimated(c.use, c.model, accountOf(c.mid), c.mid);
         for (const x of parts) {
@@ -496,6 +571,8 @@ export const ItemRow = {
         if (all == null) { missing++; continue; }
         const ch = callCharge(all, c.mid, c.ts);   // 同请求气泡（见 charge）
         for (const k of ['pay', 'red', 'blue', 'free']) money[k] += ch[k];
+        money.remote += ch.remote || 0;
+        if (ch.error) errors.add(ch.error);
       }
       // 还在回复的（it.live）用时算到此刻，每秒更新；次数、总价随着新的气泡进来重算
       const last = it.calls[it.calls.length - 1], ms = (it.live ? nowTick.value : Date.parse(last.ts)) - Date.parse(it.ts);
@@ -507,19 +584,49 @@ export const ItemRow = {
         it.shut ? `展开工作过程（${it.hidden} 条）` : '收起工作过程',
       ].filter(Boolean).join('\n');
       // 左边那段一句写完：模型和强度、用时、「11 Tool Calls / 7 API Calls」（请求次数和工具次数写成除法），
-      // 用「 · 」隔开，同一个灰、不加粗；没调工具的只写请求次数
-      const calls = [tools && `${tools} Tool Call${tools > 1 ? 's' : ''}`, `${reqs} API Call${reqs > 1 ? 's' : ''}`].filter(Boolean).join(' / ');
+      // 用「 · 」隔开，同一个灰、不加粗；没调工具的只写请求次数。次数的数字染主题色（用户要求），所以拆成数和说明两段
+      const calls = [tools && { n: tools, label: ` Tool Call${tools > 1 ? 's' : ''}` }, { n: reqs, label: ` API Call${reqs > 1 ? 's' : ''}` }].filter(Boolean);
       // 一行写完：用时（th-rest）、次数（th-calls，一直完整），右边总价。不写模型和强度（统一不显示，也不换成两行）
       const dur = ms > 0 ? shortSpan(ms) : '';
+      // 这段过程让上下文涨了多少：最后一次请求（有汇报就是汇报那次）的上下文减去过程第一次请求的。第一次请求的输入就是开工前的样子，
+      // 用户那句话已经在里面，不算在过程头上；最后一步的回复和工具结果要到下一次请求才进上下文，所以这里不跳过汇报那次（上面的次数、总价要跳过）。
+      // 子代理的气泡是另一段上下文，用量全零的是没记下用量（报错、还没写完），都不算；只有一次请求比不出来，不写
+      const sizes = it.calls.filter(c => !c.cont && !c.sidechain && c.use).map(c => (c.use.in || 0) + (c.use.cw || 0) + (c.use.cr || 0)).filter(Boolean);
+      const growth = sizes.length > 1 ? sizes[sizes.length - 1] - sizes[0] : null;
+      // 总价的分项卡片和气泡头上的一样排：扣费各项、整轮的用量、用到的号，没单价的请求写在最底下
+      const base = chargeSplit({ ...money, error: [...errors].join('\n') }, fen) || { full: '', rows: [], notes: [] };
+      const split = { ...base, usage: parts.map(x => ({ label: x.label, n: kilo(x.n), p: x.unknownPrice ? '' : fen(x.p) })),
+                      meta: accts.size ? [`账号 ${[...accts].join('、')}`] : [],
+                      notes: [...base.notes, ...(missing ? [`另有 ${missing} 次请求的模型暂无单价，未计入总价`] : [])] };
       return {
-        reqs, tip, calls, rest: dur, total: reqs > missing ? fen(money.pay, 2) + (estimated ? ' 预估' : '') : '',   // 整轮的总价只留到分，分项卡片里照旧三位
-        split: chargeSplit(money, fen),
+        reqs, tip, calls, rest: dur, est: estimated, total: reqs > missing ? fen(money.pay, 3) : '',   // 整轮的总价也留三位小数（用户要求），和那一列的花费一样；「预估」另给一个开关，写在总价左边
+        split,
+        grow: growth == null ? '' : `${growth < 0 ? '-' : '+'}${Math.round(Math.abs(growth) / 1e3)}k`,   // 过程中途压缩过时上下文变小，照实写成负的
         layers: it.hidden >= 8 ? 2 : 1,   // 背后露几层纸边（样式里最多两层）
       };
     },
   },
   methods: {
+    // 收着的点哪里都展开；展开的点空白处收回，点链接、代码、公式、选了字的不收（照常点链接、复制）
+    qunClick(e) {
+      if (!this.qunLong) return;
+      if (!this.qunFolded && (e.target.closest?.('a, pre, code, .katex, button') || String(getSelection?.() || ''))) return;
+      qunToggle(this.item.tid, this.item.post);
+    },
+    // 右键（电脑）、长按（手机）头像：把 @号码 写进输入框。安卓长按也会触发右键菜单，两边谁先到算谁，另一个不再写一遍
+    qunAt(e) {
+      e?.preventDefault?.();
+      if (Date.now() - (this._qunDone || 0) < 900) return;
+      this._qunDone = Date.now();
+      this.$emit('qun-at', this.item.post.n);
+    },
+    qunPress() {
+      clearTimeout(this._qunT);
+      this._qunT = setTimeout(() => { navigator.vibrate?.(10); this.qunAt(); }, 500);
+    },
+    qunRelease() { clearTimeout(this._qunT); },
     clock,
+    zeroLead,
     kilo,
     cmdLine: it => [it.tags['command-name'] && `${it.tags['command-name']} ${it.tags['command-args'] || ''}`.trim(),
                     it.tags['bash-input'] && `! ${it.tags['bash-input']}`].filter(Boolean).join(' '),
@@ -554,13 +661,43 @@ export const ItemRow = {
     tapUse() { if (!getSelection()?.toString()) tappedUse.value = this.tapId; },
     // 收着的气泡点哪里都是展开，不交给里面的链接、工具卡片；展开着的照旧（点 Claude 气泡摊开四个数，
     // 点用户的气泡浮出顶上那行称呼和时间）
+    // 申请卡片：只有会话最后那个申请亮出「同意」「不同意」（.live，样式里从下面长出来）；一段话里写了几个时只亮最后一个。
+    // 答过的（askChosen 记在行上）按钮不收起：点中的那颗亮成实心的，重画以后也照记的恢复
+    markAsk() {
+      const cards = this.$el?.querySelectorAll?.('.ask-card');
+      if (!cards?.length) return;
+      const chosen = this.item.askChosen ?? this.askAnswer?.(this.item);
+      cards.forEach((c, k) => {
+        c.classList.toggle('live', this.isAskLive && !chosen && k === cards.length - 1);
+        if (chosen && k === cards.length - 1) {
+          c.classList.add('sent');
+          c.querySelectorAll('button[data-ask]').forEach(b => b.classList.toggle('chosen', b.dataset.ask === chosen));
+        }
+      });
+    },
+    // 点「同意」「不同意」：点中的那个留成实心的、另一个淡掉，选了哪个记在行上，同时发出这几个字（menu.answer → chat.answer）；
+    // 发出去以后这一轮开始跑，按钮照样留着（样式里 .sent 不收起）
+    onAsk(e) {
+      const btn = e.target.closest?.('.ask-card.live:not(.sent) button[data-ask]');
+      if (!btn || !this.menu?.answer) return;
+      e.stopPropagation();
+      this.item.askChosen = btn.dataset.ask;
+      btn.closest('.ask-card').classList.add('sent');
+      btn.classList.add('chosen');
+      this.menu.answer(btn.dataset.ask);
+    },
     onBubbleClick(e) {
       if (this.isFolded) {
         e.stopPropagation();
         e.preventDefault();
         return this.toggleFold();
       }
-      if (!e.target.closest?.('.think-btn')) this.tapUse();   // 点思考药丸只展开思考，不顺带摊开细项
+      // 点思考药丸只展开思考，不顺带摊开细项。手机上点气泡不再摊开细项（折成两行会把上下挤动），细项在花费的分项卡片里；
+      // 只把别处点开的（用户气泡的时间）收起来，和以前点到这里时一样。
+      // 用户自己的气泡不受这条影响：手机上没有悬停，点一下照旧露出时间
+      if (e.target.closest?.('.think-btn')) return;
+      if ((canHover && !narrowMq.matches) || this.item.kind === 'user') this.tapUse();
+      else tappedUse.value = 0;
     },
     // 思考原文那几段自己从 0 高长出来、淡入，下面的回复跟着往下挪；收起倒过来，缩完才拿掉。
     // 不能像 toggleFold 那样只动整个气泡的高度：Claude 的回复没有底色和边框，气泡边缘长高看不见，原文还是一下子冒出来。
@@ -598,6 +735,7 @@ export const ItemRow = {
       });
       Promise.allSettled(anims.map(a => a.finished)).then(() => { thinkOpen.delete(k); thinkClosing.delete(k); });
     },
+    toggleSub() { subOpen.has(this.fkey) ? subOpen.delete(this.fkey) : subOpen.add(this.fkey); },
     // 收起只露四行、展开全文
     toggleFold() {
       const k = this.fkey, h0 = this.bubbleH();
@@ -665,12 +803,21 @@ export const ItemRow = {
       // 后面的行另用 cubic-bezier，两条曲线对不齐，收到最后几帧会有一两行字露在灰底外面、或者被汇报压住
       const N = 24, steps = Array.from({ length: N + 1 }, (_, i) => 1 - (1 - i / N) ** 3);
       const curtain = p => (open ? p : 1 - p) * H;   // 灰底下沿离整块顶多远：展开从 0 拉到 H，收起从 H 收回 0
+      // 帘子下沿一路带着和末尾那行一样的圆角，灰底的左右边按末尾那行的药丸量（它伸出行外 --proc-x，裁到行宽会切掉两头，动画完才冒出来）：
+      // 一块圆角矩形跨好几行，每行只裁自己那段，各帧顶点数相同才能插值。标题栏的下角同一节奏变：帘子拉开 14px 内从圆变直（--th-r，style.css）
+      const R = 14, edge = rows[rows.length - 1].querySelector(':scope > .bubble.tfoot')?.getBoundingClientRect() ?? boxes[boxes.length - 1];
+      const arc = Array.from({ length: 5 }, (_, i) => [R * (1 - Math.cos(i * Math.PI / 8)), R * Math.sin(i * Math.PI / 8)]);
       const anims = rows.map((r, i) => {
-        const y0 = boxes[i].top - top, h = boxes[i].height;
-        // 这一行底下盖掉多少：帘子在这一行上面就整行盖住，在它下面就全露出来
-        return r.animate(steps.map(p => ({ clipPath: `inset(0 0 ${Math.min(h, Math.max(0, y0 + h - curtain(p)))}px 0)` })),
-                         { duration: D, easing: 'linear', fill: open ? 'none' : 'forwards' });
+        const y0 = boxes[i].top - top, h = boxes[i].height, l = edge.left - boxes[i].left, w = edge.right - boxes[i].left;
+        const at = (x, y) => `${x.toFixed(1)}px ${Math.min(h, Math.max(0, y - y0)).toFixed(1)}px`;
+        return r.animate(steps.map(p => {
+          const c = curtain(p), side = arc.map(([dx, dy]) => [dx, c - R + dy]);
+          const pts = [...side.map(([dx, y]) => at(l + dx, y)), ...side.reverse().map(([dx, y]) => at(w - dx, y))];
+          return { clipPath: `polygon(${l.toFixed(1)}px 0px, ${pts.join(', ')}, ${w.toFixed(1)}px 0px)` };
+        }), { duration: D, easing: 'linear', fill: open ? 'none' : 'forwards' });
       });
+      const corner = body.querySelector(`.bubble.thead[data-fold="${CSS.escape(k)}"]`)?.animate(
+        steps.map(p => ({ '--th-r': `${Math.max(0, R - curtain(p)).toFixed(1)}px` })), { duration: D, easing: 'linear', fill: open ? 'none' : 'forwards' });
       const slide = (els, to) => els.map(e => e.animate(steps.map(p => ({ transform: `translateY(${(open ? 1 - p : p) * to}px)` })),
                                                         { duration: D, easing: 'linear', fill: open ? 'none' : 'forwards' }));
       if (open) { slide(tail, dy); return fin(); }
@@ -681,6 +828,7 @@ export const ItemRow = {
         fin();
         this.$nextTick(() => {
           moves.forEach(x => x.cancel());
+          corner?.cancel();
           refs.forEach((ref, i) => {
             const off = ref.isConnected ? vis[i] - ref.getBoundingClientRect().top : 0;
             if (Math.abs(off) > 0.5) (ref === tail[0] ? tail : head).forEach(e => e.isConnected
@@ -760,26 +908,47 @@ export const ItemRow = {
         items.push({ label: `复制全部代码`, hint: `${all.length} 段`,
                      run: () => this.menu.copy(all.map(p => p.innerText).join('\n\n'), '代码') });
       }
+      // 最后一项「选择文字」：选中手指底下的那一段（段落、列表项、代码块、表格的一格……），点在正文以外就选这个气泡的第一块正文；
+      // 安卓上长按被菜单占了、双击各家浏览器不一定选字，手机上统一从这里进（menu.js 的 select）
+      const blk = e.target.closest?.(SEL_BLOCK) || this.$el.querySelector('.md, .plain');
+      if (blk && blk.textContent.trim()) items.push({ label: '选择文字', run: () => this.menu.select(blk) });
       if (items.length) this.menu.open(e, items);
     },
   },
   template: `
-    <div class="row" :class="['k-' + item.kind, { side: item.sidechain, proc: isProc(), open: item.kind === 'thead' && !item.shut }]"
-         :data-proc="isProc() ? procKey() : item.kind === 'tfoot' ? item.key : null">
+    <div class="row" :class="['k-' + item.kind, { side: item.sidechain, proc: isProc(), open: item.kind === 'thead' && !item.shut, 'todo-split': !!todoParts }]"
+         :data-proc="isProc() ? procKey() : item.kind === 'tfoot' ? item.key : null" @click="onAsk">
       <template v-if="item.kind === 'user'">
-        <div class="bubble me" :class="{ folded: isFolded }" :data-fold="fkey" v-on="menuEvents" @click.capture="onBubbleClick">
-          <small class="me-head" :class="{ shown: showUse }">{{ item.queued ? '插话' : $who.me }} · {{ clock(item.ts) }}</small>
+        <div v-if="todoParts" class="bubble me auto"><div class="plain">{{ todoParts.note }}</div></div>
+        <div class="bubble me" :class="{ folded: isFolded, auto: notMe }" :data-fold="fkey" v-on="menuEvents" @click.capture="onBubbleClick">
+          <small class="me-head" :class="{ shown: showUse }">{{ notMe ? '自动消息' : item.queued ? '插话' : $who.me }} · {{ clock(item.ts) }}</small>
           <!-- 简洁模式：气泡外面左边、和最后一行字对齐的灰色时间（最新一条一直在，别的悬停才出来，见 style.css 的 .me-time） -->
           <small class="me-time" :class="{ queued: item.queued, shown: showUse }"><span v-if="item.queued" class="mt-q">插话</span><span
             v-for="s in clock(item.ts).split(' ')" :key="s">{{ s }}</span></small>
           <div class="fold-body">
             <img v-if="item.image" :src="item.image" loading="lazy">
-            <div v-if="userMd" class="md" v-md="item"></div>
-            <div v-else-if="item.text" class="plain">{{ item.text }}</div>
+            <div v-if="userMd" class="md" v-md="mdItem"></div>
+            <div v-else-if="item.text" class="plain">{{ mdItem.text }}</div>
           </div>${FOLD_BTNS}
         </div>
       </template>
-      <!-- 一轮回复的标题栏（foldPrefixes）：箭头、工作过程、「8m 9s · 11 Tool Calls / 7 API Calls」（th-rest、th-calls 两格，一行写完），右边只有总价；
+      <!-- 群聊会话插进来的气泡（qun.js）：用户在别的页面上说的照用户气泡画；别的成员说的紧贴左边，头上一行小圆圈号码、名字、时间，
+           右键、长按圆圈把 @号码 写进输入框。气泡里是全文，照普通气泡渲染；过长的收起只露开头几行，点开看全文 -->
+      <template v-else-if="item.kind === 'qun'">
+        <div v-if="item.post.kind === 'user'" class="bubble me qun-b" :class="{ folded: qunFolded, long: qunLong }" @click="qunClick">
+          <small class="me-time shown"><span v-for="s in clock(item.ts).split(' ')" :key="s">{{ s }}</span></small>
+          <div class="fold-body"><div v-if="userMd" class="md" v-md="qunShown"></div><div v-else class="plain">{{ qunShown }}</div></div>
+          <button v-if="qunFolded" type="button" class="fold-more">展开全文 · {{ qunShown.length }} 字</button>
+        </div>
+        <div v-else class="qun-ai" :class="qunCls">
+          <small class="qun-head"><span class="qun-ava" role="button" tabindex="0" :aria-label="'在输入框里写上 @' + item.post.n"
+            @contextmenu="qunAt" @keydown.enter.prevent="qunAt" @touchstart.passive="qunPress" @touchend="qunRelease" @touchmove.passive="qunRelease"
+            @touchcancel="qunRelease">{{ item.post.n }}</span><b class="qun-name">{{ item.name }}</b><span>{{ clock(item.ts) }}</span></small>
+          <div class="bubble qun-b" :class="{ folded: qunFolded, long: qunLong }" @click="qunClick"><div class="fold-body"><div class="md" v-md="qunShown"></div></div><button
+            v-if="qunFolded" type="button" class="fold-more">展开全文 · {{ qunShown.length }} 字</button></div>
+        </div>
+      </template>
+      <!-- 一轮回复的标题栏（foldPrefixes）：箭头、工作过程、「8m 9s · 11 Tool Calls / 7 API Calls」（th-rest、th-calls 两格，一行写完），右边是上下文增量（th-grow）和总价；
            汇报那次的请求和花费不算进来，写在汇报自己的头上，「0.03¥」靠右
            （英文和符号，1 次写单数）
            （整轮的总价接在请求次数后面连着读，和过程里每一步最右边那列花费对齐）；点它收起 / 展开中间的过程。
@@ -788,8 +957,11 @@ export const ItemRow = {
            :data-fold="item.key" v-on="menuEvents" @click="toggleCard">
         <svg class="th-chev" viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg><b class="th-title">工作过程</b><span
           class="th-meta th-line"><span v-if="head.rest" class="th-rest">{{ head.rest }}</span></span><span
-          class="th-meta th-calls" :class="{ sep: head.who || head.rest }">{{ head.calls }}</span><span v-if="head.total" class="th-meta th-cost"><b
-          class="pts th-price" v-split="head.split">{{ head.total }}</b></span>
+          class="th-meta th-calls" :class="{ sep: head.who || head.rest }"><template v-for="(c, k) in head.calls" :key="k">{{ k ? ' / ' : ''
+          }}<b class="th-n">{{ c.n }}</b>{{ c.label }}</template></span><span class="th-grow-slot"><Transition name="th-grow" mode="out-in"><span
+          v-if="head.grow" :key="head.grow" class="th-grow">{{ head.grow }}</span></Transition></span><span v-if="head.total" class="th-meta th-cost"><small
+          v-if="head.est" class="pts-est">预估 · </small><b
+          class="pts th-price" v-split="head.split">${PTS_TRI}<i class="pts-zero">{{ zeroLead(head.total)[0] }}</i>{{ zeroLead(head.total)[1] }}</b></span>
       </div>
       <!-- 过程展开时，过程末尾、汇报前面的一行「收起工作过程」：和标题栏一头一尾，箭头朝上 -->
       <div v-else-if="item.kind === 'tfoot'" class="bubble ai tfoot" :data-fold="item.key"
@@ -807,7 +979,7 @@ export const ItemRow = {
            标题栏右边的总价对齐），第二行从它底下一直写到最右边再打省略号。浮动要包在里面那层普通的块里（.step-flow）：
            直接放进做截断的 -webkit-box 里会变成一个盒子项、浮不起来 -->
       <div v-else-if="isStep()" class="bubble ai step" :data-fold="fkey" v-on="menuEvents" @click="openStep">
-        <div class="step-body"><div class="step-flow"><span v-if="pts.length" class="step-pts">${PTS_BODY}</span><svg class="th-chev"
+        <div class="step-body"><div class="step-flow"><span v-if="pts.length || priceUnknown" class="step-pts">${PTS_BODY}</span><svg class="th-chev"
           viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg><span v-if="stepTools.length" class="step-tools"><span
           v-for="t in stepTools" :key="t.key" class="step-tool" :class="t.cls"><svg
           class="ticon" viewBox="2 2 12 12"><path :d="t.d"/></svg><sup v-if="t.n > 1" class="step-n">{{ t.n }}</sup></span></span>{{ stepLine }}</div></div>
@@ -818,7 +990,7 @@ export const ItemRow = {
           :class="{ shown: headOpen, 'step-head': stepOpened() }" @click="stepOpened() && shutStep()"><svg
           v-if="stepOpened()" class="th-chev step-less" viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>${PTS_HEAD}<span :class="speakerCls || null">{{ speaker }}</span><span v-if="item.effort && !item.cont"
           class="effort"> · {{ effortCap(item.effort) }}</span> · {{ clock(item.ts) }}<span v-if="thinkText" class="think-run think-btn" :class="{ open: thinkOn }" role="button" :aria-expanded="thinkOn"
-          @click.stop="toggleThink">思考{{ thinkLabel }}<svg class="think-tri" viewBox="0 0 8 8"><path d="M2 1 6.5 4 2 7z"/></svg></span><span v-else v-for="(n, k) in item.think"
+          @click.stop="toggleThink"><svg class="think-tri" viewBox="0 0 8 8"><path d="M2 1 6.5 4 2 7z"/></svg>思考{{ thinkLabel }}</span><span v-else v-for="(n, k) in item.think"
           :key="'think' + k" class="think-run">思考 {{ n }} 跳</span><em v-if="item.sidechain"> · 子代理</em><span v-if="useParts.length && !item.cont" class="use" :class="{ shown: showUse, fading: fadeUse }"> · <template
           v-for="(u, k) in useParts" :key="u.label">{{ k ? ' · ' : '' }}{{ u.label }} {{ u.n }}<b v-if="u.p" class="pts">{{ u.p }}</b></template> · 账号 {{ account }}</span></small>
         <div class="fold-body">
@@ -867,6 +1039,19 @@ export const ItemRow = {
         <template v-if="item.event">监视到：{{ item.text }} · {{ item.event }}</template>
         <template v-else>后台任务{{ { completed: '完成', failed: '失败', killed: '被终止' }[item.status] || item.status || '结束' }}：{{ item.text }}</template>
       </div>
+      <!-- 分身、子会话的汇报：查看器替父会话的主人发给 AI 的，不是用户说的话（session.on_subreport）。一行小字，点开在下面摊开原文；
+           不用 details：它收起时没法播动画，这里展开收起都要动。换号通知（分身组额度用完）也是这一类，那一行写 quota（「额度用完换了号：号A → 号B」） -->
+      <div v-else-if="item.kind === 'subreport'" class="sys subreport" :class="{ open: subShown }">
+        <button type="button" class="sys-head" :aria-expanded="subShown" @click="toggleSub">{{ item.quota || subWho + (subLine ? '：' + subLine : '') }}</button>
+        <transition name="sys-roll"><div v-if="subShown" class="sys-roll"><div><pre>{{ item.text }}</pre></div></div></transition>
+      </div>
+      <!-- 传话、传话回复：别的会话在用户允许下传来的话，查看器以主人的名义发进来，不是用户说的（session.on_relay）。样子、点开同汇报 -->
+      <div v-else-if="item.kind === 'relay'" class="sys subreport" :class="{ open: subShown }">
+        <button type="button" class="sys-head" :aria-expanded="subShown" @click="toggleSub">{{ relayHead }}</button>
+        <transition name="sys-roll"><div v-if="subShown" class="sys-roll"><div><pre>{{ item.text }}</pre></div></div></transition>
+      </div>
+      <!-- 插话分身：查看器附在用户那句话前面、告诉 AI 手上的活交给了哪个分身（server.handoff、session.on_user_text），不是用户说的 -->
+      <div v-else-if="item.kind === 'handoff'" class="line">手上的活交给了分身「{{ item.name }}」接着做</div>
       <div v-else-if="item.subtype === 'away_summary'" class="line">{{ item.text }}</div>
       <!-- 认得出的 API 报错（session.api_error_hint）：一行中文说明，悬停看原文；不归在系统消息里，一直显示 -->
       <div v-else-if="item.kind === 'apierr'" class="line limit-line">{{ item.text }}</div>

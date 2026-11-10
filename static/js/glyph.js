@@ -13,8 +13,8 @@
 const SPOTS = [['chip', 12, null], ['tag', 12, 18], ['tab', 14, null]];
 
 // 按给定的字号、行高排一行（fix 是已经打算挪的像素：行高减掉两倍、补成一侧的内边距，和样式里的做法一样），
-// 返回大写字母中心比整块中心低多少像素
-function lowBy(fontSize, lineHeight, fix = 0) {
+// 返回大写字母中心比整块中心低多少像素。输入框也用它（chat.js 的 cjkNudge：textarea 里 text-box 不好使，不管认不认都量）
+export function lowBy(fontSize, lineHeight, fix = 0) {
   const line = lineHeight || fontSize * parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lh'));
   const probe = document.createElement('div');
   probe.setAttribute('aria-hidden', 'true');
@@ -33,9 +33,19 @@ function lowBy(fontSize, lineHeight, fix = 0) {
   return baseline - capH / 2 - box.height / 2;
 }
 
+// 不裁行框、只挪内边距的几处（字号、行高同 SPOTS）：子会话药丸里的字裁了行框会被 overflow: hidden 切掉汉字上下，
+// 所以不管认不认 text-box 都量，给出 --glyph-<名>-pt / -pb，把字往下（或往上）挪回中心，字的盒子还是整行高
+const PADS = [['pill', 13, null]];
+
 export function fitGlyphs(force = false) {
-  if (!force && CSS.supports('text-box', 'trim-both cap alphabetic')) return;
   const root = document.documentElement;
+  for (const [name, fontSize, lineHeight] of PADS) {
+    const low = lowBy(fontSize, lineHeight);
+    if (!Number.isFinite(low)) continue;
+    root.style.setProperty(`--glyph-${name}-pt`, `${Math.max(0, -2 * low)}px`);
+    root.style.setProperty(`--glyph-${name}-pb`, `${Math.max(0, 2 * low)}px`);
+  }
+  if (!force && CSS.supports('text-box', 'trim-both cap alphabetic')) return;
   for (const [name, fontSize, lineHeight] of SPOTS) {
     // 缩了行高以后，浏览器把行距的一半取整的结果会变，按挪过的样子再排一次、把剩下的偏差补上
     let low = lowBy(fontSize, lineHeight);

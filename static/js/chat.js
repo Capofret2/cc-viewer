@@ -1,12 +1,16 @@
 // 对话与会话设置：输入框、发送、打断，以及模型、权限模式、上下文用量、信息面板
-const { ref, reactive, computed, nextTick, watch } = Vue;
-import { api, touch, say, fail, fileSize, clock, modelName } from './util.js';
+const { ref, reactive, computed, nextTick, watch, toRaw } = Vue;
+import { api, touch, say, fail, fileSize, clock, modelName, composerBox } from './util.js';
+import { screenSent } from './screen-clock.js';
 import { withTab, takeRejected } from './tabs.js';
-import { callPoints, fen, accountOf } from './points.js';
+import { loadQun } from './qun.js';
+import { yuan } from './points.js';
+import { lowBy } from './glyph.js';
 import { phaseLine, phaseStep, STEPS, SRC_CLASS, SRC_TIPS } from './phase.js';
 
 // 权限模式：只影响网页发起的对话，终端里的会话不受影响
 export const MODE_TIPS = {
+  denyAll: '只能对话，所有工具调用一律拒绝',
   dontAsk: '拒绝所有未预先允许的操作',
   acceptEdits: '自动允许修改文件，命令按设置执行',
   auto: '由 Claude Code 自动判断是否放行',
@@ -25,54 +29,116 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   const relayOf = tab => relayTab?.(tab) || null;
   // 草稿跟着标签走（tab.draft），回复不从这里拿，会照常写进会话记录、推送过来
   const composerInput = ref(null);
+  // 字比行框中线高多少像素（style.css 的 --cjk-nudge，输入框上边多垫、下边少垫这么多）：用 glyph.js 的探针按输入框的字号、行高
+  // 排一行量（手机、电脑各用各的字体，偏多少不一样；汉字中心和大写字母中心只差约 0.02 个字高），同一种字号、行高只量一次
+  const nudges = new Map();
+  function cjkNudge(cs) {
+    const key = `${cs.fontSize}/${cs.lineHeight}`;
+    if (!nudges.has(key)) {
+      const off = -lowBy(parseFloat(cs.fontSize), parseFloat(cs.lineHeight));
+      nudges.set(key, Number.isFinite(off) ? Math.max(-4, Math.min(4, off)) : 0);   // 量不出来就不挪
+    }
+    return nudges.get(key);
+  }
+  // 输入框的实际高度交给样式（--composer-h）。不写在根元素上：没注册的自定义属性是继承的，根上一改整页每个元素都要重算样式，
+  // 长会话一次几百毫秒，打字折行、粘贴、发出去缩回都会来。
+  // style.css 里把它注册成不继承的（@property），只写到用它的那几层：输入框（指令卡片 inherit）、对话区的 .log-body、
+  // .logwrap（回到顶部/底部那颗 inherit）；改了只重算这几个元素。屏幕下方的提示条由 menu.js 照 composerBox 写在自己身上
+  // （写在 body 上让它继承不行：body 上一写，长会话整页重算约 200ms）。
+  // 新挂上来的 .log-body、.logwrap 跟着输入框一起挂上，ResizeObserver 一开始就量一次，会写到它们
+  function setComposerH(h) {
+    const v = `${h}px`;
+    for (const el of document.querySelectorAll('.logwrap, .log-body, form.composer')) el.style.setProperty('--composer-h', v);
+    composerBox.h = h;
+  }
+  // 每打一个字都走这里（先读后写）：以前读写交替，一键强制样式 5 次、强制排版 5 次，
+  // 还每键往输入框和小标签那一排写一个随字数变的 --composer-w（继承的变量，一变底下全部元素重算样式）。现在：
+  // 样式值一次读齐；样式变量值没变就不写（setVar）；--composer-w 先按样式的公式夹好再写，手机上每键都是同一个值；
+  // 影子的字体样式没变不重设；输入框外框的高度（--composer-h）不在这里量，交给 composerWatcher（ResizeObserver，同一帧画之前就到）
+  const setVar = (el, k, v) => { if (!el || el.style.getPropertyValue(k) === v) return false; el.style.setProperty(k, v); return true; };
+  const LINER_KEYS = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'tabSize'];
+  const SHADOW_KEYS = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'wordBreak',
+                       'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'minHeight'];
+  // 快路（打字时几乎都走这条）：先只写看不见的影子、把高度放开（auto），一次排版把要量的全量完，再一起写——每键只逼一次排版。
+  // 影子按上一键量到的文字框宽度（lastCW）排：打字时它不变。量完对一下，对不上、宽度这一键变了（电脑上越打越宽）、
+  // 高度顶到 200 要出滚动条（滚动条会占宽度）时走慢路，照原来的先后：定宽、量高、写高、再量让不让位
+  const lastCW = new WeakMap();
+  const MAX_H = 200;
   function autoGrow() {
     const el = composerInput.value;
     if (!el) return;
-    fitWidth(el);   // 先定宽再量高：宽度变了，折不折行跟着变
-    el.style.height = 'auto';
+    const box = el.closest('.composer');
+    const cs = getComputedStyle(el);
+    setVar(box, '--cjk-nudge', `${cjkNudge(cs).toFixed(2)}px`);
+    // 改了 --cjk-nudge（内边距跟着变）以后再读，读到的是新的；平时它不变，这里只是把值抄下来，后面写高度不会让它们变
+    const btns = box?.querySelector('.composer-btns'), host = box?.parentElement;
+    const pre = box && { bs: getComputedStyle(box), vals: SHADOW_KEYS.map(k => cs[k]), liner: LINER_KEYS.map(k => cs[k]) };
     // 缓存失效的提示（cache-ph）写在透明的 placeholder 里，比平时的提示长，窄屏上会折行；浏览器量 scrollHeight 时把折行的提示也算进去，
     // 删空时输入框平白高成两行。显示它的那行字本来就只有一行（.cache-hint），所以空着时按一行（rows=1）的高度算
     const empty = !el.value && el.classList.contains('cache-ph');
-    el.style.height = Math.min(empty ? el.clientHeight : el.scrollHeight, 200) + 'px';
-    fitButtons();
-    // 把输入框的实际高度告诉样式，「回到底部」按钮据此往上让
-    const box = el.closest('.composer');
-    if (box) document.documentElement.style.setProperty('--composer-h', `${box.offsetHeight}px`);
+    if (!btns || !host) {   // 没有外框、按钮（不该出现）：只管高度
+      el.style.height = 'auto';
+      el.style.height = Math.min(empty ? el.clientHeight : el.scrollHeight, MAX_H) + 'px';
+      return;
+    }
+    const shift = box.classList.contains('drop') ? parseFloat(pre.bs.getPropertyValue('--drop-shift')) || 0 : 0;
+    // 写：两个看不见的影子，和放开高度
+    putLiner(pre.liner, el.value);
+    const guess = lastCW.get(el);
+    if (guess) putShadow(pre.vals, guess - shift, el);
+    el.style.height = 'auto';
+    // 读（一次排版）
+    const slot = host.querySelector(':scope > .tools-slot');
+    const w = composerW(box, host, slot, pre.bs, shift, el.value ? liner.getBoundingClientRect().width : 0, btns.offsetWidth);
+    const cw = el.clientWidth, h0 = empty ? el.clientHeight : el.scrollHeight;
+    const m = guess === cw && cw > 0 && h0 < MAX_H && measure(el, btns, false);
+    // 写
+    const wide = setVar(box, '--composer-w', w) | setVar(slot, '--composer-w', w);   // 先定宽再量高：宽度变了，折不折行跟着变
+    if (m && !wide) {
+      el.style.height = h0 + 'px';
+      dropApply(box, shift, pre.vals, m);
+      return;
+    }
+    el.style.height = Math.min(empty ? el.clientHeight : el.scrollHeight, MAX_H) + 'px';   // 慢路：宽度变了要重新量
+    fitButtons(pre);
   }
   // 输入框先窄（样式里的 --composer-min），打字时先往两边变宽，宽到正文那一栏才折行变高（电脑上一开始就很长不好看）。
-  // 拿一个不折行的影子量最长那一行多宽，加上左边（「＋」那一截）、按钮那一块和两头的边，写进外层的 --composer-w，
+  // 拿一个不折行的影子量最长那一行多宽，加上左边（「＋」那一截）、按钮那一块和两头的边，写进输入框和同一页小标签那一排（.tools-slot）的 --composer-w，
+  // 不写在外层（main.log）上：它是整段正文的祖先，继承的变量在它上面一改，长会话每打一个字都要重算整段正文的样式，
   // 样式按 min(100%, max(起始宽度, 它)) 定宽；手机上那一栏本来就比起始宽度窄，照旧撑满。底下小标签那一排跟着一样宽
-  let liner = null;
-  function fitWidth(el) {
-    const box = el.closest('.composer');
-    const host = box?.parentElement;
-    if (!host) return;
+  // 写进去的值先夹到 [起始宽度, 两处容器里较宽的内容宽度] 之间：样式是 min(100%, max(起始宽度, 它))，两处的 100% 都不超过上界，
+  // 所以算出来的宽度和不夹时一样；手机上那一栏比起始宽度窄，夹完每键都是这一栏的宽度，值不变就不写
+  let liner = null, linerFont = '';
+  const contentW = (el, st = getComputedStyle(el)) => el.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+  function putLiner(font, text) {
     if (!liner) {
       liner = document.createElement('span');
       liner.setAttribute('aria-hidden', 'true');
       Object.assign(liner.style, { position: 'fixed', left: '-9999px', top: '0', visibility: 'hidden', whiteSpace: 'pre' });
       document.body.append(liner);
     }
-    const cs = getComputedStyle(el), bs = getComputedStyle(box);
-    for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'tabSize']) liner.style[k] = cs[k];
-    liner.textContent = el.value;   // 多行时影子宽度就是最长那一行
-    const text = el.value ? liner.getBoundingClientRect().width : 0;
+    const key = font.join('|');
+    if (key !== linerFont) { linerFont = key; LINER_KEYS.forEach((k, i) => (liner.style[k] = font[i])); }
+    liner.textContent = text;   // 多行时影子宽度就是最长那一行
+  }
+  // text：影子量到的最长那一行多宽；btnsW：按钮那一块多宽。只读不写，返回要写的 --composer-w
+  function composerW(box, host, slot, bs, shift, text, btnsW) {
     // 左边一律按没让到底下时算（让了以后左边少了「＋」那一截，按它算会来回跳）；右边是按钮离边 --pad、按钮、按钮前留的 8px（同 fitButtons）
-    const shift = box.classList.contains('drop') ? parseFloat(bs.getPropertyValue('--drop-shift')) || 0 : 0;
-    const btns = box.querySelector('.composer-btns');
     const need = parseFloat(bs.borderLeftWidth) + parseFloat(bs.paddingLeft) + shift + text + 8
-      + (btns?.offsetWidth || 0) + (parseFloat(bs.getPropertyValue('--pad')) || 0) + parseFloat(bs.borderRightWidth) + 4;
-    host.style.setProperty('--composer-w', Math.ceil(need) + 'px');
+      + btnsW + (parseFloat(bs.getPropertyValue('--pad')) || 0) + parseFloat(bs.borderRightWidth) + 4;
+    const cap = Math.max(contentW(host), slot ? contentW(slot) : 0);
+    const min = parseFloat(bs.getPropertyValue('--composer-min')) || 0;
+    return Math.ceil(Math.min(cap, Math.max(min, need))) + 'px';
   }
   // 按钮和文字互相让：文字占满整宽，按钮浮在右下角。拿一个看不见的影子照着输入框排一遍字（没字就排占位提示），
   // 有哪一行伸进了按钮那一块（左边再留 8px），就给输入框加 drop，按钮落到文字下面另起一排；
   // 输入框到了最高、里面能滚时，哪一行都可能滚到按钮底下，也算碰到
-  let shadow = null;
-  function fitButtons() {
-    const el = composerInput.value;
-    const box = el?.closest('.composer');
-    const btns = box?.querySelector('.composer-btns');
-    if (!btns || !el.clientWidth) return;
+  // pre：autoGrow 先读好的样式值（写高度之前读的，省一次强制样式）；ResizeObserver 单独调时自己读
+  let shadow = null, shadowStyle = '';
+  // 末尾补一个零宽字符：结尾是换行时，影子里也要有那一行空行。
+  // 缓存失效的提示（cache-ph，见 index.html）不量：它比平时的提示长，量了按钮就让到底下、输入框平白高出一行，
+  // 叠上去显示它的那行字从文字区的左边起、到按钮左边 8px 为止（--hint-left、--hint-w），放不下截成省略号
+  function putShadow(vals, width, el) {
     if (!shadow) {
       shadow = document.createElement('div');
       shadow.setAttribute('aria-hidden', 'true');
@@ -80,42 +146,55 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
                                     whiteSpace: 'pre-wrap', overflowWrap: 'break-word', boxSizing: 'border-box' });
       document.body.append(shadow);
     }
-    const cs = getComputedStyle(el);
-    for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'wordBreak',
-                     'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'minHeight']) {
-      shadow.style[k] = cs[k];
-    }
-    // 让到底下以后文字往左多出「＋」那一截（--drop-shift）：一律按没让时的宽度量，
-    // 不然变宽以后字又排得下、取消让位，变窄了又碰到按钮，来回跳
-    const shift = box.classList.contains('drop') ? parseFloat(getComputedStyle(box).getPropertyValue('--drop-shift')) || 0 : 0;
-    shadow.style.width = el.clientWidth - shift + 'px';
-    // 末尾补一个零宽字符：结尾是换行时，影子里也要有那一行空行。
-    // 缓存失效的提示（cache-ph，见 index.html）不量：它比平时的提示长，量了按钮就让到底下、输入框平白高出一行，
-    // 叠上去显示它的那行字从文字区的左边起、到按钮左边 8px 为止（--hint-left、--hint-w），放不下截成省略号
+    const key = vals.join('|');
+    if (key !== shadowStyle) { shadowStyle = key; SHADOW_KEYS.forEach((k, i) => (shadow.style[k] = vals[i])); }
+    shadow.style.width = width + 'px';
     const ph = el.classList.contains('cache-ph') ? '' : el.placeholder;
-    shadow.textContent = (el.value || ph) + '​';
-    box.style.setProperty('--hint-left', `${el.offsetLeft}px`);
-    box.style.setProperty('--hint-w', `${Math.max(0, btns.getBoundingClientRect().left - el.getBoundingClientRect().left - 8)}px`);
-    const s = shadow.getBoundingClientRect();
+    shadow.textContent = (el.value || ph) + '\u200b';
+  }
+  // 只读：文字框、按钮、影子的位置。scrolls：输入框里能不能滚（快路高度没顶到上限，不会滚）
+  function measure(el, btns, scrolls) {
     const range = document.createRange();
     range.selectNodeContents(shadow);
+    return { eLeft: el.offsetLeft, eL: el.getBoundingClientRect().left, bL: btns.getBoundingClientRect().left, btnsH: btns.offsetHeight,
+             s: shadow.getBoundingClientRect(), rects: [...range.getClientRects()], scrolls };
+  }
+  // 只写：提示的位置、让不让位
+  function dropApply(box, shift, vals, m) {
+    setVar(box, '--hint-left', `${m.eLeft}px`);
+    setVar(box, '--hint-w', `${Math.max(0, m.bL - m.eL - 8)}px`);
     // 按钮比文字区更靠右（文字两边留得一样宽，按钮贴得更近），横向按按钮实际的位置算
-    const left = btns.getBoundingClientRect().left - el.getBoundingClientRect().left - shift - 8;
-    const top = s.height - btns.offsetHeight;
+    const left = m.bL - m.eL - shift - 8;
+    const top = m.s.height - m.btnsH;
     // 药丸：字一超过一行就让（「＋」、按钮都落到底下那一行，文字左右一样宽，谷歌的输入框也是这样；
     // 不然多行时左边让着「＋」、右边没让，左右边距对不齐）
-    const multi = s.height > parseFloat(cs.minHeight) + 1;
+    const multi = m.s.height > parseFloat(vals[SHADOW_KEYS.indexOf('minHeight')]) + 1;
+    const hit = multi || m.scrolls || m.rects.some(r => r.width > 0.5 && r.right - m.s.left > left && r.bottom - m.s.top > top);
+    box.classList.toggle('drop', hit);
+  }
+  // pre：autoGrow 先读好的样式值；ResizeObserver 单独调时自己读
+  function fitButtons(pre) {
+    const el = composerInput.value;
+    const box = el?.closest('.composer');
+    const btns = box?.querySelector('.composer-btns');
+    if (!btns || !el.clientWidth) return;
+    const vals = pre?.vals || (cs => SHADOW_KEYS.map(k => cs[k]))(getComputedStyle(el));
+    const bs = pre?.bs || getComputedStyle(box);
+    // 让到底下以后文字往左多出「＋」那一截（--drop-shift）：一律按没让时的宽度量，
+    // 不然变宽以后字又排得下、取消让位，变窄了又碰到按钮，来回跳
+    const shift = box.classList.contains('drop') ? parseFloat(bs.getPropertyValue('--drop-shift')) || 0 : 0;
+    const cw = el.clientWidth;
+    putShadow(vals, cw - shift, el);
     // 空着挂缓存失效提示时不看能不能滚：浏览器把折行的透明提示算进 scrollHeight，窄屏上就判成碰到、让到底下，
     // 让了文字区宽出 --drop-shift 提示又排得下、取消让位，变窄又折行，每一帧来回切，输入框上下跳个不停（手机上碰到过）
     const scrolls = !(!el.value && el.classList.contains('cache-ph')) && el.scrollHeight > el.clientHeight + 1;
-    const hit = multi || scrolls
-      || [...range.getClientRects()].some(r => r.width > 0.5 && r.right - s.left > left && r.bottom - s.top > top);
-    box.classList.toggle('drop', hit);
+    const m = measure(el, btns, scrolls);
+    lastCW.set(el, cw);
+    dropApply(box, shift, vals, m);
   }
   // 输入框的高度一变（包括刚画出来的那一下）就告诉样式，「折叠」「回到底部」按钮据此往上让。
   // 只在打字、切标签页时量不够：页面刚打开时输入框还没画出来，量到的是 0，按钮会压住发送和打断键
-  const composerWatcher = new ResizeObserver(([e]) =>
-    document.documentElement.style.setProperty('--composer-h', `${e.target.offsetHeight}px`));
+  const composerWatcher = new ResizeObserver(([e]) => setComposerH(e.target.offsetHeight));
   // 按钮多了少了（开始干活多出打断键）、输入框变宽变窄，都要重新看一遍让不让
   const btnsWatcher = new ResizeObserver(() => fitButtons());
   watch(composerInput, el => {
@@ -243,19 +322,31 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     uploadFiles(files.filter(f => !isImage(f)));
   }
 
-  async function sendChat() {
+  // 表单提交时会把事件当参数传进来，所以发送和插话分身各包一层，不直接拿参数当开关
+  // 语音输入还开着（含等最后几个字）时不让发：发送键灰着，回车、插话分身也在这里一起拦住。
+  // 语音模块在 app.js 里比这里晚建，由它用 setVoiceBusy 把判断交进来
+  let voiceBusy = () => false;
+  const setVoiceBusy = f => { voiceBusy = f; };
+  const sendChat = () => send(false);
+  // 输入框旁「分身接着干活，先回答这句」（Claude 在干活、输入框里有字时才有）：服务器停下这一轮、
+  // 从停下的地方分身接着做，这句话交给本体先回答（server.handoff）
+  const handoffChat = () => send(true);
+  async function send(handoff) {
     const tab = current.value, text = tab && tab.draft.trim();
     // 从待办页开出的新会话（tab.todoNote，todos.js）输入框空着也能发：发的就是那段说明
     if (!tab || (!text && !tab.attach.length && !tab.files.length && !tab.staged?.length && !(tab.fresh && tab.todoNote))) return;
+    if (voiceBusy(tab)) return say("正在语音输入，结束后再发送");
     // 先查再清空：上一句还没发出去时直接清掉输入框，这句就丢了
     if (tab.sending) return say('上一条消息仍在发送，请稍候');
     if (tab.files.some(f => f.xhr)) return say('文件仍在上传，请稍候');
     if (tab.files.some(f => f.error)) return say('有文件上传失败，请先移除', { err: true });
+    // 群聊会话里 @ 了冷了的成员：提示一下要花多少，用户还要发就发
+    if (tab.qun?.on && !handoff && /(^|\s)@\d/.test(text) && !(await qunColdOk(tab, text))) return;
     const images = tab.attach.splice(0), files = tab.files.splice(0);
     const shrink = shrinkFrom();
     tab.draft = '';
     nextTick(() => { autoGrow(); shrink(); });
-    await deliver(tab, text, images, files);
+    await deliver(tab, text, images, files, handoff);
   }
   // 发出去以后输入框缩回一行，带动画（大段话发出去后不能一下子缩回去）：清空前记下输入框和底下那排小标签（简洁模式）的宽高，
   // 清空、重新量好以后从旧的宽高动画到新的。字已经清空了，中间只是框在变：输入框是贴底的，文字和按钮都靠底，看着是上沿往下收、两边往里收。
@@ -308,13 +399,15 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     tab.failed = null;
     nextTick(autoGrow);
   }
-  async function deliver(tab, text, images = [], files = []) {
+  // handoff：插话分身（见 handoffChat）。这句话不排在这一轮后面，而是打断以后开新的一轮
+  async function deliver(tab, text, images = [], files = [], handoff = false) {
     if (tab.sending) return say('上一条消息仍在发送，请稍候');
     tab.sending = true;
     // 从待办页开出的新会话：那段说明拼在前面，用户写了话才隔一道 ---。
     // 没建成时退回输入框的照旧只是用户写的那句（tab.failed.text），说明还挂在卡片上，重发时再拼
     const said = text;
     if (tab.fresh && tab.todoNote) text = tab.todoNote.text + (said ? `\n---\n${said}` : '');
+    screenSent(tab, text);   // 屏幕时间：输入框里打字的时间记到这句话
     // 先把话挂出来、清空输入框，用户立刻看到反馈。待发的话排在前面，每一条各挂一个「发送中」气泡
     const withStaged = !tab.fresh && tab.staged?.length > 0;
     // 带着文件的，「发送中」气泡里先列出文件名（服务器写进记录的是完整路径，记录到了就换成那份）
@@ -322,7 +415,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     const texts = [...(withStaged ? tab.staged.map(s => s.text.trim()) : []), shown].filter(Boolean);
     // 从会话末尾往后找自己这句（apply 里的 pending）。往上翻远了、手上这批没到末尾（tabs.js 的 cut）时末尾是 total，
     // 用手上这批的结尾的话，回到底部换成末尾那段以后会从更早的地方找，前面有一样的话（比如「现在呢」）就把气泡提前撤了
-    const at = tab.cut ? tab.total : tab.offset + tab.items.length, mid = !!tab.running, base = Date.now() + Math.random();
+    const at = tab.cut ? tab.total : tab.offset + tab.items.length, mid = !!tab.running && !handoff, base = Date.now() + Math.random();
     const ids = (texts.length ? texts : ['']).map((t, k) => {
       tab.pending.push({ id: base + k, text: t, at, sent: false, mid,
                          shots: k === Math.max(texts.length, 1) - 1 ? images.map(im => im.url) : [] });
@@ -345,8 +438,16 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
         let r;
         const asked = Date.now();
         try {
-          r = await withTab(tab, () => api(`/api/tabs/${tab.id}/say`, { method: 'POST', body }));
+          r = await withTab(tab, () => api(`/api/tabs/${tab.id}/${handoff ? 'handoff' : 'say'}`, { method: 'POST', body }));
         } catch (e) { delete tab.inflight[nonce]; throw e; }
+        if (handoff && r.handoff === false) say('这一轮刚好做完了，这句话照常发出，没有分身');
+        // 群聊会话：这句话 @ 了别人、没交给这个会话（服务器 qun_route）。发送中的气泡撤掉，这句话照群里的气泡画；@ 的成员有没交过去的写明原因
+        if (r.qunErr?.length) say(r.qunErr.join('；'), { err: true });
+        if (r.qunHere === false) {
+          tab.pending = tab.pending.filter(x => !ids.includes(x.id));
+          tab.running = r.running;
+          loadQun(tab);
+        }
         // 推送可能比这个回复先到（apply 收到推送会记 phaseAt）：那时推来的是更新的状态，服务器认为已经推过、不会再推，
         // 拿回复里的旧状态（多半是「正在核对额度」，待发的话也还没清）盖掉它，界面就停在那里直到状态再变
         if (!(tab.phaseAt > asked)) {
@@ -360,9 +461,35 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
       // 没发出去：撤掉气泡，把这句话连同图片留着，旁边给个重试按钮（待发的话还在服务器上，重试时照样一起带上）
       tab.pending = tab.pending.filter(x => !ids.includes(x.id));
       tab.failed = { text: said, images, files, error: e.message };
-      if (tab.fresh) tab.running = false;   // 还没有会话，没有推送来把状态那一块收掉
+      if (tab.fresh) tab.running = tab.stopping = false;   // 还没有会话，没有推送来把状态那一块收掉
     }
     tab.sending = false;
+  }
+  // 群聊会话 @ 冷了的成员前问一句（服务器 /qun/check 按冷热估要整段重写多少）；查不出来不拦，照常发
+  async function qunColdOk(tab, text) {
+    let cold = [];
+    try { cold = (await api(`/api/tabs/${tab.id}/qun/check`, { method: 'POST', body: { text } })).cold || []; }
+    catch (e) { say(e.message, { err: true }); return false; }   // 群里没有这个号：说清楚，这句话留在输入框里
+    if (!cold.length) return true;
+    const lines = cold.map(c => `@${c.n}「${c.name}」${c.why ? `（${c.why}）` : ''}${c.yuan != null ? `，说一句约 ${c.yuan.toFixed(2)} 元` : ''}`);
+    return confirm(`这几个成员的缓存冷了，叫醒要把上下文整段重写：\n${lines.join('\n')}\n还要发吗？`);
+  }
+  // 群聊气泡头像上右键、长按（item-row.js 的 qunAt）：把 @号码 写进输入框，光标停在后面接着写
+  function atMember(n) {
+    const tab = current.value;
+    if (!tab) return;
+    const el = composerInput.value, tag = `@${n} `;
+    const at = el && document.activeElement === el ? el.selectionStart : tab.draft.length;
+    const before = tab.draft.slice(0, at), after = tab.draft.slice(at);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    tab.draft = before + lead + tag + after;
+    nextTick(() => {
+      autoGrow();
+      if (!el) return;
+      el.focus();
+      const pos = (before + lead + tag).length;
+      el.setSelectionRange(pos, pos);
+    });
   }
   // 引用回复：把这段话逐行加上 > 放进草稿，光标停在后面接着写
   function quote(text) {
@@ -387,18 +514,43 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     });
   }
 
-  // 打断：点下去按钮就变成「正在打断」，等这一轮真的停下（推送来 running=false）再撤；没打断成就说出来
+  // 申请卡片上的「同意」「不同意」（markdown.js 画、item-row.js 认出会话最后那个申请）：等于在输入框里打这几个字点发送，
+  // 待发的话照常一起带上；输入框里正写着的话不动
+  async function answer(text) {
+    const tab = current.value;
+    if (!tab || tab.fresh || readonly.value) return;
+    await deliver(tab, text);
+  }
+
+  // 打断：点下去输入框上方写「已请求中断」，等这一轮真的停下（推送来 running=false）再撤；没打断成就说出来。
+  // 按钮一直能按（灰着按不动时模型还在说话，人什么也做不了）：FORCE_AFTER 以内再按就是再打断一次，
+  // 连点两下不会误伤；过了还没停，后端支持的话（forceStop）它展开成「强制中断」，再按就结束这一轮的 Claude Code。旧后端一直是再打断一次
+  const FORCE_AFTER = 1500;
   async function stopChat() {
     const tab = current.value;
-    if (!tab || tab.stopping) return;
-    tab.stopping = true;
-    tab.stopAt = tab.results || 0;   // 结果消息数比这多了，就是被打断的那一轮停了（见 tabs.js 的 apply）
-    tab.stopT = Date.now();          // 「已请求打断」的秒数从点下这一刻数起（见 workLine）
+    if (!tab) return;
+    const id = tab.fresh ? tab.birth : tab.id, force = tab.stopping && tab.stopForce;
+    if (!id) return say('这句话还没到服务器，请稍后再按');
+    if (!tab.stopping) {
+      const t = tab.stopT = Date.now();   // 「已请求打断」的秒数从点下这一刻数起（见 workLine）
+      tab.stopping = true;
+      tab.stopForce = false;
+      tab.stopAt = tab.results || 0;   // 结果消息数变了，就是被打断的那一轮停了（见 tabs.js 的 apply）
+      if (tab.forceStop) setTimeout(() => { if (tab.stopping && tab.stopT === t) tab.stopForce = true; }, FORCE_AFTER);
+    }
     try {
-      await withTab(tab, () => api(`/api/tabs/${tab.id}/interrupt`, { method: 'POST' }));
+      const r = await withTab(tab, () => api(`/api/tabs/${id}/interrupt${force ? '?force=1' : ''}`, { method: 'POST' }));
+      if (r.killed) {
+        Object.assign(tab, { running: false, phase: null });
+        say(`已强制中断，下次发话时自动续上${r.bg ? `；${r.bg} 个后台任务也一起结束了` : ''}`);
+      }
+      // 这一刻没东西可停（正好在两轮之间）或者已经停了：不挂着「等待停止」，下一轮照常是普通的打断
+      if (r.noop || r.running === false || (r.results != null && r.results !== tab.stopAt)) tab.stopping = false;
     } catch (e) {
-      tab.stopping = false;
-      fail('中断', e);
+      // 打断没成：还能强制就留着按钮等用户按，强制也没成才撤
+      if (tab.forceStop && !force) tab.stopForce = true;
+      else tab.stopping = false;
+      fail(force ? '强制中断' : '中断', e);
     }
   }
 
@@ -429,10 +581,12 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 会话信息面板
   // summary 是后台写的会话摘要（服务器 summaries.py），sumOpen 是点开了没有
   const info = reactive({ open: false, loading: false, error: '', data: null, tab: '', summary: null, sumOpen: false, sumError: '' });
-  // 模型下拉只给这三个，不列 CLI 报上来的那份，所以新会话标签页也不用等取列表。
+  // 模型下拉只给这几个，不列 CLI 报上来的那份，所以新会话标签页也不用等取列表。
   // 后两个性价比低，名字后面写明不推荐。GPT 号只能用 GPT 的模型，换成下面那几个（服务器的 instance.GPT_MODELS，第一个是默认）
   const claudeModels = [
     { value: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+    // Fable 5.2 暂按 Opus 5.5 的 3 倍收（points_rates.json），名字后面写明价钱
+    { value: 'claude-fable-5-2', displayName: 'Fable 5.2（3 倍价）' },
     { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5（性价比低，不推荐）' },
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5（性价比低，不推荐）' },
   ];
@@ -465,6 +619,9 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   });
   // GPT 号、DeepSeek 号上 auto 权限模式用不了（要 Claude 模型审核每个动作），选着 auto 时实际按 dontAsk 跑（服务器 run_mode，快照里的 runMode）
   const runModeOf = tab => tab.runMode || (tab.webMode === 'auto' && familyOf(tab) !== 'claude' ? 'dontAsk' : tab.webMode);
+  // 这个号能不能用 auto（权限模式下拉里那句说明用）：以前模板写 runModeOf({ ...current, webMode: 'auto', runMode: null })，
+  // 展开时把整个标签页读了一遍，整页就跟着草稿变，每打一个字重画两次，改成只看号是哪家的
+  const autoFallback = tab => familyOf(tab) !== 'claude';
   // 会话正在用的模型是不是这一项：两边都可能带着上下文长度之类的后缀（比如 [1m]，DeepSeek 下拉里的那项带、记录里回的不带），去掉再比
   const bare = m => (m || '').replace(/\[.*\]$/, '');
   const isModel = (value, model) => !!model && bare(model) === bare(value);
@@ -559,11 +716,13 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     modeBusy.value = false;
   }
 
-  // 换账号：服务器会收掉连着的 CLI，下次发话用新号续接；信息面板里的账号、模型列表都跟着作废
+  // 换账号：服务器会收掉连着的 CLI，下次发话用新号续接；信息面板里的账号、模型列表都跟着作废。
+  // 用户点的号只管下一句，服务器不再替他挑（manual_pick）。比的是输入框上显示的那个（nextAccount）：
+  // 冷了的会话显示着服务器挑好的号时，点回原来的号也要告诉服务器
   const accountError = ref(''), accountBusy = ref(false);
   async function setAccount(account) {
     const tab = current.value;
-    if (!tab || account === tab.account || accountBusy.value) return;
+    if (!tab || account === (tab.nextAccount || tab.account) || accountBusy.value) return;
     if (tab.fresh) return (tab.account = account);   // 新会话标签页：空的就是按设置走，建会话时一起交给服务器
     accountBusy.value = true;
     try {
@@ -589,8 +748,10 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 简洁模式新会话页输入框里的提示：「向助手提问」「向 GPT 提问」，名字是拉丁字母开头的和「向」之间空一格
   const askHint = tab => { const n = aiName(tab); return `向${/^[\x00-\x7f]/.test(n) ? ' ' : ''}${n}${/^[\x00-\x7f]/.test(n) ? ' ' : ''}提问`; };
   // 新会话页的问候：按此刻的时段问好，后面接用户名；游客（没有名字）和单用户实例默认的「用户」只问好、不写对象
+  // 问候只看钟点：整页模板读的是这个 computed，钟点变了才重画；以前直接读 tick，开着新会话页时整页每秒重画一次
+  const hourNow = computed(() => new Date(tick.value).getHours());
   function greet(name) {
-    const h = new Date(tick.value).getHours();
+    const h = hourNow.value;
     const part = h >= 5 && h < 11 ? '早上好' : h >= 11 && h < 13 ? '中午好' : h >= 13 && h < 18 ? '下午好' : '晚上好';
     return (name && name !== '用户' && name !== '游客' ? `${part}，${name}` : part) + '~';
   }
@@ -613,7 +774,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
   function workState(tab) {
     const now = tick.value, silent = Math.round(pushQuiet() / 1000);
-    const p = tab.stopping ? { kind: 'stopping', age: 0 } : tab.phase;
+    const p = tab.stopping ? { kind: 'stopping', age: 0, force: tab.stopForce } : tab.phase;
     // 秒数：阶段从收到推送那刻接着数；「已请求打断」从点打断那刻数，不接着算原来那一步已经过了多久
     const gone = Math.max(0, (now - ((tab.stopping && tab.stopT) || tab.phaseAt || now)) / 1000);
     // 主语：挂了人设卡写卡名，没挂按号写，GPT 号写 GPT（和气泡上的标签一致）
@@ -636,35 +797,54 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     return out;
   }
 
-  // 缓存失效提醒：缓存一小时没用就失效，下一次请求要把整段上下文重新写入缓存，比接着缓存贵得多。
-  // 离这个会话上一次请求（主会话的，不算子代理）超过一小时，输入框里最上面一行常驻的小字（淡红药丸），写明重新写入大约要花几分：
-  // 当前上下文 × 这个模型的缓存写入单价（收钱用的，和气泡上的分一样），这一轮要输出多少事先不知道，没算进去。
-  // 正在跑的不提醒（请求刚发出去）；时间到了跟着每秒的 tick 自己冒出来。预测拦截那边同样按一小时算（reserve.next_cost）
-  // DeepSeek 号不提醒（它的缓存存活时间很长）：官方写缓存不再使用后「一般为几个小时到几天」才清空，
-  // 没有一个说得准的时限，一小时就说失效是错的；预测拦截那边同样不按一小时算它（reserve.next_cost）
-  // 选中的号和上一次回复的号不一样，也同样提醒：缓存跟着号走，换了号下一次请求照样整段重新写入，DeepSeek 号也一样。
-  // 上一次回复是哪个号发的查不到（没有记录）就不说换了号，「取不到」不当成「不一样」。
-  // 写成三段（lead、mark、tail）再接金额：输入框里显示时 mark 和金额用计费的红色（index.html 的 .cache-hint）
-  const CACHE_TTL = 3600 * 1000;
+  // 缓存失效提醒：缓存接不上了（过了时效、换了号或模型、号的额度不够要换号），下一次请求要把整段上下文重新写入缓存，比接着缓存贵得多。
+  // 输入框里最上面一行常驻的小字（淡红药丸），写明为什么、重新写入大约要花几分。冷还是热、花多少都由服务器算（/api/tabs/{id}/heat，
+  // heat.judge），和侧边栏变灰、ccsub ls、传话那一关、预测拦截是同一套规矩（reserve.cache_miss：一律按一小时，DeepSeek 不按时间失效），
+  // 前端不另算（以前这里自己按一小时算、冷热按五分钟算，和服务器对不上）。热着的到了 until 跟着每秒的 tick 自己变冷（同 heat.aged）；
+  // 换号、换模型、一轮干完、记录长了就重新问一次，开着的时候每 HEAT_POLL 再问一次（号的额度会变）。
+  // 正在跑的不提醒（请求刚发出去）。旧后端没有这个接口就不提醒。
+  // 金额写在最前面、原因跟在后面：手机上一行放不下时从末尾截成省略号，截掉的是原因而不是金额。
+  // 写成 pre、cost、why 三段：输入框里显示时只有金额用主题色（index.html 的 .cache-hint），text 是拼好的整句，给原生提示用
+  const HEAT_POLL = 30000;
+  const HEAT_WHY = { idle: '1H缓存已过期', moved: '换了账号缓存不通用', model: '换了模型缓存不通用', quota: '额度不够要换账号',
+                     compact: '刚压缩过要重写摘要', edit: '改过上下文要重写' };
+  async function loadHeat(tab) {
+    if (!tab || tab.fresh || readonly.value || tab.heatGone) return;
+    const asked = tab.id;
+    try {
+      const h = await api(`/api/tabs/${tab.id}/heat`);
+      if (tab.id === asked) tab.heat = h;
+    } catch (e) {
+      if (e.status === 404 && e.message === 'Not Found') tab.heatGone = true;   // 旧后端：没有这个接口（FastAPI 的默认 404），不再问
+      else tab.heat = null;   // 这一次没算出来：不提醒，下一次再问（不把取不到当成热或冷）
+    }
+  }
+  watch(() => { const t = current.value; return t && !t.fresh && [t.id, t.account, t.webModel, t.running, t.total]; },
+        v => v && !current.value.running && loadHeat(current.value));
+  setInterval(() => !document.hidden && current.value && !current.value.running && loadHeat(current.value), HEAT_POLL);
+  // 缓存还热不热只在过了 until 那一刻变一次：每个标签页一个 computed 盯着 tick，翻转时才让整页重画
+  // （以前 cacheNote 直接读 tick，热着的会话开着时整页每秒重画一次）
+  const warmMemo = new WeakMap();
+  function warmNow(tab) {
+    const raw = toRaw(tab);
+    let c = warmMemo.get(raw);
+    if (!c) {
+      const t = reactive(raw);
+      warmMemo.set(raw, c = computed(() => { const u = t.heat?.until; return !u || tick.value / 1000 <= u; }));
+    }
+    return c.value;
+  }
   function cacheNote(tab) {
     if (tab.fresh || tab.running) return null;
-    let last = null;
-    for (let i = (tab.items?.length || 0) - 1; i >= 0; i--) {
-      const it = tab.items[i];
-      if (it.use && it.ts && !it.sidechain) { last = it; break; }
-    }
-    if (!last) return null;
-    const was = accountOf(last.mid), moved = !!(was && tab.account && was !== tab.account);
-    const ttl = CACHE_TTL;
-    const expired = familyOf(tab) !== 'deepseek' && tick.value - Date.parse(last.ts) >= ttl;
-    if (!moved && !expired) return null;
-    const total = tab.ctx?.total || tab.context || 0;
-    if (!total) return null;
-    const p = callPoints({ in: 0, cw: total, cr: 0, out: 0,
-                           cw1h: relayOf(tab) ? total : 0 }, tab.webModel || last.model, tab.account);   // 中转站缓存默认一小时
-    const words = moved ? { lead: '已更换账号，缓存', mark: '不可复用', tail: '，重新写入约需' }
-      : { lead: '缓存', mark: '已过期', tail: `（${ttl === CACHE_TTL ? '1 小时' : '5 分钟'}），重新写入约需` };
-    return { ...words, cost: p == null ? '' : fen(p) };
+    const h = tab.heat;
+    if (!h || h.ago == null) return null;   // 没问到，或者还没调用过
+    const warm = h.warm && warmNow(tab);
+    if (warm) return null;
+    const why = '，' + (HEAT_WHY[h.warm ? 'idle' : h.kind] || HEAT_WHY.idle);
+    const c = h.warm ? h.cold : h.yuan;   // 热着拿到的、已经过了 until：按冷了的算
+    // 只有金额本身高亮（主题色），「约需」和原因照常灰字
+    const pre = c == null ? '价格未知' : '约需', cost = c == null ? '' : yuan(c * 100);
+    return { pre, cost, why, text: pre + cost + why };
   }
 
   // 输入框里打「/」开头、还在打指令名（没打空格）时，输入框上方长出一张灰色卡片，列出以它开头的可用指令。
@@ -684,13 +864,28 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 所以组字时改看输入框的实时内容 tab.typed（输入框的 input 事件记下，含还没上屏的字母），平时照旧看草稿
   const cmdText = tab => (tab?.composing ? tab.typed : tab?.draft) || '';
   watch(() => cmdText(current.value), d => { if (d.startsWith('/') && current.value) loadCmds(current.value); });
+  // 根模板（index.html）不直接读 tab.draft、tab.composing、tab.typed：读了就每打一个字整页重画一次，
+  // 号多、页面大的实例上整页重画很慢，手机上打字要好一会儿才出字。输入框拆成了 ComposerText（composer-text.js），
+  // 根模板只经这两个 computed 看「有没有字」（hasText）和「在打哪条指令」（cmdMenu），值变了才让整页重画。每个标签页各一份
+  const draftMemo = new WeakMap();
+  function draftOf(tab) {
+    const raw = toRaw(tab);
+    let d = draftMemo.get(raw);
+    if (!d) {
+      const t = reactive(raw);
+      draftMemo.set(raw, d = { has: computed(() => !!t.draft?.trim()),
+                               cmd: computed(() => { const m = /^\/(\S*)$/.exec(cmdText(t)); return m ? m[1] : null; }) });
+    }
+    return d;
+  }
+  const hasText = tab => !!tab && draftOf(tab).has.value;
   function cmdMenu(tab) {
-    const m = /^\/(\S*)$/.exec(cmdText(tab));
-    if (!m) return null;
+    const w = draftOf(tab).cmd.value;
+    if (w == null) return null;
     if (!tab.cmds) return { items: [], why: '正在加载指令…' };
-    const q = m[1].toLowerCase(), all = tab.cmds.commands || [];
+    const q = w.toLowerCase(), all = tab.cmds.commands || [];
     const items = all.filter(c => c.name.toLowerCase().startsWith(q)).sort((a, b) => (b.name.toLowerCase() === q) - (a.name.toLowerCase() === q));
-    return { items, why: items.length ? '' : tab.cmds.why || `没有以「/${m[1]}」开头的指令` };
+    return { items, why: items.length ? '' : tab.cmds.why || `没有以「/${w}」开头的指令` };
   }
   function pickCmd(tab, c) {
     // 组字的半路点选：v-model 在组字期间不往输入框里写，先失焦把组字结束掉，再清掉 Vue 记的组字标记，填进去的指令才显示得出来
@@ -775,8 +970,8 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
 
   return {
-    workLine, workTipHover, workTipPin, askHint, greet, bgLine, wakeLine, autoGoLine, setAutoGo, SRC_TIPS, STEPS, cacheNote, cmdMenu, pickCmd, onCmdTab, cardGrow, cardShrink,
-    composerInput, autoGrow, onEnter, sendChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, refill, onPaste, onDropFiles, onPickFiles, onPickAny, pickUpload, dropFile, fileSize,
+    workLine, workTipHover, workTipPin, askHint, greet, bgLine, wakeLine, autoGoLine, setAutoGo, SRC_TIPS, STEPS, cacheNote, cmdMenu, hasText, autoFallback, pickCmd, onCmdTab, cardGrow, cardShrink,
+    composerInput, autoGrow, setComposerH, onEnter, sendChat, setVoiceBusy, handoffChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, atMember, refill, answer, onPaste, onDropFiles, onPickFiles, onPickAny, pickUpload, dropFile, fileSize,
     ctx, reqWarn,
     info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, effortBusy, effortError, setEffort, runModeOf,
     MODE_TIPS, modeError, modeBusy, setMode, accountError, accountBusy, setAccount,

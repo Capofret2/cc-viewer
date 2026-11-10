@@ -8,6 +8,7 @@
   卡改了或撤回公开，已经开着的会话不受影响，压缩以后也还是建会话时选的那张。
 - 给 AI 的接口：会话里执行 ccpersona（同目录的客户端），连到本机的 Unix 套接字。和 ssh 门卫一样靠内核报来的进程号认人：
   它在哪个网页对话的 CLI 底下，就是那个会话的主人在操作，只能动他自己的卡；无主会话、不在网页对话底下的一律不认。
+  唯一的例外是工作流（ccrun、包装 SDK、ccagent）带着任务凭据查自己交的那份任务，凭凭据认（workflows.py「任务凭据」）。
 - 删除只是撤下（记上 deleted），文件里留着；设成默认的卡被删、被撤回公开以后，默认就落空，页面上说明白。
 - 补充资料：不进系统提示词，新建会话时写到运行 Claude 的那个用户家目录下按会话分开的目录里（folder），系统提示词里只列路径，
   Claude 要用时自己去读，不读不花钱，所以每份不设上限，只防误传：一张卡的资料加起来不超过 MAX_FILES_BYTES。
@@ -26,6 +27,7 @@
 文件都在数据目录里，只给查看器自己读写（0600）：卡片里有没公开的内容。
 """
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -539,6 +541,17 @@ def of_session(sid: str) -> dict | None:
         return _snaps.get(sid)
 
 
+def inherit(sid: str, parent: str):
+    """子会话（subsessions.py）沿用父会话建的时候选的卡：照搬快照。资料、脚本、钩子配置还在父会话那份目录里，照旧指过去；
+    系统提示词按快照拼，和父会话一模一样，分叉时缓存才命中得上。父会话没选卡就不记。"""
+    with _lock:
+        snap = _snaps.get(parent)
+        if not snap:
+            return
+        _snaps[sid] = {**snap, "ts": time.time()}
+        _save(SNAP, _snaps)
+
+
 def used_by(user: str, sids) -> bool:
     """这个人用过人设卡没有：自己建过卡（删了的也算）、设过默认，或者名下有会话选了卡。设置里「二次元」（新会话页的颜文字和人设卡）没切过时，
     用过卡或者累计花掉超过 5 毛就开着（server.used_features，users.features 的 persona）。"""
@@ -600,11 +613,15 @@ socket_path: str | None = None
 
 def _who(pid: int) -> tuple[str, str | None]:
     import chat
-    for d in list(drivers()):
-        client = d.client or getattr(d, "starting_client", None)
-        if client and pid in chat.cli_pids(client):
+    # 没认出来再看两遍：并行起很多个任务时，偶尔有一个在第一次查到 running 之后被拒，原因没查清；
+    # 可能是会话底下的程序成批起停时一遍扫下来漏了正在跑的那个，再扫两遍代价很小
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.1)
+        if d := chat.driver_of([pid], list(drivers()), starting=True):
             return d.session_id, users.owner_of(d.session_id)
-    raise Bad("只能在网页上开的会话里使用（认不出这条命令是哪个会话发出来的）")
+    raise Bad("查看器没认出这条命令是从哪个会话发出来的，它只能在网页上的会话里直接运行。"
+              "常见的情况是查看器刚重启过、或者会话刚换过号，之前放在后台跑的脚本跟会话断开了：请回到会话里重新运行（后台脚本要重新启动）")
 
 
 def _count(c: dict) -> str:
@@ -668,6 +685,27 @@ def handle(req: dict, user: str, sid: str) -> str:
             return channels.handle(req, user, sid)
         except channels.Bad as e:
             raise Bad(str(e)) from None
+    if op == "sub":
+        # 会话里的 ccsub 开子会话（subsessions.py），借这个套接字认出父会话和它归属的用户
+        import subsessions
+        try:
+            return subsessions.handle(req, user, sid)
+        except subsessions.Bad as e:
+            raise Bad(str(e)) from None
+    if op == "qun":
+        # 群聊会话压缩后的钩子 ccqun 取记录（groupchat.py），借这个套接字认出是哪个会话
+        import groupchat
+        try:
+            return groupchat.handle(req, user, sid)
+        except groupchat.Bad as e:
+            raise Bad(str(e)) from None
+    if op == "group":
+        # 会话里的 ccgroup 整理用户侧边栏里的分组、给别的会话改名（groups.py），借这个套接字认出是哪个会话、归属的用户是谁
+        import groups
+        try:
+            return groups.handle(req, user, sid)
+        except groups.Bad as e:
+            raise Bad(str(e)) from None
     if op == "recall":
         # 会话里的 ccrecall 回忆（sessions.serve_request）：查看器以自己的身份只搜这个实例；
         # 普通用户只搜主人是他的会话，instance.json 写了 recall_users 才开放，查看器账号不限
@@ -724,8 +762,16 @@ def handle(req: dict, user: str, sid: str) -> str:
     raise Bad(f"不认识的操作 {op}")
 
 
+# 同时在办的请求有上限：一个连接一个线程，小工具那边超时退出了，这边的线程照样办下去；查看器一慢，
+# 定时查额度的脚本、超时重连的 ccsub --wait 就越堆越多，多了会抢解释器锁，把网页也拖死。
+# 满了等几秒还轮不上就当场回「忙」，不排队。ccsub --wait 的挂等大半时间在睡，单算一份。
+BUSY_MAX, WAIT_MAX, BUSY_WAIT = 24, 64, 5
+_busy, _waiting = threading.BoundedSemaphore(BUSY_MAX), threading.BoundedSemaphore(WAIT_MAX)
+
+
 def serve(conn: socket.socket):
     reply = {"exit": 1, "out": "", "err": ""}
+    slot = None
     try:
         pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
         buf = b""
@@ -737,6 +783,16 @@ def serve(conn: socket.socket):
             if len(buf) > MAX_FILES_BYTES + (8 << 20):   # 资料加上正文、脚本、钩子
                 raise Bad("请求太长了")
         req = json.loads(buf)
+        hang = isinstance(req, dict) and req.get("op") == "sub" and req.get("cmd") == "wait"
+        if not (slot := _waiting if hang else _busy).acquire(timeout=BUSY_WAIT):
+            slot = None
+            raise Bad("查看器这会儿太忙（同时在办的请求太多），请过几秒再试")
+        wf = req.get("request") if isinstance(req, dict) and req.get("op") == "workflow" else None
+        if isinstance(wf, dict) and "token" in wf:
+            # 带着任务凭据查自己交的那份任务：凭据只管那一份，凭它认，不再看这条命令现在挂在哪个会话底下
+            import workflows
+            reply = {"exit": 0, "out": json.dumps(workflows.dispatch_token(wf), ensure_ascii=False) + "\n", "err": ""}
+            return
         sid, user = _who(pid)
         if not user:
             raise Bad("这个会话没有主人（无主会话），不知道是谁的人设卡，登录后新建的会话才能用")
@@ -747,6 +803,8 @@ def serve(conn: socket.socket):
         reply = {"exit": 1, "out": "", "err": f"ccpersona：查看器出错了：{type(e).__name__}: {e}\n"}
         print(f"人设卡接口出错：{traceback.format_exc()}", flush=True)
     finally:
+        if slot:
+            slot.release()
         with contextlib.suppress(OSError):
             conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
         conn.close()
@@ -756,8 +814,14 @@ def _accept(sock: socket.socket):
     while True:
         try:
             conn, _ = sock.accept()
-        except OSError:
-            return
+        except OSError as e:
+            if e.errno in (errno.EBADF, errno.EINVAL):   # 套接字关掉了
+                return
+            # 文件用光（EMFILE）这类是一时的。以前这里一律 return，线程一退，ccsub、ccname 这些工具在这个进程里就再也连不上，
+            # 要重启才回来。歇一秒再接。
+            print(f"人设卡接口接连接出错，1 秒后再试：{e}", flush=True)
+            time.sleep(1)
+            continue
         threading.Thread(target=serve, args=(conn,), daemon=True, name="ccpersona").start()
 
 

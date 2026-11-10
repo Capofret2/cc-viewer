@@ -9,6 +9,9 @@
   CCVIEWER_TIMEOUT  单次最长秒数（默认 2400）
   CCVIEWER_LABEL    任务名，查任务时好认
 续接和分叉（resume / fork_session）自动用原会话的号，不用设。注意别和查看器自己设的 CC_VIEWER_ACCOUNT（当前网页会话的号）弄混。
+交上任务以后凭查看器发的任务凭据取消息、取消：脚本跟网页会话断开了（查看器重启、会话换号）也能取到结果或者「被重启打断」，
+查看器重启时连不上会接着等几分钟。凭据只在这个进程的内存里，不写进环境变量和文件；交新任务（包括 ClaudeSDKClient 的下一轮）
+照旧要脚本还在网页会话底下。
 """
 import asyncio
 import dataclasses
@@ -26,6 +29,9 @@ TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 # 只在调用方进程里起作用、不改变发给模型的东西，不交给查看器
 LOCAL_ONLY = {"stderr", "debug_stderr", "max_buffer_size"}
 POLL = 0.5
+# 带着凭据取消息时，查看器重启的那几分钟里连不上、或者它说还没准备好，接着等这么久，不当成任务失败
+RESTART_GRACE = 600
+_BUSY = ("尚未启动", "正在关闭", "尚未确认", "没有回话就断开")
 
 
 class ViewerError(ClaudeSDKError):
@@ -145,11 +151,24 @@ async def _run(task, on_submit=None):
     """交一份任务，按顺序吐出它的每条消息；失败就在吐完已有的消息后抛 ViewerError。调用方中途不要了就取消任务。"""
     view = await asyncio.to_thread(_submit, task)
     jid, since, done = view["id"], 0, False
+    token = view.pop("token", None)   # 旧查看器不发凭据，就照旧凭网页会话认
+    auth = {"token": token} if token else {}
     if on_submit:
         on_submit(jid)
+    down = None
     try:
         while True:
-            r = await asyncio.to_thread(_request, {"op": "messages", "id": jid, "since": since})
+            try:
+                r = await asyncio.to_thread(_request, {"op": "messages", "id": jid, "since": since, **auth})
+            except (OSError, ClaudeSDKError) as e:
+                if not token or not (isinstance(e, OSError) or any(w in str(e) for w in _BUSY)):
+                    raise
+                down = down or asyncio.get_running_loop().time()
+                if asyncio.get_running_loop().time() - down > RESTART_GRACE:
+                    raise CLIConnectionError(f"查看器 {RESTART_GRACE // 60} 分钟都没有恢复（{e}）；任务 {jid} 的结果没取到") from None
+                await asyncio.sleep(5)
+                continue
+            down = None
             for m in r["messages"]:
                 yield _decode(m)
             since = r["next"]
@@ -164,7 +183,7 @@ async def _run(task, on_submit=None):
     finally:
         if not done:
             try:
-                await asyncio.shield(asyncio.to_thread(_request, {"op": "cancel", "id": jid}))
+                await asyncio.shield(asyncio.to_thread(_request, {"op": "cancel", "id": jid, **auth}))
             except Exception:
                 pass
 

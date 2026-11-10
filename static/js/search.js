@@ -143,7 +143,7 @@ export function useSearch({ current, openTab, ensureLoaded }) {
   }
 
   const hitLabel = h => `${{ user: who.me, command: '命令', text: 'Claude', thinking: '思考', tool: '工具',
-                            result: '工具结果', system: '系统', attachment: '附件', task: '后台任务' }[h.kind] || h.kind}`
+                            result: '工具结果', system: '系统', attachment: '附件', task: '后台任务', subreport: '分身、子会话汇报', handoff: '交给分身', relay: '传话' }[h.kind] || h.kind}`
     + (h.ts ? ` · ${clock(h.ts)}` : '');
 
   return { search, openSearch, runSearch, jumpTo, openFound, hitLabel, SEARCH_GROUPS, searchKinds: kinds, toggleKind };

@@ -91,7 +91,7 @@ class FileReqs:
         size = st.st_size if upto is None else min(upto, st.st_size)
         begin = self.off
         with self.path.open("rb") as f:
-            if self.head and f.read(len(self.head)) != self.head:
+            if self.head and calls.head_key(f.read(len(self.head))) != calls.head_key(self.head):   # 换入口标记不算改写（见 calls.head_key）
                 self.reset()
                 self.ino, begin = st.st_ino, 0
             f.seek(self.off)
@@ -221,11 +221,14 @@ def build(path: Path, files: dict[str, FileReqs], own: dict[str, dict]) -> dict:
             continue
         seen.add(r["mid"])
         rate = rate_of(r["mid"], c)
+        use, label = c["use"], req_label(r)
+        base = [r["turn"]["n"], *([sub] if sub else [])]
+        if not rate and 'charge_yuan' in use:   # 号的单价表里没有这个模型，实扣到了：没有单价可分摊，整笔记一项
+            put('平台扣费', base, {'t': rates.cost(table, c), 'tok': 0, 'e': 0, 'u': r['u'], 'ts': r['ts'], 'label': '模型没有单价，按平台实扣'})
+            continue
         if not rate:
             unrated += 1
             continue
-        use, label = c["use"], req_label(r)
-        base = [r["turn"]["n"], *([sub] if sub else [])]
         if 'charge_yuan' in use and not any(use.get(k, 0) for k in rates.KEYS):
             put('平台扣费', base, {'t': rates.cost(table, c), 'tok': 0, 'e': 0, 'u': r['u'], 'ts': r['ts'], 'label': '平台只返回费用，没有可分摊的用量'})
             continue
@@ -264,6 +267,9 @@ def build(path: Path, files: dict[str, FileReqs], own: dict[str, dict]) -> dict:
         if mid in seen:
             continue
         rate = rate_of(mid, c)
+        if not rate and 'charge_yuan' in c['use']:
+            put('平台扣费', ['记录里找不到的调用'], {'t': rates.cost(table, c), 'tok': 0, 'e': 0, 'u': None, 'ts': '', 'label': '模型没有单价，按平台实扣'})
+            continue
         if not rate:
             unrated += 1
             continue
@@ -359,6 +365,7 @@ def enable_disk(folder):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
     _disk_dir = str(folder)
+    calls.claim(_disk_dir, VERSION)   # 和调用表一样认领：预写过以后旧实例不再拿旧版本盖回去（calls.still_mine）
     _drop_tmp(_disk_dir)
 
 
@@ -397,7 +404,7 @@ def restore(path: Path, cwd: str, main: bool, st) -> FileReqs | None:
     elif fr.seen == (st.st_ino, st.st_size, st.st_mtime_ns):
         try:
             with path.open("rb") as f:
-                if f.read(len(fr.head)) != fr.head:
+                if calls.head_key(f.read(len(fr.head))) != calls.head_key(fr.head):
                     why = "文件开头被改写过"
         except OSError:
             return None
@@ -415,6 +422,8 @@ def restore(path: Path, cwd: str, main: bool, st) -> FileReqs | None:
 def _save(s: SessionSpend, todo: list[FileReqs]):
     """在后台把这几个文件拆好的状态写下去。拿着这个会话的锁：pickle 时别的线程不能同时在拆、在出图（会改这些状态）。"""
     try:
+        if not calls.still_mine(_disk_dir, VERSION):
+            return
         with s.lock:
             for fr in todo:
                 if fr.saved == fr.seen:

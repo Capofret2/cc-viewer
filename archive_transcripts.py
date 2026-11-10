@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""给 Claude Code 的会话记录补硬链接存档（Claude Code 会把超过 cleanupPeriodDays（默认 30 天）的会话记录、
+"""给 Claude Code 的会话记录补硬链接备份（Claude Code 会把超过 cleanupPeriodDays（默认 30 天）的会话记录、
 子代理记录和工具输出整个删掉，以前的会话就此回忆不到了）。
 
-    python3 -I archive_transcripts.py <projects 目录> <存档目录>
+    python3 -I archive_transcripts.py <projects 目录> <备份目录>
 
-把 projects 底下每个文件在存档目录的同一相对位置建一个硬链接：和原文件是同一份数据，不多占硬盘，Claude Code 往原文件追加的内容
-存档里也看得到；原文件被删了，数据留在存档里。存档只增不删：
+把 projects 底下每个文件在备份目录的同一相对位置建一个硬链接：和原文件是同一份数据，不多占硬盘，Claude Code 往原文件追加的内容
+备份里也看得到；原文件被删了，数据留在备份里。备份只增不删：
 - 已有同一个文件（inode 相同）就跳过；
 - 同一个位置换成了另一个文件（Claude Code 整份重写过），旧的改名成「原名.replaced-时刻」留着，再链新的；
 - auto memory 的 memory/ 目录跳过：它不在清理范围里，编辑时又常整份重写，链进来只会堆出一串旧版本。
-硬链接只能建在同一块硬盘上，存档目录要和 projects 在同一个文件系统；要以会话记录的属主运行（内核的 protected_hardlinks 不让链别人的文件）。
-由各自系统用户的 crontab 每 10 分钟跑一次（README「会话记录的存档」）。只在链了新文件或出错时打印，免得日志每次一行。
+硬链接只能建在同一块硬盘上，备份目录要和 projects 在同一个文件系统；要以会话记录的属主运行（内核的 protected_hardlinks 不让链别人的文件）。
+由各自系统用户的 crontab 每 10 分钟跑一次（README「会话记录的备份」）。只在链了新文件或出错时打印，免得日志每次一行。
 """
 import os
 import sys

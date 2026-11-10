@@ -9,7 +9,7 @@
 // 点圆心或顶上的路径退回去；点到具体某一条（有序号的）就跳到对话里那个气泡。手机上点一下先看说明，再点一下才跳
 const { reactive, computed, ref, watch } = Vue;
 import { api, kilo, touch, persistRef } from './util.js';
-import { fen, SpentPts } from './points.js';
+import { fen, SpentPts, spentPoints } from './points.js';
 
 const SIZE = 260, C = SIZE / 2, R = 126, HOLE = 42, LEVELS = 4;
 
@@ -148,12 +148,18 @@ export const CtxRing = {
     const up = () => stack.value.length > 1 && (stack.value = stack.value.slice(0, -1), hover.value = null);
     const zoomTo = i => { stack.value = stack.value.slice(0, i + 1); hover.value = null; };
     const rows = computed(() => focus.value?.c || []);
+    // 花费视角：从这个会话派出去的工作流任务（服务器 spend_runs），环形图里没有、顶上的总花费里有（至少要说明多出来的来自哪里）。
+    // 一行一种号和模型，数和顶上同一个算法（spentPoints）换成分；单价还没到的写「—」
+    const runs = computed(() => (spend.value && props.tree?.runs) || []);
+    const runPts = g => spentPoints(g.spent);
+    const runsTotal = computed(() => runs.value.reduce((a, g) => a + (runPts(g) || 0), 0));
+    const runFen = g => (runPts(g) == null ? '—' : fen(runPts(g)));
 
-    return { SIZE, C, HOLE, stack, focus, hover, arcs, lit, line, pick, up, zoomTo, rows, colorOf, kilo, pct, spend, num,
+    return { SIZE, C, HOLE, stack, focus, hover, arcs, lit, line, pick, up, zoomTo, rows, colorOf, kilo, pct, spend, num, runs, runsTotal, runFen, fen,
              onDown: e => (lastPointer = e.pointerType || 'mouse'),
              enter: (e, n) => e.pointerType === 'mouse' && (hover.value = n) };
   },
-  template: `<div class="ctx-map">
+  template: `<div class="ctx-map" :class="{ 'has-runs': runs.length || (spend && tree?.runsError) }">
     <p v-if="error" class="error">{{ spend ? '花费' : '上下文' }}没拆成：{{ error }}</p>
     <p v-else-if="!tree" class="empty">{{ loading ? '正在从会话记录里拆…' : '还没有内容' }}</p>
     <template v-else>
@@ -183,8 +189,19 @@ export const CtxRing = {
             <small class="ctx-pct">{{ pct(c.t, focus.t) }}</small>
           </button>
         </div>
+      <div v-if="runs.length || (spend && tree.runsError)" class="ctx-runs">
+        <p v-if="runs.length" class="ctx-runs-head">顶上的总花费里还有从这个会话派出去的任务（用 ccrun、ccagent 或 SDK 经查看器发的），一共 <b>{{ fen(runsTotal) }}</b>，
+          它们各有自己的会话记录，不在上面的图里：</p>
+        <div v-for="g in runs" :key="g.account + g.model" class="ctx-run">
+          <span class="ctx-name">{{ g.model }}<small v-if="g.account"> · {{ g.account }}</small></span>
+          <small class="ctx-count">{{ g.n }} 次</small>
+          <b>{{ runFen(g) }}</b>
+          <small v-if="g.label" class="ctx-run-label">最近一份：{{ g.label }}</small>
+        </div>
+        <p v-if="tree.runsError" class="error">{{ tree.runsError }}</p>
+      </div>
       <p v-if="spend" class="ctx-note">
-        每次请求的输入、缓存写入、缓存命中、输出是 API 准数，按单价换成元；只算记在这个会话名下的调用，和标签页上的总花费是同一份。
+        每次请求的输入、缓存写入、缓存命中、输出是 API 准数，按单价换成元；只算记在这个会话名下的调用<template v-if="!runs.length">，和标签页上的总花费是同一份</template>。
         往外是哪一轮（{{ $who.me }}的哪句话）、哪次请求（子代理的归到发起它的那一轮）。输出里看得见的字按字数算、剩下的算思考；
         缓存写入里新进上下文的各条按两次请求的上下文之差分摊，比新内容多写的是缓存没命中、把已有历史重新写了一遍。数字带虚线的含按字数分摊的部分；表里分数前面是合多少 token。
         <template v-if="tree.unrated">另有 {{ tree.unrated }} 次调用的模型还没有单价，没算进去。</template>

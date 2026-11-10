@@ -72,7 +72,7 @@ export function phaseLine(p, name = '') {
       return line('Claude Code', `正在启动（${p.resume ? '续接' : '新会话'}${p.account ? ` · ${p.account}` : ''}）`);
     case 'preparing': return line('Claude Code', '正在准备请求');
     case 'finishing': return line('Claude Code', '回复完成，正在收尾');
-    case 'stopping': return line('Claude Code', '已请求中断，等待停止');
+    case 'stopping': return line('Claude Code', p.force ? '仍未停止，可再按一次强制中断' : '已请求中断，等待停止', p.force);
     case 'tool': {
       const tools = (p.tools || []).map(t => t.desc || `正在执行 ${t.name}`).join('；') || '正在执行工具';
       return line('工具', (p.sub ? '子代理 · ' : '') + tools);

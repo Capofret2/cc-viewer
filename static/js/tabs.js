@@ -4,7 +4,9 @@ import { api, store, say, fail, toast, me, fileName } from './util.js';
 import { randomKao } from './kao.js';
 import { setCallAccounts, setCallCovered, setCallFree, setCallPrices } from './points.js';
 import { foldPrefixes } from './item-row.js';
+import { mergeQun, loadQun } from './qun.js';
 import { phaseLine } from './phase.js';
+import { screenRename } from './screen-clock.js';
 
 // focus：有没有人正等着它（用户正在看、正在改名这些）。服务器先解析这种，后台恢复的排队；旧服务器不认这个字段，照常打开。
 // 只有恢复队伍里排着的后台标签页交 false，和切不切过去没有关系
@@ -57,6 +59,18 @@ const HIDDEN = { tool: ['tool'], system: ['system', 'duration', 'error', 'task']
 // 没变的请求沿用上次的气泡对象：不然每来一条新内容，所有气泡都会被当成新的整个重画一遍（工具结果到了也算变）
 const callCaches = new WeakMap();
 const CALL_KINDS = new Set(['text', 'thinking', 'tool']);
+// CLI 把斜杠指令（/compact 等）和它的输出、「! 命令」和它的输出各记成一条：输出那条没有指令名，单独画出来只剩一个孤零零的「▸」。
+// 紧跟在没输出的指令后面时并进那一行，点开看输出；合并后的对象按指令那条缓存，没变就沿用，不然每次重算都整行重画
+const cmdHasOut = it => Object.keys(it.tags || {}).some(k => /std(out|err)/.test(k));
+const cmdOutOnly = it => it.kind === 'command' && cmdHasOut(it) && !it.tags['command-name'] && !it.tags['bash-input'];
+const cmdJoins = new WeakMap();
+function cmdJoin(cmd, outIt) {
+  const hit = cmdJoins.get(cmd);
+  if (hit && hit.out === outIt) return hit.row;
+  const row = Object.freeze({ ...cmd, tags: { ...cmd.tags, ...outIt.tags } });
+  cmdJoins.set(cmd, { out: outIt, row });
+  return row;
+}
 function calls(tab, visible, hiddenKey) {
   const old = callCaches.get(tab) || new Map(), next = new Map(), out = [], seen = new Set();
   let cur = null;
@@ -93,7 +107,9 @@ function calls(tab, visible, hiddenKey) {
       else { flush(); cur = [it]; }
     } else if (visible(it)) {
       flush();
-      out.push(it);
+      const prev = out[out.length - 1];
+      if (cmdOutOnly(it) && prev?.kind === 'command' && !cmdHasOut(prev)) out[out.length - 1] = cmdJoin(prev, it);
+      else out.push(it);
     }
   }
   flush();
@@ -121,9 +137,12 @@ function stamp(items, start, tid) {
 }
 
 // onSettings：服务器推来全局设置（别的设备改了），交给会话模块（在 app.js 里接上）。
+// onResume：推送真断过、又连上了（服务器可能重启过），标签页这边自己补拉，侧边栏这些别的东西交给 app.js 补齐
 // single：此刻是不是一次只开一个会话（没开底部标签页）
 // keep：一次只开一个会话时（single）后台留着最近打开的几个（含正在看的，app.js 的 keepN），超出的由 app.js 收掉
-export function useTabs({ show, onSettings, single = () => false, keep = () => 1 }) {
+// onSide：侧边栏随推送下发的消息（状态点 side、分身药丸要重取 famDirty、列表要重取 sideDirty，server.side_feed_tick）交给 sessions.js；
+// onSideFeed(on)：正在用的推送连接是不是在下发侧边栏（新后端回了 sideFeed 才是），sessions.js 据此停开轮询
+export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single = () => false, keep = () => 1 }) {
   const tabs = ref([]);
   const active = ref('');   // 停在哪个标签页也按身份记，知道是谁以后在 load 里取
   const current = computed(() => tabs.value.find(t => t.id === active.value));
@@ -149,9 +168,11 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       loadError: '',  // 内容没取到（或推送来的没接上、补拉又失败）的原因，对话区底部显示并给个重试
       loading: !!brief.loading,   // 在恢复队伍里排着或正在开（见 reopen），对话区转圈写「正在加载」
       sending: false, staging: false, stopping: false,   // 正在发话 / 正在存待发的话 / 已经请求打断、等它停下
+      stopForce: false,   // 打断了一阵还没停：按钮变成「强制中断」（chat.js 的 stopChat）
       attach: [],     // 待发出去的图片（粘贴或拖进来的）
       files: [],      // 回形针传的文件：{ name, size, loaded, path（传好了才有）, error, xhr }，发话时告诉 Claude 放在哪
       draft: '', el: null, shown: false,
+      qunView: null, qunV: null, qunLoading: false,   // 群聊会话插进来的气泡（qun.js），版本号跟着推送里的 qun.v 走
       staged: brief.staged || [],   // 待发的话（存在服务器上，点发送时一起发）
       // 对话行：一次 API 请求一个气泡，再认出每一轮回复、收起工作过程
       rows: computed(() => {
@@ -161,13 +182,23 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
         // dup：CLI 把旧记录原样又追加了一遍生成的条目（session.py 的 Session.dup），原件已经画过，不再画一遍
         const visible = i => !hidden.has(i.kind) && !i.dup;
         // 排好以后认出每一轮回复，过程长的加标题栏、停下来的收起过程（item-row.js）。
-        // 开新一轮的后台通知（Claude 空闲时到的）、loop 和定时任务到点时 CLI 塞进来的那句（meta，见 session.on_user）也是一轮的分界，不管它显不显示都要算上
-        const cuts = tab.items.filter(i => (i.kind === 'task' || i.kind === 'restart' || i.kind === 'meta') && i.turn && !i.dup).map(i => i.seq);
+        // 开新一轮的后台通知（Claude 空闲时到的）、loop 和定时任务到点时 CLI 塞进来的那句（meta，见 session.on_user）、
+        // 子会话的汇报（subreport，见 session.on_subreport）、插话分身那一行（handoff，后面紧跟用户那句话）、传话（relay，见 session.on_relay）
+        // 也是一轮的分界，不管它显不显示都要算上
+        const cuts = tab.items.filter(i => ['task', 'restart', 'meta', 'subreport', 'handoff', 'relay'].includes(i.kind) && i.turn && !i.dup).map(i => i.seq);
         // 发话那一刻 running 就置上了，这句话却要等记录里出现才成为分界：挂着「发送中」气泡（不是插话）时，
         // 末尾那段是已经结束的上一轮，照样自动收起，不然气泡浅着的那一会儿上一轮的过程会摊开、发出去又收回，一闪一闪
         // 手上这批没到末尾（cut）时，最后一段不是正在写的那一轮，照常收起
         const live = tab.running && !tab.cut && !tab.pending.some(p => !p.mid);
-        return foldPrefixes(calls(tab, visible, hiddenKinds.join()), live, cuts);
+        // 群聊会话：别的成员说的、没交到这个会话的用户的话按时间插进来（qun.js），落在一轮回复中间的挪到这一轮后面
+        return foldPrefixes(mergeQun(calls(tab, visible, hiddenKinds.join()), tab), live, cuts);
+      }),
+      // 画出来的最后一条用户消息（样式里的 last-user：只有它一直露着时间）。以前样式用 :has(~ .row.k-user) 判断，
+      // 锚在正文上，输入框一动整段正文都要重算样式（见 style.css 的 last-user）
+      lastUser: computed(() => {
+        const r = tab.rows;
+        for (let i = r.length - 1; i >= 0; i--) if (r[i].kind === 'user') return r[i];
+        return null;
       }),
       results: computed(() =>
         Object.fromEntries(tab.items.filter(i => i.kind === 'result').map(i => [i.id, i]))),
@@ -190,6 +221,7 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
 
   // 按起始位置对齐接上，拉取和推送同时到达时也不会重复。
   // 位置都是「全局第几条」，手上这批从 tab.offset 开始
+  const sameJson = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b));
   function apply(tab, { items, start, tablesDelta, ...meta }) {
     const had = tab.offset + tab.items.length, was = tipOf(tab);
     // 推送里那几张表只带了变了的条目（订阅时说了 delta=1，服务器 publish 才这么发）：思考跳数表并进已有的，不能整份换掉；
@@ -207,7 +239,10 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       tab.items = tab.items.slice(0, start - tab.offset).concat(stamp(items, start, tab.id));
       tab.cut = false;
     }
-    Object.assign(tab, meta);
+    // 推送每次都带着整份 modes、staged、spent 这些，内容没变也是新对象，照旧整个赋值会让读它们的那几块（顶栏、输入框、标签栏）白画一遍。
+    // 内容一样的就不换（按 JSON 比，键的先后不同算变了，照旧换）；原来没有的键照旧加上
+    for (const [k, v] of Object.entries(meta)) if (!(k in tab) || !sameJson(tab[k], v)) tab[k] = v;
+    if ('qun' in meta || tab.qunView) loadQun(tab);   // 群聊会话：开关变了、群里来了新气泡（版本号变了才真去取）
     takeRejected(tab, meta.rejected);
     noteSwitch(tab, meta.switched);
     setCallAccounts(meta.calls);   // 每条回复是哪个号发的：详情里写号名，限量号的点数换成对位色
@@ -217,8 +252,8 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     if ('phase' in meta) tab.phaseAt = Date.now();   // 阶段里的秒数是服务器发出时的，从收到这刻起前端接着数
     if ('bg' in meta) tab.bgAt = Date.now();          // 后台任务跑了多久，同样从收到这刻起接着数
     // 打断生效了（或者这一轮自己结束了）。打断后 CLI 会马上拿排着的插话开新的一轮，「不在跑」只有几十毫秒、推送赶不上，
-    // 所以结果消息数（results）比点打断时多了，也算被打断的那一轮已经停了
-    if (!tab.running || (tab.stopping && tab.results > tab.stopAt)) tab.stopping = false;
+    // 所以结果消息数（results）和点打断时不一样了，也算被打断的那一轮已经停了（换了驱动时数会变小，也算）
+    if (!tab.running || (tab.stopping && tab.results !== tab.stopAt)) tab.stopping = false;
     // 状态那句话的全文卡片固定住了（chat.js 的 workTipPin）：这一轮结束就收掉，下一轮不带着
     if (!tab.running) tab.workPin = tab.workHover = false;
     // 记录里出现了同样的话，或者这一轮已经结束了，发送中的气泡就撤掉
@@ -408,6 +443,7 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     tab.bornAt = Date.now();
     tab.pending = fresh.pending.map(p => ({ ...p, at: 0, sent: true }));
     tabs.value.splice(i, 1, tab);
+    screenRename(fresh.id, tab.id);   // 屏幕时间：新会话页上打字、看的时间跟到建成的会话
     if (active.value === fresh.id) select(tab);
     await sync(tab).catch(() => {});
   }
@@ -454,6 +490,19 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     tab.loading = true;
     // 后台的等这一轮同步代码都排进来再开始走（load、syncAll 是按标签栏顺序一个个排的）：
     // 不然排在前面的后台标签页会抢在正在看的那个之前发出去
+    // 刚开失败过的不马上再开（退避见 startJob）：服务器不认识的标签页，推送每换一条连接就说一次「请重新打开」，
+    // 以前重开被拒（403、410）后标签页留着、接着订阅，每秒一圈地重开、一圈地被拒（浏览器会这样空转几个小时）。
+    // 到点再走；这期间别处再要开它，等的都是这一次。用户自己点过去（select）照旧马上开
+    const wait = (tab.reopenAt || 0) - Date.now();
+    if (wait > 0) {
+      job.notBefore = tab.reopenAt;
+      setTimeout(() => {
+        if (jobs.get(tab) !== job || job.started) return;
+        if (tab.id === active.value) startJob(tab, true);
+        else pump();
+      }, wait);
+      return job.p;
+    }
     if (tab.id === active.value) startJob(tab, true);
     else queueMicrotask(pump);
     return job.p;
@@ -466,9 +515,14 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     try {
       adopt(tab, await openOnServer(tab.path, focus));
       tab.okEpoch = epoch;
+      tab.reopenFails = 0;
+      tab.reopenAt = 0;
       job.resolve();
     } catch (e) {
       tab.loadError = `打开失败：${e.message}`;
+      // 连着开不成的往后推（见 reopen）：1、2、4…秒翻倍，最多 60 秒，带一点随机，免得几个标签页、几个浏览器同一刻再打一遍
+      tab.reopenFails = (tab.reopenFails || 0) + 1;
+      tab.reopenAt = Date.now() + Math.min(60000, 1000 * 2 ** (tab.reopenFails - 1)) * (0.75 + Math.random() / 2);
       job.reject(e);
     } finally {
       jobs.delete(tab);
@@ -487,11 +541,12 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     // 每轮只替它开一次：开失败了（服务器还没起来）不能一圈圈接着重试，原因已经写在它的对话区底部
     if (waiting && cur && !cur.fresh && !jobs.has(cur) && cur.okEpoch !== epoch && cur.triedEpoch !== epoch) {
       cur.triedEpoch = epoch;
-      reopen(cur).catch(() => {});   // 正在看的先开（它在服务器那边还在的话很快就回来）
+      reopen(cur).catch(e => dropDead(cur, e));   // 正在看的先开（它在服务器那边还在的话很快就回来）；服务器明确说开不了的关掉
       return;
     }
     if (focusLive) return;   // 正在看的还在路上：后台的等它开好（startJob 收尾时再叫 pump）
-    const queued = tabs.value.find(t => jobs.get(t) && !jobs.get(t).started);
+    const now = Date.now();   // 还在退避的（notBefore，见 reopen）不提前走
+    const queued = tabs.value.find(t => { const j = jobs.get(t); return j && !j.started && !(j.notBefore > now); });
     if (!queued) {
       if (sinceConnect && (source || next)) connectSoon();
       return;
@@ -518,9 +573,10 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     // 服务器重启后重新打开的，内容换了代也会拿新代号去接旧条目
     const { gen, ...rest } = brief;
     Object.assign(tab, rest);
+    screenRename(old, brief.id);
     if (active.value === old && old !== brief.id) active.value = brief.id;
   }
-  reopenVia = reopen;
+  reopenVia = tab => reopen(tab).catch(e => { dropDead(tab, e); throw e; });
 
   let loaded = false;
   // 开着哪些标签页、停在哪个，多用户实例里按身份分开记（游客也算一个身份）：换个身份登录只恢复这个身份自己开过的，
@@ -557,7 +613,7 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     let n = 0;
     tabs.value = saved.map(s => makeTab({ id: s.id || `load-${n++}`, path: s.path, title: s.title || fileName(s.path), loading: true }));
     if (!current.value && tabs.value.length && saved.every(s => s.id)) active.value = tabs.value[0].id;
-    // 服务器说文件不在了（400/404）才不再恢复。没有权限看的（403）：按身份分开记以后，只有会话的主人收回了可见范围才会碰到，
+    // 服务器说文件不在了（400/404）才不再恢复。没有权限看的（403）：按身份分开记以后，只有会话归属的用户收回了可见范围才会碰到，
     // 留着也只会每次再被拒一遍，所以直接关掉。在查看器里删掉了的（410）也关掉。几种都要告诉用户。
     // 别的错（多半是正赶上服务器重启，代理回了 502）标签页留着，对话区底部写原因、给重试
     let gone = 0, hidden = 0, dead = 0;
@@ -565,7 +621,8 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       () => tabs.value.includes(t) && ensureSynced(t).then(() => (t.unread = 0), () => {}),
       e => {
         const s = e?.status;
-        if ([400, 404, 403, 410].includes(s)) {
+        // 推送那边可能已经替它关掉、说过了（dropDead），不再重复算
+        if ([400, 404, 403, 410].includes(s) && tabs.value.includes(t)) {
           if (s === 403) hidden++; else if (s === 410) dead++; else gone++;
           close(t);
         }
@@ -579,7 +636,7 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       if (hidden) {
         say(`已关闭 ${hidden} 个无权查看的标签页（会话主人已收回可见范围）`, { err: true, ms: 12000 });
       } else if (dead) {
-        say(`已关闭 ${dead} 个会话已删除的标签页（会话主人和查看器账号可在全部会话底部的「已删除」中恢复）`, { err: true, ms: 12000 });
+        say(`已关闭 ${dead} 个会话已归档的标签页（要接着用，先在全部会话底部的「已归档」中取消归档）`, { err: true, ms: 12000 });
       } else if (gone) {
         say(`${gone} 个标签页的会话文件已不存在，未恢复`, { err: true });
       }
@@ -599,6 +656,17 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     if (i >= 0 && next) select(next);
   }
   // 关闭只是从这台设备的标签栏里拿掉，会话文件和别人的标签都不受影响。还在恢复队伍里排着的不再开
+  // 服务器明确说开不了（文件不在 400/404、无权看 403、已归档 410）：再开也只会再被拒，关掉并说明原因，和刷新页面恢复时一样（见 load）。
+  // 推送说「请重新打开」、补拉碰到 404、正在看的替它开，三条路被拒都走这里。别的错（服务器重启时代理回 502 之类）标签页留着，按退避再开
+  function dropDead(tab, e) {
+    const s = e?.status;
+    if (![400, 403, 404, 410].includes(s) || !tabs.value.includes(tab)) return;
+    close(tab);
+    const name = tab.title || fileName(tab.path);
+    say(s === 403 ? `已关闭无权查看的标签页「${name}」（会话主人已收回可见范围，或当前账号看不到它）`
+      : s === 410 ? `已关闭会话已归档的标签页「${name}」（要接着用，先在全部会话底部的「已归档」中取消归档）`
+      : `标签页「${name}」的会话文件已不存在，已关闭`, { err: true, ms: 12000 });
+  }
   function close(tab) {
     const job = jobs.get(tab);
     if (job && !job.started) {
@@ -700,27 +768,33 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     const ids = wanted();
     next?.close();
     next = null;
-    // 真断过：旧连接没用了，直接关掉，连上以后全部补拉
-    if (dropped || !ids.length) { source?.close(); source = null; live = new Set(); }
-    if (!ids.length) return (pushLost.value = false);
+    // 真断过：旧连接没用了，直接关掉，连上以后全部补拉。
+    // 一个标签页都没有时也连着（以前不连）：侧边栏的状态点、分身药丸和列表要重取都随推送下发（side=1，见 onSide）
+    if (dropped) { source?.close(); source = null; live = new Set(); }
     // 订阅没变、连接好好的：不用换
     if (source && ids.length === live.size && ids.every(id => live.has(id))) return;
     if (!source) lastSeen = Date.now();
-    // delta=1：几张附带的表只收变了的条目（见 apply）。没重启的旧服务器不认这个参数，照旧发整份，apply 也照旧处理
-    const es = next = new EventSource(`/api/stream?ids=${ids.join(',')}&delta=1`);
+    // delta=1：几张附带的表只收变了的条目（见 apply）。没重启的旧服务器不认这个参数，照旧发整份，apply 也照旧处理。
+    // side=1 同理：旧服务器不认，不回 sideFeed，侧边栏照旧轮询
+    const es = next = new EventSource(`/api/stream?ids=${ids.join(',')}&delta=1&side=1`);
     es.onopen = () => {
       lastSeen = Date.now();
       pushLost.value = false;
+      clearTimeout(retryTimer);
+      retryTimer = 0;
       es.every = 0;   // 心跳间隔等这次连上以后的第一个心跳再认：重连上的可能是重启成旧版本的服务器（不带间隔），不能照旧标黄
+      es.side = false;   // 侧边栏下发同理，等这次连上以后的 sideFeed 再认，先照旧轮询
+      if (es === source) onSideFeed?.(false);
       // 同一条连接断了以后浏览器自己重连上的：这段时间漏掉的全部补拉。真断过再连上才算新的一轮（见 epoch）
       if (es === source) {
-        if (dropped) { epoch++; dropped = false; }
+        if (dropped) resumed();
         return syncAll();
       }
       if (es !== next) return es.close();   // 还没连上就又换了一条
       const prev = source, had = live;
       source = es;
       next = null;
+      onSideFeed?.(false);   // 换上的这条还没回 sideFeed：先照旧轮询
       live = new Set(ids);
       prev?.close();
       clearTimeout(echoTimer);
@@ -729,13 +803,36 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       for (const [t, ready] of opening) if (live.has(t.id)) ready();
       // 之前没连着（刚打开页面、断过）：全部补拉。恢复队伍为了订阅新开好的标签页换连接不算新的一轮，不然正在看的那个每换一次都要再开一遍
       if (!prev || dropped) {
-        if (dropped) { epoch++; dropped = false; }
+        if (dropped) resumed();
         return syncAll();
       }
       for (const t of tabs.value) if (!had.has(t.fresh ? t.birth : t.id) && live.has(t.fresh ? t.birth : t.id)) sync(t).catch(() => {});
     };
-    es.onerror = () => { if (es === source) { pushLost.value = true; dropped = true; } };   // 浏览器会自己重连，连上了 onopen 再撤
+    es.onerror = () => {
+      if (es === source) { pushLost.value = true; dropped = true; onSideFeed?.(false); }   // 浏览器多半会自己重连，连上了 onopen 再撤；断着时侧边栏退回轮询
+      if (es.readyState === EventSource.CLOSED && (es === source || es === next)) retrySoon();
+    };
     es.onmessage = e => onPush(es, e);
+  }
+  // 真断过又连上：新的一轮（见 epoch），侧边栏这些标签页以外的东西交给 app.js 补齐
+  function resumed() {
+    epoch++;
+    dropped = false;
+    onResume?.();
+  }
+  // 推送被浏览器彻底关掉（CLOSED）：收到错误状态码、类型不对时浏览器不再自己重连。经 nginx 进来时服务器重启那一会儿
+  // nginx 回 502，正是这种，以前只能等下面 45 秒的兜底，服务起来以后还要再干等三十多秒。
+  // 这时自己隔两三秒再连，带一点随机，免得几十个浏览器同一刻一起打；还连不上，这条新连接又被关掉，接着这样连，连上为止
+  let retryTimer = 0;
+  function retrySoon() {
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = 0;
+      if (!loaded) return;
+      // 只是换订阅的那条新连接没连上、正在用的还好好的：再换一次就行；正在用的也断了就当真断过，连上以后全部补拉
+      if (source?.readyState === EventSource.OPEN) connect();
+      else reconnectLost();
+    }, 2000 + Math.random() * 1500);
   }
   function onPush(es, e) {
     lastSeen = Date.now();
@@ -746,6 +843,14 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
       if (msg.v && es === source) reconcile(msg.v);
       return;
     }
+    // 侧边栏随推送下发（server.side_feed_tick）：sideFeed 是新后端认得 side=1 的那一声，之后状态点、分身药丸和列表要重取都从这里来。
+    // 换连接那一会儿新旧两条都会收到，交给 sessions.js 的都是「照这份更新」「去重取」，收两遍没有关系
+    if (msg.sideFeed) {
+      es.side = true;
+      if (es === source) onSideFeed?.(true);
+      return;
+    }
+    if (msg.side || msg.famDirty || msg.sideDirty) return onSide?.(msg);
     // 换连接那一会儿：旧连接收到的带内容的推送记下，新连接重放的同一条丢掉（只认带 start 的，补拉、删除这些照常处理）
     if ('start' in msg) {
       if (es === source && next) echo.add(e.data);
@@ -759,19 +864,20 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
     }
     const tab = tabs.value.find(t => t.id === msg.id);
     if (!tab) return;
-    // 看不到这个会话了（会话主人收回了可见范围）：已经显示的内容也撤掉，写明原因；推送也不再给它发
+    // 看不到这个会话了（会话归属的用户收回了可见范围）：已经显示的内容也撤掉，写明原因；推送也不再给它发
     if (msg.denied) return Object.assign(tab, { items: [], offset: 0, cut: false, loadError: msg.denied, running: false });
-    // 会话被删掉了（这台设备之外删的，或者同一会话经别的路径开着的标签页）：关掉，说是谁什么时候删的、去哪里恢复
-    if (msg.deleted) {
+    // 会话归档了（这台设备之外归档的、跟着父会话一起归档的，或者同一会话经别的路径开着的标签页）：关掉，说是谁什么时候归档的、怎么取消。
+    // 旧后端推的是 deleted，同一件事
+    if (msg.archived || msg.deleted) {
       close(tab);
-      return say(msg.deleted, { err: true, ms: 12000 });
+      return say(msg.archived || msg.deleted, { err: true, ms: 12000 });
     }
     // 服务器重启过、不认识这个会话了：排进恢复队伍重新打开（出错原因 startJob 记在标签页上），
     // 开好以后取一次内容；重新订阅等正在看的开好、或者队伍走空时一起做。服务器这次没登记它，
     // 从「订阅着的」里拿掉，编号没变也要换一条连接
     if (msg.reopen) {
       if (es === source) live.delete(tab.id);
-      return reopen(tab).then(() => ensureSynced(tab).catch(() => {}), () => {});
+      return reopen(tab).then(() => ensureSynced(tab).catch(() => {}), e => dropDead(tab, e));
     }
     // 推来的这一截接不上（换代了或中间漏了），就老老实实拉一遍
     if (msg.resync || msg.gen !== tab.gen || msg.start !== tipOf(tab)) {
@@ -803,7 +909,7 @@ export function useTabs({ show, onSettings, single = () => false, keep = () => 1
   // 连接「半死」时浏览器既不报错也不重连（手机切后台、锁屏、隧道断过一下），发出去的话就一直挂着「发送中」：
   // 服务器每 15 秒有一次心跳，超过 45 秒什么都没收到就当它断了，重连并补拉；切回前台、网络恢复时也立刻重连
   // 这几种重连都可能是真断过：连上以后算新的一轮
-  const reconnectLost = () => { dropped = true; connect(); };
+  const reconnectLost = () => { dropped = true; onSideFeed?.(false); connect(); };
   setInterval(() => {
     if (!loaded || !(source || next)) return;
     const quiet = Date.now() - lastSeen;

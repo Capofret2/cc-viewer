@@ -1,0 +1,107 @@
+#!/usr/bin/python3 -I
+"""ccgroup：整理用户网页侧边栏里的会话：分组、给会话改名、改标签、归档。只在用户明确要你做这些事时用。只能在网页上开的会话里用。
+  ccgroup ls [--all]                     看用户的分组和组里的会话，后面列最近没分组的 20 个（--all 全列）；会话编号开头从这里或回忆里来
+  ccgroup ls --archived                  列出用户看得到的归档会话，最近归档的在前
+  ccgroup mv <组名> <编号开头>...         把会话移进这个分组（没有这个组就新建）；一个会话只在一个组里，原来在别的组就挪过去。
+                                         分身、子会话跟着父会话进同一个组，挪父会话就行
+  ccgroup out <编号开头>...               移出分组，回到「最近」里
+  ccgroup new <组名>                      新建分组（不超过 12 个字，字母、数字和半角符号算半个）
+  ccgroup rename <组名> <新组名>           给分组改名
+  ccgroup rm <组名>                       删掉分组：组里的会话回到外面，会话本身不删
+  ccgroup name <编号开头> <名字> [--force]
+                                         给会话改名，规矩同 ccname：不超过 6 个字；现在的名字是用户自己起的就不覆盖，
+                                         用户明确要你改时加 --force。等那个会话这一轮结束、后台任务都停下以后才写进去
+  ccgroup tag <编号开头> [--add 标签]... [--rm 标签]...
+                                         看会话的标签（不带选项），或者加几个、去掉几个：只动点名的，别的标签照旧，分组不变。
+                                         标签是会话自己的，谁看到的都一样（和网页上「编辑标签」是同一份）；每个最多 24 个字，一个会话最多 20 个
+  ccgroup archive <编号开头>... [--force]
+                                         归档会话：归档的会话谁都打不开、不能发话、不自动继续，侧边栏里也不再列；分身、子会话跟着一起。
+                                         不加 --force 只能归档你自己开出的、已经冷了的分身和子会话（自己整理名下的，不用等用户开口）；
+                                         别的会话、还热着的，只在用户明确要求时归档，加 --force。
+                                         只有会话归属的用户和查看器账号能归档；其中有正在跑的就不让归档（你自己所在的会话正在跑，归档不了）
+  ccgroup unarchive <编号开头>...         取消归档（只在用户明确要求时），分身、子会话跟着一起；看得到这个会话的人都能取消
+分组是这个用户自己的（别人看不到），和标签是两回事；能动哪些会话照用户在网页上的权限，查看器会核对
+"""
+# 上面那段是 --help 打印给会话里的 AI 看的，只写用法。服务端是查看器的 groups.py，经人设卡接口的套接字（personas.py，op=group）：
+# 靠内核报来的进程号认出是哪个会话、归属哪个用户；套接字地址和 ccpersona 一样经环境变量 CC_VIEWER_PERSONA 给。
+import json
+import os
+import socket
+import sys
+
+
+def parse(a: list[str]) -> dict | None:
+    cmd, rest = (a[0], a[1:]) if a else ("", [])
+    if cmd == "ls" and rest in ([], ["--all"]):
+        return {"op": "group", "cmd": "ls", "all": bool(rest)}
+    if cmd == "ls" and rest == ["--archived"]:
+        return {"op": "group", "cmd": "ls", "archived": True}
+    if cmd == "archive":
+        ids = [x for x in rest if x != "--force"]
+        if ids and len(rest) - len(ids) <= 1 and all(x.strip() and not x.startswith("-") for x in ids):
+            return {"op": "group", "cmd": cmd, "ids": ids, "force": "--force" in rest}
+    if cmd == "unarchive" and rest and all(x.strip() and not x.startswith("-") for x in rest):
+        return {"op": "group", "cmd": cmd, "ids": rest}
+    if cmd in ("new", "rm") and len(rest) == 1 and rest[0].strip():
+        return {"op": "group", "cmd": cmd, "name": rest[0]}
+    if cmd == "rename" and len(rest) == 2 and all(x.strip() for x in rest):
+        return {"op": "group", "cmd": "rename", "name": rest[0], "to": rest[1]}
+    if cmd == "mv" and len(rest) >= 2 and rest[0].strip():
+        return {"op": "group", "cmd": "mv", "name": rest[0], "ids": rest[1:]}
+    if cmd == "out" and rest:
+        return {"op": "group", "cmd": "out", "ids": rest}
+    if cmd == "name":
+        args = [x for x in rest if x != "--force"]
+        if len(args) == 2 and len(rest) - len(args) <= 1:
+            return {"op": "group", "cmd": "name", "id": args[0], "set": args[1], "force": "--force" in rest}
+    if cmd == "tag" and rest and not rest[0].startswith("--"):
+        req, i = {"op": "group", "cmd": "tag", "id": rest[0], "add": [], "rm": []}, 1
+        while i < len(rest):
+            if rest[i] not in ("--add", "--rm") or i + 1 >= len(rest) or not rest[i + 1].strip():
+                return None
+            req[rest[i][2:]].append(rest[i + 1])
+            i += 2
+        return req
+    return None
+
+
+def main() -> int:
+    if not sys.argv[1:] or sys.argv[1:2] in (["-h"], ["--help"], ["help"]):
+        print(__doc__.strip())
+        return 0
+    req = parse(sys.argv[1:])
+    if req is None:
+        print(f"ccgroup：参数不对：{' '.join(sys.argv[1:])}（组名、名字里有空格要加引号）\n{__doc__.strip()}", file=sys.stderr)
+        return 2
+    path = os.environ.get("CC_VIEWER_PERSONA")
+    if not path:
+        print("ccgroup：只能在网页上开的会话里使用（这个会话里找不到查看器的接口）", file=sys.stderr)
+        return 2
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(40)   # 列会话、核对编号要清点一遍会话目录，挪组要等写进文件
+    try:
+        s.connect(path)
+        s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError as e:
+        print(f"ccgroup：连不上查看器的接口（{path}：{e}），网页查看器可能正在重启，过一会儿再试", file=sys.stderr)
+        return 1
+    finally:
+        s.close()
+    try:
+        r = json.loads(buf)
+    except ValueError:
+        print("ccgroup：查看器的接口没回话就断开了", file=sys.stderr)
+        return 1
+    sys.stdout.write(r.get("out", ""))
+    sys.stderr.write(r.get("err", "").replace("ccpersona：", "ccgroup：", 1))
+    return int(r.get("exit", 1))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

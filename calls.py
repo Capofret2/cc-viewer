@@ -1,7 +1,7 @@
 """会话记录里的 API 调用：每次调用（一个回复编号）是什么模型、什么时候发的、四个 token 数各多少。
 
 查看器里所有的 token 数都从这里来，只此一处：气泡上的四个数（session.py）、会话的总消耗、账本（users.py）、
-拟合额度单价（analysis/）。哪个号发的不在这里，见 api_calls.py。
+拟合额度单价。哪个号发的不在这里，见 api_calls.py。
 
 CLI 把同一条回复按内容块拆成好几行写，每行都抄一份用量，靠前的行可能是流式写到一半的中间数，
 所以同一个回复编号的四个数各取见过的最大值（merge）。出错时 CLI 自己补的回复（模型是 <synthetic>）不是真的调用，不算。
@@ -74,6 +74,17 @@ def scan(path: Path, start: int = 0) -> tuple[dict[str, dict], int]:
 
 HEAD = 4096   # 存盘时记下文件开头这么多字节的指纹，读盘时对一下，认出文件被整个换掉或改写过
 
+# 网页新建的会话第一轮结束后，server.mark_as_cli 把开头的入口标记 sdk-cli 原地换成等长的 cli 写法，只改这几个字节、不动调用。
+# 开头对不对得上要先统一成换过的写法再比（head_key）：以前不统一，运行中的实例记着换之前的指纹、一直不重算，每次存盘都写回旧指纹，
+# 每次重启预写从头读一遍、新实例起来又从头读一遍
+ENTRY_SDK, ENTRY_CLI = b'"entrypoint":"sdk-cli"', b'"entrypoint":    "cli"'   # 一样长，原地换不改文件长度
+
+
+def head_key(data: bytes) -> bytes:
+    """文件开头一段拿来比对的样子：入口标记统一成换过的写法；末尾去掉不够一个标记长的那截（标记可能正好被截在那里，换前换后不一样）。"""
+    data = data.replace(ENTRY_SDK, ENTRY_CLI)
+    return data[:max(0, len(data) - len(ENTRY_SDK) + 1)]
+
 
 def _digest(data: bytes) -> str:
     return hashlib.sha1(data).hexdigest()
@@ -95,7 +106,7 @@ def _scan(path: Path, start: int = 0, stop: int | None = None) -> tuple[dict[str
                 end = data.rfind(b"\n") + 1
                 if start == 0 and off == 0 and end:   # 开头那几行已经写完、不会再变（文件只往后追加）
                     n = min(HEAD, end)
-                    meta.update(head_len=n, head=_digest(data[:n]))
+                    meta.update(head_len=n, head=_digest(head_key(data[:n])))
                 for raw in data[:end].split(b"\n"):
                     if hit := parse(raw):
                         mid, c = hit
@@ -110,10 +121,29 @@ def _scan(path: Path, start: int = 0, stop: int | None = None) -> tuple[dict[str
 
 _files: dict[Path, dict] = {}   # 文件 → {off 读到哪儿, calls 回复编号 → {model, ts, use}, ino, head_len, head（存盘用）}
 _lock = threading.Lock()
+# 路径字符串 → (Path, _files 里那一份)：统一汇总（agg.py）拿清点里的字符串路径问读到哪儿（read_pos），不用一个个构造 Path
+_by_str: dict[str, tuple] = {}
+
+
+def _put(path: Path, st: dict) -> dict:
+    _files[path] = st
+    _by_str[str(path)] = (path, st)
+    return st
+
+
+def read_pos(s: str) -> int:
+    """这个文件（清点里的字符串路径）调用表已经读到哪儿，没读过是 0。_files 被清掉、换成新的一份时认得出（比的是那一份本身）"""
+    hit = _by_str.get(s)
+    if hit is None or _files.get(hit[0]) is not hit[1]:
+        return 0
+    return hit[1]["off"]
 
 
 def file_calls(path: Path, size: int | None = -1) -> dict[str, dict]:
-    """这个文件里的全部调用（读新增的部分并进缓存）。size 是调用的地方已经查好的大小（None 是查不了），不给就自己查。"""
+    """这个文件里的全部调用（读新增的部分并进缓存）。size 是调用的地方已经查好的大小（None 是查不了），不给就自己查。
+    只读到这个大小为止：以前一律读到文件此刻的末尾，内容比调用的地方记下的依据新，
+    按依据缓存的花费（users._own、_spent_key、_cost_key）在正在写的会话上就和清空重算的对不上。
+    别处已经读得更远时照给已读的全部，所以 file_sizes 交出的大小是清点大小和已读位置里大的那个，依据和内容还是同一个位置"""
     st = _files.get(path)
     given = size != -1
     if not given:
@@ -124,19 +154,22 @@ def file_calls(path: Path, size: int | None = -1) -> dict[str, dict]:
     if size is None:
         return st["calls"] if st else {}
     if st is None and _disk_dir is not None and (st := _restore(path)) is not None:
-        _files[path] = st   # 重启以前存下的（见「存盘」），接着往后读
-    if st and size < st["off"] and given:   # 给的大小是清点那一刻的，这期间别处已经读得更远了：当场再查一次，真变短了才从头来
+        _put(path, st)   # 重启以前存下的（见「存盘」），接着往后读
+    if st and size < st["off"] and given:   # 给的大小是清点那一刻的，这期间别处已经读得更远了：已读的照给，当场再查一次只为认出真变短了
         try:
-            size = Path(path).stat().st_size
+            real = Path(path).stat().st_size
         except OSError:
             return st["calls"]
+        if real >= st["off"]:
+            return st["calls"]
+        size = real
     if not st or size < st["off"]:
-        st = _files[path] = {"off": 0, "calls": {}}
+        st = _put(path, {"off": 0, "calls": {}})
     if size > st["off"]:
-        new, off, meta = _scan(path, st["off"])
+        new, off, meta = _scan(path, st["off"], size)
         if meta and st.get("ino", meta["ino"]) != meta["ino"]:   # 同一个路径换成了别的文件：接着旧位置读是错的，从头来
-            st = _files[path] = {"off": 0, "calls": {}}
-            new, off, meta = _scan(path, 0)
+            st = _put(path, {"off": 0, "calls": {}})
+            new, off, meta = _scan(path, 0, size)
         st["off"] = off
         if meta:
             st.update(meta)
@@ -152,7 +185,7 @@ def file_calls(path: Path, size: int | None = -1) -> dict[str, dict]:
 # 这期间它还占着全局锁拖慢所有请求。所以每个文件读到哪儿、里面的调用存在数据目录里（一个文件一份，只重写变了的），
 # 重启后第一次用到这个文件时先读存下的，再从存下的位置接着往后读。只有查看器打开（enable_disk），状态栏脚本导入时不存不读。
 # 存下的对不上就当没存（从头读、记一行日志）：代码改了（按 calls.py、peak.py 整个文件算的版本）、文件换了 inode、
-# 文件比存的时候短、开头一段的指纹变了（被改写过；mark_as_cli 原地改第一行也会这样，从头读一遍就是了）。
+# 文件比存的时候短、开头一段的指纹变了（被改写过；mark_as_cli 原地换入口标记不算，见 head_key）。
 # 版本故意按整个文件算、不像花费存盘那样只看相关的代码（codever.py）：这里读出的调用直接进账本，宁可多作废、多读一遍，
 # 不能有漏算的代码让旧结果进账（账本要谨慎）。重启前会先预写（prewarm_cache.py），多读的那一遍旧实例还在照常服务。
 # 用 pickle：数据目录只有查看器自己读写，缓存目录再收紧成 0700、文件 0600
@@ -172,6 +205,7 @@ def enable_disk(folder):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
     _disk_dir = str(folder)
+    claim(_disk_dir, VERSION)
     with os.scandir(_disk_dir) as it:   # 上次写到一半就退出（被杀、崩溃）留下的临时文件，清掉
         for e in it:
             if e.name.endswith(".tmp"):
@@ -180,6 +214,36 @@ def enable_disk(folder):
                 except OSError:
                     pass
     threading.Thread(target=_saver, name="calls-save", daemon=True).start()
+
+
+# 存盘目录归哪个版本的代码写：最后一个 enable_disk 的说了算（目录里的 CLAIM 文件）。重启前预写（新代码）先认领，
+# 旧实例照旧每 SAVE_SECS 秒、关服务时存盘，以前会用旧版本号把预写刚存好的又盖回去，新实例起来只好再冷读一遍；
+# 所以写之前先看还是不是自己的，不是就不写了，留给新代码
+CLAIM = "VERSION"
+_yielded: set = set()   # 已经说过「让给新代码」的存盘目录，同一句只说一次
+
+
+def claim(folder: str, version: str):
+    """认领这个存盘目录：以后只有这个版本的代码往里写（见 still_mine）。"""
+    tmp = os.path.join(folder, f"{CLAIM}.{os.getpid()}.tmp")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(version)
+    os.replace(tmp, os.path.join(folder, CLAIM))
+
+
+def still_mine(folder: str, version: str) -> bool:
+    """存盘目录还归这个版本的代码：认领文件读不了也当是自己的，照旧写（不能因为它坏了就一直不存）。"""
+    try:
+        with open(os.path.join(folder, CLAIM)) as f:
+            owner = f.read().strip()
+    except OSError:
+        return True
+    if owner and owner != version:
+        if folder not in _yielded:
+            _yielded.add(folder)
+            print(f"存盘目录 {folder} 已被新版本的代码认领（{owner[:12]}，这边是 {version[:12]}）：这边不再往里写", flush=True)
+        return False
+    return True
 
 
 def _disk_name(path: Path) -> str:
@@ -214,7 +278,7 @@ def _restore(path: Path) -> dict | None:
             why = "文件换了（inode 不一样）"
         elif st.st_size < rec["off"]:
             why = "文件比存的时候短"
-        elif len(head) != rec["head_len"] or _digest(head) != rec["head"]:
+        elif len(head) != rec["head_len"] or _digest(head_key(head)) != rec["head"]:
             why = "文件开头被改写过"
     if why:
         print(f"调用表存盘对不上（{why}），从头读 {path}", flush=True)
@@ -225,6 +289,8 @@ def _restore(path: Path) -> dict | None:
 def save_dirty() -> int:
     """把读过新内容的那些文件的调用表写下去，返回写了几个。先在锁里抄一份，写盘在锁外（几十 MB 的 pickle 要零点几秒）。"""
     if _disk_dir is None:
+        return 0
+    if not still_mine(_disk_dir, VERSION):
         return 0
     with _disk_lock:
         with _lock:
@@ -241,7 +307,7 @@ def save_dirty() -> int:
                         head = f.read(min(HEAD, st["off"]))
                 except OSError:
                     continue
-                st.update(head_len=len(head), head=_digest(head))
+                st.update(head_len=len(head), head=_digest(head_key(head)))
             rec = {"v": VERSION, "path": str(p), "run_as": getattr(p, "run_as", None),
                    **{k: st[k] for k in ("off", "calls", "ino", "head_len", "head")}}
             name = _disk_name(p)
@@ -282,6 +348,9 @@ class Snapshot:
         self.subs: dict[str, list[str]] = {}   # 会话目录（主会话文件去掉 .jsonl）→ 里面 subagents/ 下的文件名
         # 清点成了的根目录 → 会话编号 → 主会话文件相对根目录的路径（find_in 按编号找会话用，不用再一个个去问）
         self.mains: dict[str, dict[str, str]] = {}
+        # 清点成了的根目录 → 全部主会话文件（工作区/编号.jsonl），先后同清点。同一个编号在两个工作区里各有一份时 mains 只记一份，
+        # 这里两份都在（全部会话按目录列卡片用，server.overview_dirs，不用把连子代理在内的整份清点扫一遍）
+        self.listed: dict[str, list[str]] = {}
 
     def add(self, stats: dict[str, list]):
         self.stats.update(stats)
@@ -305,10 +374,12 @@ def snapshot(roots) -> Snapshot:
             continue
         snap.add(stats)
         base, mains = str(root).rstrip("/") + "/", snap.mains.setdefault(str(root), {})
+        listed = snap.listed.setdefault(str(root), [])
         for s in stats:
             rel = s[len(base):] if s.startswith(base) else ""
             if rel.count("/") == 1 and rel.endswith(".jsonl"):   # 工作区/编号.jsonl，子代理的在更深一层
                 mains.setdefault(rel.rsplit("/", 1)[1][:-len(".jsonl")], rel)
+                listed.append(rel)
     return snap
 
 
@@ -322,17 +393,21 @@ def files_of(main: Path, snap: Snapshot | None = None) -> list[Path]:
 
 
 def file_sizes(main: Path, snap: Snapshot | None = None) -> list[tuple[Path, int | None]]:
-    """会话（主会话加子代理）的每个文件和它现在的大小，查不了的是 None。"""
+    """会话（主会话加子代理）的每个文件和它的大小，查不了的是 None。大小是清点（或当场查）到的和调用表已经读到的位置里大的那个：
+    file_calls 给了大小就只读到这里，别处已经读得更远时交出的是已读的全部，按这个大小记的依据才和内容是同一个位置"""
     out = []
     for p in files_of(main, snap):
         hit = snap.stats.get(str(p)) if snap is not None and snap.has(main) else None
         if hit is not None:
-            out.append((p, hit[0]))
-            continue
-        try:
-            out.append((p, p.stat().st_size))
-        except OSError:
-            out.append((p, None))
+            size = hit[0]
+        else:
+            try:
+                size = p.stat().st_size
+            except OSError:
+                out.append((p, None))
+                continue
+        st = _files.get(p)
+        out.append((p, st["off"] if st is not None and st["off"] > size else size))
     return out
 
 

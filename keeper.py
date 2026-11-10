@@ -1,4 +1,8 @@
-"""开窗服务：有预定计划的号，每次 5 小时窗口一重置就立刻开下一个窗口，以后各个窗口的时刻才和预定时说的一样（见 reserve.py）。
+"""开窗服务：有预定计划的号和普通 Claude 订阅号，每次 5 小时窗口一重置就立刻开下一个窗口。
+有预定的号靠它，以后各个窗口的时刻才和预定时说的一样（见 reserve.py）；普通 Claude 订阅号不管有没有预定都开（定时开窗）：
+窗口首尾相接，重置以后没人用的那段时间不会白白空过去。
+普通号排在有预定的号后面，每一圈最多开一个（一个要十几秒，刚起来时几十个号都要开，不能让预定的号跟着晚开），
+没开成隔 RETRY_PLAIN 秒再开；本周额度用完的、订阅已经到期的不开。
 
 为什么要开：5 小时窗口从重置后的第一次请求算起，重置以后没人用，下一个窗口就往后推，后面预定的窗口全对不上。
 所以只要某个号还有没过去的预定窗口，到最后一个为止，每次重置都要立刻发一次最小的请求（Haiku 回一个字，不存会话记录），
@@ -14,20 +18,23 @@
 import asyncio
 import json
 import os
+import sys
 import time
 import traceback
 from datetime import datetime
 
+import instance
 import reserve
 import chat
 from chat import check_proxy, cli_launch, launch_env, use_proxy
-from instance import ACCOUNTS, BANNED, DATA, GPT
+from instance import ACCOUNTS, API_ENTRIES, BANNED, DATA, EXPIRES, GPT, account_family
 from usage_probe import CWD, probe   # 刷新额度用的空目录（各号都信任过，在 Claude 那边）；-p 不问信任，放这里只是不在别处留东西
 
 QUOTA_DIR = DATA / "quota"
 TICK = 5            # 多久醒一次
 KICK_DELAY = 3      # 重置后多少秒发开窗请求
 RETRY = 15          # 没开成，隔多久再开
+RETRY_PLAIN = 300   # 没有预定的普通号没开成，隔多久再开：多半是登录、网络这类不会马上好的，不用每 15 秒发一次
 KICK_MODEL = "claude-haiku-5-5"
 KICK_MODEL_GPT = "gpt-6-luna"   # GPT 号（见 instance.py）用不了 Claude 模型，开窗用 GPT 里最小的
 KICK_PROMPT = "只回复一个字：好"
@@ -62,6 +69,17 @@ def planned() -> dict[str, list[float]]:
             if b["account"] in ACCOUNTS and b["account"] not in BANNED:
                 out.setdefault(b["account"], []).extend(s["start"] for s in b["five"] if s["pct"] > 0)
     return out
+
+
+def plain(now: float) -> list[str]:
+    """普通 Claude 订阅号（同 server.plain_sub：不是 GPT 号，也不是按 token 付费的 API 号、中转站；回环入口按底层号算，不另开），订阅还没到期。"""
+    return [a for a in ACCOUNTS if a not in BANNED and a not in API_ENTRIES and account_family(a) == "claude"
+            and not (a in EXPIRES and EXPIRES[a] <= now)]
+
+
+def week_used_up(snap: dict, now: float) -> bool:
+    w = snap.get("seven_day") or {}
+    return (w.get("used_percentage") or 0) >= 100 and (w.get("resets_at") or 0) > now
 
 
 async def kick(acc: str) -> str:
@@ -106,27 +124,61 @@ async def open_window(acc: str) -> str:
     return ""
 
 
+def config_changed() -> bool:
+    """配置文件或端口表和这个进程读进来的不一样了，而且新的整份校验得过（instance._fresh，和查看器热重读同一套）。
+    同步脚本正写到一半、文件暂时不在、新配置有错时先不换，照旧配置转，下一圈再看：配置文件不在时 instance.py 会退回单用户默认配置，
+    拿那个去开窗就开错了号；有错的配置换过去导入就失败，开窗服务整个停掉，查看器那边却还照旧配置在跑"""
+    global _told
+    if (stamp := instance.disk_stamp()) == instance.STAMP:
+        return False
+    try:
+        instance._fresh()
+    except Exception as e:
+        if _told != stamp:   # 同一份坏的只说一次，不每五秒刷一行
+            log(f"配置文件变了但现在读不了（{e}），先照旧配置转，下一圈再看")
+            _told = stamp
+        return False
+    return True
+
+
+_told = ""
+
+
 async def main():
     CWD.mkdir(exist_ok=True)
     retry_at: dict[str, float] = {}
-    log(f"开窗服务起来了（进程 {os.getpid()}，数据目录 {DATA}）")
+    log(f"开窗服务起来了（进程 {os.getpid()}，数据目录 {DATA}，{len(plain(time.time()))} 个普通订阅号要定时开窗）")
     while True:
+        # 加号、下号热重读以后（server.reload_config）不用再手动换开窗服务：配置一变，就在原地换成新进程重新读配置。
+        # exec 不换进程号，cron 那边 flock 拿着的锁还在，不会多拉起一个；新配置有错导入失败就退出，cron 一分钟后照旧拉起再试
+        if config_changed():
+            log("配置文件变了，换成新进程重新读配置")
+            save_state()
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         try:
             now, errors = time.time(), []
-            for acc, starts in planned().items():
-                if not any(reserve.phase(s, None, now) != "past" for s in starts):
-                    continue   # 这个号的预定窗口都过去了，链条不用再接
-                r = (snap_of(acc).get("five_hour") or {}).get("resets_at")
+            # 有预定的号在前（值是 True：链条不许断），预定窗口都过去了的不用再接；普通号跟在后面（值是 False）
+            todo = {acc: True for acc, starts in planned().items() if any(reserve.phase(s, None, now) != "past" for s in starts)}
+            for acc in plain(now):
+                todo.setdefault(acc, False)
+            for acc, chained in todo.items():
+                snap = snap_of(acc)
+                r = (snap.get("five_hour") or {}).get("resets_at")
                 if r and now < r + KICK_DELAY:
                     continue   # 窗口还在走
                 if retry_at.get(acc, 0) > now:
                     continue
+                if not chained and week_used_up(snap, now):
+                    continue   # 本周额度用完了，开了也用不上
+                gap = RETRY if chained else RETRY_PLAIN
                 if err := await open_window(acc):
-                    retry_at[acc] = time.time() + RETRY
+                    retry_at[acc] = time.time() + gap
                     errors.append(f"{acc}：{err}")
-                    log(f"{acc} {err}，{RETRY} 秒后再开")
+                    log(f"{acc} {err}，{gap} 秒后再开")
                 else:
                     retry_at.pop(acc, None)
+                if not chained:
+                    break   # 普通号一圈只开一个，下一圈先看有预定的号
             state["error"] = "；".join(errors)
         except Exception as e:   # 一圈出错不能让服务停下，记下来接着转
             state["error"] = f"{type(e).__name__}: {e}"

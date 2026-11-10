@@ -11,9 +11,13 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
+import sys
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -40,6 +44,23 @@ IDENTITY = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 MAX_JOBS = 24
 MAX_PARALLEL = 8
 _service = None
+
+# ---------- 任务凭据 ----------
+# 交任务（submit）时另发一份凭据。之后查进度（status）、取消息（messages）、取消（cancel）凭它认，不再只看「这条命令现在
+# 挂在哪个网页会话底下」：查看器重启、会话换号以后后台脚本跟会话断开了，或者认人那一步偶尔没认出来，凭据照样能查到
+# 任务的结果或者它已经中断，脚本好照常重交（重交是提交新任务，照旧要在网页会话里认出人来，凭据不管这个）。
+# 安全边界：运行 Claude 的系统账号是大家共用的，同一个账号下别人的进程读得到命令行参数（谁都能读）、环境变量和这个账号的任何文件，
+# 所以凭据只放在交任务的那个进程的内存里：不进参数、环境变量、文件，客户端打印的结果里也先去掉它
+# （Bash 工具的输出会进会话记录，那也是这个账号的文件）。本机 ptrace 只许查看自己的子孙进程，别人的会话读不到这个进程的内存。
+# 凭据只管交它的那一份任务、只发给交任务的人：能查这份任务的进度和结果、取它的消息、取消它；
+# 不能交新任务、列任务、看号池和模型，也不能动别的任务、别的会话。查看器只存散列（sha256），记录文件、摘要索引里都没有原文；
+# 凭它查时仍核对任务归属的用户现在还在访问名单里。同一个 key 重交（客户端没收到回话、重试）会再发一份，原来那份照样能用。
+TOKEN_OPS = {"status", "messages", "cancel"}
+MAX_TOKENS = 8   # 一份任务最多记几份凭据的散列（同一个 key 每重交一次多一份），再多就丢最早的
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
 
 # ---------- 包装 SDK 的选项 ----------
 # 调用方只发跟官方默认值不一样的字段（ccviewer_sdk 里比对 ClaudeAgentOptions()）。下面没列的字段一律拒绝，不悄悄丢掉。
@@ -80,6 +101,23 @@ def runs_of(parent):
     return kids.get(parent, [])
 
 
+def run_info(sid):
+    """一份工作流任务的几样（会话花费面板说明多出来的花费用，server.spend_runs）：任务名、号、模型、发起时刻、状态。
+    跑着的从内存里拿，查看器重启以后从 workflow_runs/ 里读；不是工作流会话、记录找不到是 None"""
+    jid = ((users.owners.get(sid) or {}).get("workflow") or {}).get("id")
+    if not isinstance(jid, str) or not re.fullmatch(r"[0-9a-f]{32}", jid):
+        return None
+    rec = _service.jobs.get(jid) if _service else None
+    if rec is None:
+        try:
+            rec = json.loads((Path(DATA) / "workflow_runs" / (jid + ".json")).read_text())
+        except (OSError, ValueError):
+            return None
+    r = rec.get("request") or {}
+    return {"label": r.get("label") or "", "account": rec.get("account") or r.get("account") or "",
+            "model": r.get("model") or "", "created": rec.get("created"), "state": rec.get("state")}
+
+
 def save(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(".tmp")
@@ -88,6 +126,72 @@ def save(path, obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+# ---------- 已结束任务只留摘要 ----------
+# 已结束的任务在内存里只留摘要：整份记录（请求原文、取回的消息）留在 workflow_runs/ 的文件里，要时再读；
+# 启动时读摘要索引（一行一份），不再把全部记录读一遍：
+# 记录多了以后，启动时全读又慢又占内存，一次全量垃圾回收也要卡好几秒
+INDEX = "workflow_index.jsonl"
+SLIM_REQUEST = ("label", "backend", "model", "effort", "account")   # view、run_info 要的几样
+_index_lock = threading.Lock()
+
+
+def slim(rec):
+    """已结束任务在内存里的样子：去掉请求原文和消息，请求只留 SLIM_REQUEST，另记是不是包装 SDK 的（取消息时分辨）。"""
+    r = rec.get("request") or {}
+    out = {k: v for k, v in rec.items() if k not in ("request", "messages")}
+    out["request"] = {**{k: r.get(k) for k in SLIM_REQUEST}, "has_sdk": r["has_sdk"] if "has_sdk" in r else "sdk" in r}
+    return out
+
+
+def read_index(path):
+    """读摘要索引，同一份任务以后写的为准。坏行（写到一半断电之类）跳过并说出来：
+    那份任务不在索引里，启动时照旧读全文补上，不会漏"""
+    out, bad = {}, 0
+    try:
+        f = path.open(encoding="utf-8")
+    except FileNotFoundError:
+        return out
+    with f:
+        for line in f:
+            try:
+                rec = json.loads(line)
+                out[rec["id"]] = rec
+            except (ValueError, KeyError, TypeError):
+                bad += 1
+    if bad:
+        print(f"工作流摘要索引 {path} 里有 {bad} 行读不出来，跳过；对应的任务读全文补进索引", flush=True)
+    return out
+
+
+def add_index(path, recs):
+    """把摘要追加进索引。上一次写到一半断了（末尾没有换行）就先补一个换行，免得把新的一行也接坏"""
+    if not recs:
+        return
+    text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs).encode()
+    with _index_lock, open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                text = b"\n" + text
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def build_index(data=DATA):
+    """上线前给已结束的任务先建好索引，新代码第一次启动就不用读全文。实例跑着时也能做：已结束的记录不会再改；
+    没结束的跳过，启动时照旧读全文。一份一份读，不把全部记录同时放进内存。返回（读了几份，补进索引几份）"""
+    runs, path = Path(data) / "workflow_runs", Path(data) / INDEX
+    todo = sorted({p.stem for p in runs.glob("*.json")} - read_index(path).keys())
+    added = []
+    for jid in todo:
+        rec = json.loads((runs / (jid + ".json")).read_text())
+        if rec["state"] in TERMINAL:
+            added.append(slim(rec))
+    add_index(path, added)
+    return len(todo), len(added)
 
 
 def check_sdk(raw):
@@ -142,8 +246,13 @@ def check_sdk(raw):
     for k in ("allowed_tools", "disallowed_tools", "add_dirs"):
         if not isinstance(o.get(k, []), list) or not all(isinstance(x, str) for x in o.get(k, [])):
             raise ValueError(f"{k} 必须是文字列表")
-    if isinstance(tools, list) and not set(o.get("allowed_tools", [])) <= set(tools):
-        raise ValueError("allowed_tools 只能写 tools 里有的工具名")
+    # allowed_tools 照 Claude Code 的权限规则写法交给 --allowedTools：工具名，或「工具名(规则)」，比如 Bash(./规划入口 *)、Read(./**)。
+    # dontAsk 下没写进来的一律拒绝，实验靠它把 Bash 限死在几个命令上；这里只核对括号前的工具名在 tools 里，规则本身由 Claude Code 解释
+    if isinstance(tools, list):
+        for x in o.get("allowed_tools", []):
+            m = re.fullmatch(r"([A-Za-z][\w-]*)(?:\((.+)\))?", x, re.S)
+            if not m or m[1] not in tools:
+                raise ValueError("allowed_tools 每项要写 tools 里有的工具名，或「工具名(规则)」（比如 Bash(./某程序 *)）：" + x)
     if not isinstance(o.get("model"), str) or not o["model"]:
         raise ValueError("请明写 model：查看器按模型挑号、计价，不按 CLI 的默认模型猜")
     if o.get("effort") not in (None, "low", "medium", "high", "xhigh", "max"):
@@ -193,7 +302,11 @@ def validate(raw):
     if not isinstance(raw, dict):
         raise ValueError("任务必须是 JSON 对象")
     known = {"key", "prompt", "system", "account", "model", "effort", "backend", "label", "cwd",
-             "tools", "read_files", "write_files", "timeout", "sdk", "group", "parallel", "audit"}
+             "tools", "read_files", "write_files", "timeout", "sdk", "group", "parallel", "audit", "cache_ttl"}
+    # cache_ttl：这份任务的提示缓存时长，压过号配置里的（chat.Driver 拉起时覆盖那两个缓存时长变量）。
+    # 只认 5m、1h：一次性的题（自动审稿）用 5m 省掉一小时写入的差价；不写照号的配置
+    if "cache_ttl" in raw and raw["cache_ttl"] not in ("5m", "1h"):
+        raise ValueError("cache_ttl 只能写 5m 或 1h")
     # audit 写 false 是不做上下文核验（ccagent 派的子代理用）：核验是给实验和自动审稿保证上下文干净的，
     # 当子代理用时读到工作区的 CLAUDE.md、用 Bash 都是正常的，核验只会把好好的结果判成失败
     if "audit" in raw and not isinstance(raw["audit"], bool):
@@ -426,6 +539,8 @@ def make_driver(sid, cwd, account, req, profile):
                     return None
             raise RuntimeError("运行结束前没有收到结果标记")
 
+    if req.get("cache_ttl"):   # 见 validate；task_profile 是 file_policy 整理过的，原请求的这一项要另外带上
+        profile = {**profile, "cache_ttl": req["cache_ttl"]}
     if "sdk" in profile:
         o = profile["sdk"]
         d = RunDriver(sid, cwd, bool(o.get("resume")) and not o.get("fork_session"), account,
@@ -454,13 +569,17 @@ class Service:
         self.busy, self.pending = {}, {}
         self.choose_lock = asyncio.Lock()
         self.slot_free = asyncio.Condition()
+        # 同一份任务的存盘一份接一份：同一个 key 重交时补记凭据（submit）和任务自己换状态（run）可能同时存，
+        # 同时写会抢同一个临时文件，后写完的旧样子还会盖掉新的
+        self.store_locks = {}
         self.groups_file = self.data / "workflow_groups.json"
         try:
             self.groups = json.loads(self.groups_file.read_text())
         except FileNotFoundError:
             self.groups = {}
 
-    def authorize(self, user, parent):
+    def allowed(self, user):
+        """这个网页账号现在能不能用工作流接口（访问名单）。凭任务凭据查任务时只核对这一条（by_token）。"""
         try:
             allowed = json.loads((self.data / "workflow_access.json").read_text())["users"]
             opened = True
@@ -476,8 +595,11 @@ class Service:
             ok = opened and user == users.CALL
         if not ok:
             raise PermissionError("工作流接口尚未向此用户开放")
-        if users.owner_of(parent) != user or users.is_deleted(parent):
-            raise PermissionError("发起会话的归属已经变化或会话已删除")
+
+    def authorize(self, user, parent):
+        self.allowed(user)
+        if users.owner_of(parent) != user or users.is_archived(parent):
+            raise PermissionError("发起会话的归属已经变化或会话已归档")
         if isolation.for_sid(parent):
             raise PermissionError("只支持公共环境，不自动换运行身份")
         if is_run(parent):
@@ -489,17 +611,51 @@ class Service:
         return self.data / "workflow_runs" / (jid + ".json")
 
     async def store(self, rec):
+        async with self.store_locks.setdefault(rec["id"], asyncio.Lock()):
+            await self._store(rec)
+
+    async def _store(self, rec):
         await asyncio.to_thread(save, self.path(rec["id"]), rec)
+        if rec["state"] in TERMINAL:
+            # 结束了（终态不会再改）：摘要进索引，内存里换成摘要，请求原文和消息只留在文件里
+            s = slim(rec)
+            await asyncio.to_thread(add_index, self.data / INDEX, [s])
+            if rec["id"] in self.jobs:
+                self.jobs[rec["id"]] = s
 
     async def recover(self):
+        # 已结束的读索引里的摘要；索引里没有的（没结束的、建索引以前的、坏行）才读全文，读完补进索引。
         # 中断的任务不自动重发，尤其改稿可能已经写过一部分。
         def load():
-            return [json.loads(p.read_text()) for p in (self.data / "workflow_runs").glob("*.json")]
-        for rec in await asyncio.to_thread(load):
+            runs = self.data / "workflow_runs"
+            ids = {p.stem for p in runs.glob("*.json")}
+            index = read_index(self.data / INDEX)
+            known = {jid: index[jid] for jid in ids & index.keys()}
+            return known, [json.loads((runs / (jid + ".json")).read_text()) for jid in sorted(ids - known.keys())]
+        known, full = await asyncio.to_thread(load)
+        self.jobs.update(known)
+        done = []
+        for rec in full:
             if rec["state"] not in TERMINAL:
                 rec.update(state="interrupted", error="查看器重启，执行结果未确认；未自动重发", finished=time.time())
-                await self.store(rec)
-            self.jobs[rec["id"]] = rec
+                await self.store(rec)   # 顺带写进索引
+            else:
+                done.append(slim(rec))
+            self.jobs[rec["id"]] = slim(rec)
+        await asyncio.to_thread(add_index, self.data / INDEX, done)
+        if full:
+            print(f"工作流：{len(known)} 份从摘要索引读，{len(full)} 份不在索引里、读了全文补上", flush=True)
+
+    def messages_of(self, rec):
+        """已结束任务的消息从文件里读（内存里只留摘要）。旧格式（ccrun、ccagent）结束后不存消息：
+        它们的客户端只取状态和结果，过程在会话记录里。这时说清楚，不回空列表冒充没有消息"""
+        full = json.loads(self.path(rec["id"]).read_text())
+        if "messages" in full:
+            return full["messages"]
+        r = rec["request"]   # 摘要里记着 has_sdk；刚结束还没换成摘要时是请求原文
+        if r.get("has_sdk", "sdk" in r) or not full.get("started"):   # 没开跑就结束的本来就没有消息
+            return []
+        raise ValueError("这份任务是 ccrun、ccagent 的旧格式请求，结束后不保存消息；结果用 status 取，过程在它的会话记录里")
 
     def lineage(self, r, user):
         """包装 SDK 续接或分叉：只认自己名下、已经结束的工作流会话，号跟着它走（缓存按号存）。返回 (会话编号, 原任务)。"""
@@ -536,16 +692,22 @@ class Service:
             # 身份来自连接，key 只负责幂等；相同 key 改材料不准悄悄启动新调用。
             jid = hashlib.sha256((user + "\0" + r["key"]).encode()).hexdigest()[:32]
             fingerprint = hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            token = secrets.token_urlsafe(32)   # 只在这次回话里给出原文，查看器只记散列（见「任务凭据」）
             async with self.submit_lock:
                 if old := self.jobs.get(jid):
                     if old["fingerprint"] != fingerprint:
                         raise ValueError("这个 key 已提交过其他内容，请明确使用新 key")
-                    return self.view(old)
+                    if old["state"] in TERMINAL:   # 已经结束：结果就在这份回话里，用不着再查
+                        return self.view(old)
+                    # 还没结束：多半是上次没收到回话、用同一个 key 重试，交任务的人还没拿到凭据，再发一份
+                    old["tokens"] = (old.get("tokens") or [])[-(MAX_TOKENS - 1):] + [token_hash(token)]
+                    await self.store(old)
+                    return {**self.view(old), "token": token}
                 if sum(x["state"] not in TERMINAL and x["owner"] == user for x in self.jobs.values()) >= MAX_JOBS:
                     raise RuntimeError(f"这个用户还没结束的任务已经有 {MAX_JOBS} 份，请先等现有任务结束")
                 sid, src = self.lineage(r, user) if "sdk" in r else (str(uuid.uuid4()), None)
-                rec = {"id": jid, "owner": user, "parent": parent, "session_id": sid,
-                       "fingerprint": fingerprint, "request": r, "state": "queued", "created": time.time()}
+                rec = {"id": jid, "owner": user, "parent": parent, "session_id": sid, "fingerprint": fingerprint,
+                       "tokens": [token_hash(token)], "request": r, "state": "queued", "created": time.time()}
                 if src:
                     rec["from"] = {"id": src["id"], "session_id": src["session_id"], "account": src["account"],
                                    "fork": bool(r["sdk"]["options"].get("fork_session"))}
@@ -554,7 +716,7 @@ class Service:
                 await self.store(rec)
                 self.jobs[jid] = rec
                 self.tasks[jid] = asyncio.create_task(self.run(rec))
-            return self.view(rec)
+            return {**self.view(rec), "token": token}
         if op == "list":
             return {"runs": [self.view(r) for r in sorted(self.jobs.values(), key=lambda x: x["created"], reverse=True)
                              if r["owner"] == user][:100]}
@@ -562,9 +724,34 @@ class Service:
             return {"accounts": await asyncio.to_thread(self.pool, user)}
         if op == "models":
             return await asyncio.to_thread(self.models, user)
-        rec = self.jobs.get(req.get("id"))
+        jid = req.get("id")
+        rec = self.jobs.get(jid) if isinstance(jid, str) else None
         if not rec or rec["owner"] != user:
-            raise PermissionError("没有这个用户能访问的任务")
+            raise PermissionError(f"查不到任务 {jid}：编号可能抄错了，或者它不是你交的任务（只能查自己交的）。请核对编号")
+        return await self.job_op(op, rec, req)
+
+    async def by_token(self, req):
+        """凭交任务时拿到的凭据查进度、取消息、取消（见开头「任务凭据」）：不看这条命令现在挂在哪个会话底下。"""
+        if self.closing:
+            raise RuntimeError("查看器正在关闭，稍后再查")
+        if not isinstance(req, dict):
+            raise ValueError("请求必须是 JSON 对象")
+        op, jid, token = req.get("op"), req.get("id"), req.get("token")
+        if op not in TOKEN_OPS:
+            raise PermissionError("任务凭据只能用来查这份任务的进度和结果、取它的消息或者取消它；交新任务、列任务要在网页会话里直接运行")
+        rec = self.jobs.get(jid) if isinstance(jid, str) else None
+        if rec is None:
+            raise PermissionError(f"查不到任务 {jid}：查看器里没有这个编号的任务（重启不会丢任务，多半是编号不对，"
+                                  "或者任务是在另一个查看器上交的）。请核对编号，确实没有就重新提交")
+        digest = token_hash(token) if isinstance(token, str) else ""
+        if not any(hmac.compare_digest(digest, h) for h in rec.get("tokens") or []):
+            raise PermissionError(f"任务 {jid} 的凭据对不上：凭据只在交这份任务的那个程序里有效，换个程序、照抄过去都不行。"
+                                  f"请在网页会话里直接运行 ccrun status {jid} 查询")
+        await asyncio.to_thread(self.allowed, rec["owner"])
+        return await self.job_op(op, rec, req)
+
+    async def job_op(self, op, rec, req):
+        """已经认定能动这份任务以后的查进度、取消息、取消。"""
         if op == "status":
             return self.view(rec)
         if op == "messages":
@@ -572,7 +759,12 @@ class Service:
             if type(since) is not int or since < 0:
                 raise ValueError("since 必须是非负整数")
             d = self.drivers.get(rec["id"])
-            msgs = d.out if d is not None else rec.get("messages") or []
+            if d is not None:
+                msgs = d.out
+            elif "messages" in rec or rec["state"] not in TERMINAL:   # 刚结束还没换成摘要；排队、挑号时还没有消息
+                msgs = rec.get("messages") or []
+            else:
+                msgs = await asyncio.to_thread(self.messages_of, rec)
             part = msgs[since:since + 200]
             return {**self.view(rec), "messages": part, "next": since + len(part)}
         if op == "cancel":
@@ -586,7 +778,7 @@ class Service:
         raise ValueError("不支持这个操作")
 
     def view(self, rec):
-        out = {k: v for k, v in rec.items() if k not in {"request", "fingerprint", "messages"}}
+        out = {k: v for k, v in rec.items() if k not in {"request", "fingerprint", "messages", "tokens"}}
         out.update(label=rec["request"]["label"], backend=rec["request"]["backend"],
                    model=rec["request"]["model"], effort=rec["request"]["effort"])
         if d := self.drivers.get(rec["id"]):
@@ -614,7 +806,7 @@ class Service:
             candidates.sort(key=lambda a: self.load(host.base_account(a)) > 0)
         failures = []
         for account in candidates:
-            # 点名时除了原生 Claude 号，API 号（中转站 api2、DeepSeek、智谱）和 GPT 号也放行：自动审稿的审稿位
+            # 点名时除了原生 Claude 号，API 号（中转站、DeepSeek、智谱）和 GPT 号也放行：自动审稿的审稿位
             # 各用一家的模型，API 号的上游还把思考明文返回、读得到审稿人的思维链。自动挑号照旧只挑原生 Claude 号，
             # 不会被悄悄换成别家的模型或按 token 付费的号；回环入口和远端的号不经这里
             named = r["account"] != "auto" or bool(group) or bool(rec.get("from"))
@@ -656,7 +848,7 @@ class Service:
 
     def pool(self, user):
         """号池此刻的样子，给 agent 跑之前挑号用（ccrun pool）：和网页上这个人看到的血条同一套数，别人的预定已经扣掉。
-        都是各自窗口的百分点；读数比上游慢，附上读数时刻。不给挑号依据这类内部说明。"""
+        都是 Pro 号的百分点（套餐更大的号满额是 100 × 倍数，server.quota 的 cap）；读数比上游慢，附上读数时刻。不给挑号依据这类内部说明。"""
         host, now = self.host, time.time()
         me = users.Who(user, user in users.ADMINS)
         snaps = host.quota(limit=0)["accounts"]
@@ -672,7 +864,7 @@ class Service:
             cap = W if week_only else (min(F, W / host.five_in_week(b)) if F is not None and W is not None else F)
             red = 0.0
             if F is not None and not week_only and (fh.get("resets_at") or 0) > now:
-                red = max(0.0, min(fh.get("recent") or 0.0, 100 - F))
+                red = max(0.0, min(fh.get("recent") or 0.0, (fh.get("cap") or 100) - F))   # cap：套餐更大的号的满额（server.quota）
             try:
                 host.check_paid(me, None, a)
                 why = ""
@@ -810,7 +1002,8 @@ class Service:
                         rec.update(state="failed", error="上下文核验未通过；结果已保留，但不作为合格输出")
                 except Exception as e:
                     rec.update(state="failed", error=f"调用归属收尾失败：{e}")
-                rec["messages"] = list(getattr(d, "out", []))
+                if "sdk" in r:   # 包装 SDK 的调用方会来取；旧格式（ccrun、ccagent）只取状态和结果，消息不存
+                    rec["messages"] = list(getattr(d, "out", []))
                 self.drivers.pop(jid, None)
             if account:
                 await self.give_back(account)
@@ -841,9 +1034,18 @@ async def stop():
 
 def dispatch(req, user, parent):
     """人设卡套接字的工作线程调用，不阻塞服务的事件循环。"""
+    return _call(lambda s: s.command(req, user, parent))
+
+
+def dispatch_token(req):
+    """带着任务凭据的查询（人设卡套接字认出请求里有 token 时调用），不用认出是哪个会话。"""
+    return _call(lambda s: s.by_token(req))
+
+
+def _call(make):
     if _service is None:
         raise HTTPException(503, "工作流接口尚未启动")
-    future = asyncio.run_coroutine_threadsafe(_service.command(req, user, parent), _service.loop)
+    future = asyncio.run_coroutine_threadsafe(make(_service), _service.loop)
     try:
         return future.result(timeout=15)
     except concurrent.futures.TimeoutError:
@@ -851,3 +1053,12 @@ def dispatch(req, user, parent):
         raise HTTPException(504, "请求尚未确认，可用相同 key 重试查询，不会重复启动") from None
     except (ValueError, PermissionError, RuntimeError) as e:
         raise HTTPException(403 if isinstance(e, PermissionError) else 400, str(e)) from None
+
+
+if __name__ == "__main__":
+    # 上线前建索引：CC_VIEWER_DATA=<数据目录> python workflows.py index（以运行实例的系统用户跑）
+    if sys.argv[1:] != ["index"]:
+        sys.exit("用法：CC_VIEWER_DATA=<数据目录> python workflows.py index")
+    t = time.time()
+    n, added = build_index()
+    print(f"{DATA}：{n} 份任务不在摘要索引里，{added} 份已结束的补进去了（没结束的 {n - added} 份留给启动时读），{time.time() - t:.1f} 秒")

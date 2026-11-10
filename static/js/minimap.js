@@ -1,8 +1,8 @@
 // 刻度尺（移植自 TurnCoder 的 minimap）和跟它共用一套动画的滚动控制
 // 用户说的话一道长刻度，Claude 的正文一道短刻度，间距均匀；小三角对准屏幕上最上面那条；
 // 点刻度平滑跳过去，悬停立刻预览。几何位置在重画时算好缓存，滚动时只移动三角
-const { ref, reactive, watch, nextTick } = Vue;
-import { clock, frameOnce, who } from './util.js';
+const { ref, reactive, watch, nextTick, computed } = Vue;
+import { clock, frameOnce, who, isAuto, todoSplit } from './util.js';
 
 // minPitch 是密度上限：刻度再多也不挤得比这更密，放不下的部分滑出窗口、在两端淡出
 const MM = { pad: 7, gap: 8, tickH: 3, minH: 64, cursorH: 10, minPitch: 5 };
@@ -24,8 +24,8 @@ const userTickW = text => {
   return Math.round(USER_W.min + (USER_W.max - USER_W.min) / (1 + Math.exp(-x)));
 };
 
-// mine：折叠刻度盘，只给用户说的话画刻度，Claude 的那些不画，整条短很多
-export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadLater, loadHead, loadTail, trim, mine }) {
+// 刻度盘一直是折叠的：只给用户说的话画刻度，Claude 的那些不画，整条短很多（以前设置里有开关，后来删掉了，默认折叠）
+export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadLater, loadHead, loadTail, trim }) {
   const mm = reactive({ ticks: [], height: 0, total: 0, offset: 0, pitch: 0, tickH: 3, hit: 4,
                         cursor: null, view: null, preview: null });
   const farFromBottom = ref(false);
@@ -46,7 +46,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
       if (mm.ticks.length) mm.ticks = [];
       return;
     }
-    mmEls = [...log.querySelectorAll(mine?.value ? '.row.k-user' : '.row.k-user, .row.k-text')];
+    mmEls = [...log.querySelectorAll('.row.k-user')];
     const n = mmEls.length, base = log.getBoundingClientRect().top - log.scrollTop;
     const maxH = Math.max(MM.minH, Math.round(log.clientHeight * 0.7));
     const fitH = Math.min(maxH, Math.max(MM.minH, MM.pad * 2 + MM.tickH + Math.max(0, n - 1) * MM.gap));
@@ -63,7 +63,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
       const item = rows.value[+el.dataset.idx];
       return { item, y: n > 1 ? MM.pad + i * pitch : (height - tickH) / 2,
                w: item.kind === 'user' ? userTickW(item.text) : null,
-               cls: [item.kind === 'user' ? 'mm-user' : 'mm-ai', item.sidechain && 'mm-side'] };
+               cls: [item.kind === 'user' ? 'mm-user' : 'mm-ai', item.kind === 'user' && isAuto(item) && 'mm-auto', item.sidechain && 'mm-side'] };
     });
     Object.assign(mm, { ticks, height, total, pitch, tickH, hit: n > 1 ? Math.max(0.5, (pitch - tickH) / 2) : 4, preview: null });
     mmCursor();
@@ -74,8 +74,8 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     if (!log || !mm.ticks.length) return (mm.cursor = null);
     const top = log.scrollTop, bottom = top + log.clientHeight;
     let i = mmTops.findIndex((t, k) => mmBots[k] > top && t < bottom);
-    // 折叠时一屏里常常只有 Claude 的回复：对准这一轮开头用户说的那句（视口上方最近的一条）
-    if (i < 0 && mine?.value) i = mmTops.findLastIndex(t => t < top);
+    // 一屏里常常只有 Claude 的回复：对准这一轮开头用户说的那句（视口上方最近的一条）
+    if (i < 0) i =mmTops.findLastIndex(t => t < top);
     // 视口停在末尾空白处、没有对话可对准时，按滚动比例放
     mm.cursor = i >= 0 ? mm.ticks[i].y + mm.tickH / 2 - MM.cursorH / 2
       : MM.pad + top / Math.max(1, log.scrollHeight - log.clientHeight) * (mm.total - MM.pad * 2) - MM.cursorH / 2;
@@ -91,7 +91,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     mm.offset = Math.max(0, Math.min(mm.total - mm.height, mm.cursor + MM.cursorH / 2 - mm.height / 2));
   }
   const mmSoon = () => frameOnce(renderMinimap);
-  watch(() => [current.value?.id, current.value?.gen, rows.value.length, mine?.value], () => nextTick(renderMinimap));
+  watch(() => [current.value?.id, current.value?.gen, rows.value.length], () => nextTick(renderMinimap));
   window.addEventListener('resize', mmSoon);
 
   // 滚到 to；toEnd 时最后一帧重新量一次底部，滚动途中内容变长也能停在真正的底部
@@ -140,9 +140,10 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     const tick = e.target.closest('.mm-tick');
     if (!tick) return (mm.preview = null);
     const { item, y } = mm.ticks[+tick.dataset.i];
-    const text = (item.text || '').trim() || (item.image ? '（图片）' : '');
-    mm.preview = { me: item.kind === 'user', y: y - mm.offset + mm.tickH / 2, text: text.length > 400 ? text.slice(0, 400) + '…' : text,
-                   head: `${item.kind === 'user' ? who.me : 'Claude'} · ${clock(item.ts)}` };
+    const text = (todoSplit(item.text)?.said || item.text || '').trim() || (item.image ? '（图片）' : '');
+    const auto = item.kind === 'user' && isAuto(item);
+    mm.preview = { me: item.kind === 'user' && !auto, auto, y: y - mm.offset + mm.tickH / 2, text: text.length > 400 ? text.slice(0, 400) + '…' : text,
+                   head: `${auto ? '自动消息' : item.kind === 'user' ? who.me : 'Claude'} · ${clock(item.ts)}` };
   }
 
   // 自动滚动：停在底部时跟随新内容；离底部远了就浮出「回到底部」按钮
@@ -155,22 +156,37 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     // 离开了最顶上：窄屏顶上那几个圆按钮淡入一圈细边（style.css 的 html.log-away-top），换了标签页也跟着这一份重算
     document.documentElement.classList.toggle('log-away-top', el.scrollTop > 2);
   }
-  // 刚才是不是在往上翻：手机上「回到顶部」「回到底部」只在往上翻时浮出来，往下滚或停下 2.5 秒就收起（样式在窄屏那一段）。
-  // 页面高度变了的那一下不算（往前接了内容会把视口扶下去、底下来了新内容），只认用户自己滚的。
-  // 离底部的距离也要跟着变才算：手机上输入框落回、对话区变高时，浏览器把滚动位置往回收一截，顶上近了、离底部却没变，
-  // 以前当成往上翻，「回到顶部」平白浮出来
-  const scrollUp = ref(false);
-  let lastEl = null, lastTop = 0, lastH = 0, lastGap = 0, upTimer = 0;
+  // 回到顶部 / 底部合成一颗按钮（index.html 的 .to-jump）：箭头跟着刚才翻动的方向，往上翻朝上（点了回到顶部），
+  // 往下翻朝下（回到底部）；那一头已经到了（离顶、离底不到 400px）就换成另一头，两头都近就淡出。
+  // 方向只认用户自己滚的：页面高度变了的那一下不算（往前接了内容会把视口扶下去、底下来了新内容）；
+  // 离底部的距离也要跟着变才算：手机上输入框落回、对话区变高时，浏览器把滚动位置往回收一截，顶上近了、离底部却没变，不能当成往上翻
+  const scrollDir = ref('down');
+  const jumpUp = computed(() => (scrollDir.value === 'up' ? farFromTop.value || !farFromBottom.value : !farFromBottom.value && farFromTop.value));
+  // 箭头转了几个半圈（style.css 的 --jump-turn）：每换一次方向就接着顺时针再转半圈，单数朝上、双数朝下，和 jumpUp 对得上。
+  // 不用两个固定角度来回切：那样转过去是顺时针、转回来就成了逆时针（切换时要一直顺时针转）
+  const jumpTurn = ref(jumpUp.value ? 1 : 0);
+  watch(jumpUp, () => jumpTurn.value++);
+  const jumpGone = computed(() => !farFromTop.value && !farFromBottom.value);
+  const jumpEnd = () => (jumpUp.value ? backToTop() : backToBottom());
+  // 手机上按钮平时藏着，翻动时（往上往下都算，箭头才有得调转）浮出来，停下 2.5 秒原地淡出（样式在窄屏那一段，.peek）
+  const jumpPeek = ref(false);
+  let lastEl = null, lastTop = 0, lastH = 0, lastGap = 0, peekTimer = 0;
+  // 手机上点一下屏幕把收走的底下那一截叫回来时也调（app.js 跟手那段）：往上翻时那一截连同这颗按钮
+  // 跟着手指收走、按钮淡掉，不然想回到底部就得先往上翻、再赶在 2.5 秒里点一下
+  function peekJump() {
+    jumpPeek.value = true;
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(() => (jumpPeek.value = false), 2500);
+  }
   function trackDirection(el) {
     const top = el.scrollTop, h = el.scrollHeight, gap = h - top - el.clientHeight;
     if (el === lastEl && h === lastH) {
       if (top < lastTop - 2 && gap > lastGap + 2) {
-        scrollUp.value = true;
-        clearTimeout(upTimer);
-        upTimer = setTimeout(() => (scrollUp.value = false), 2500);
+        scrollDir.value = 'up';
+        peekJump();
       } else if (top > lastTop + 2 && gap < lastGap - 2) {
-        scrollUp.value = false;
-        clearTimeout(upTimer);
+        scrollDir.value = 'down';
+        peekJump();
       }
     }
     lastEl = el; lastTop = top; lastH = h; lastGap = gap;
@@ -373,6 +389,6 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     });
   }, { flush: 'pre' });
 
-  return { mm, mmSoon, mmClick, mmHover, onScroll, onWheel, farFromBottom, farFromTop, scrollUp, backToTop, backToBottom, scrollToEnd,
+  return { mm, mmSoon, mmClick, mmHover, onScroll, onWheel, farFromBottom, farFromTop, jumpPeek, jumpUp, jumpTurn, jumpGone, jumpEnd, peekJump, backToTop, backToBottom, scrollToEnd,
            stickToBottom, recalibrate, fetchEarlier, fetchLater };
 }

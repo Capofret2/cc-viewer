@@ -18,8 +18,35 @@ from instance import API, CALL   # API 号的登记；界面上怎么称呼用�
 
 MAX_TEXT = 30_000
 TAG_RE = re.compile(r"<([\w-]+)>(.*?)</\1>", re.S)
+# 申请卡片（chat.VIEWER_ASK，前端 markdown.js 画成带「同意/不同意」按钮的卡片）开头一行的写法，同前端 markdown.js 的 ASK_RE。
+# 点了按钮交进来的就是「同意」「不同意」这几个字（chat.answer 的 answer）：跟着带申请的话来的那句不算用户说的话，
+# 画成一行小字、答复记到那条话上（on_user_text），前端 markAsk 用它把按钮恢复成点过的样子
+ASK_LINE = re.compile(r"^ {0,3}(?:`{3,}|~{3,})[ \t]*申请[ \t]*$", re.M)
+ASK_ANSWERS = {"同意", "不同意"}
 RESTART_TAG = "viewer-restart"   # 重启后自动续上时发给 AI 的提示包在这个标签里（server.RESUME_TAG）
-BLOCKED_HEAD = "UserPromptSubmit operation blocked by hook:"   # CLI 记「提交前的钩子拦下了这句话」的固定开头
+WAKE_LOST_TAG = "viewer-wake-lost"   # 续接时没能接回约好的叫醒：附进请求的提示里给用户看的那句（chat.WAKE_LOST_TAG，见 on_attachment）
+WAKE_LOST_RE = re.compile(rf"<{WAKE_LOST_TAG}>(.*?)</{WAKE_LOST_TAG}>", re.S)
+SUB_TAG = "viewer-subsessions"   # 子会话的汇报包在这个标签里（subsessions.TAG，见 on_subreport）
+# 汇报里每个子会话那段的开头（subsessions.compose）：整段分叉出去的写「分身」，不分叉的写「子会话」（旧版本的一律写子会话）
+SUB_NAME = re.compile(r"^\d+\. (分身|子会话)「(.*)」（[0-9a-f]{8}）", re.M)
+SUB_OLD = "【子会话汇报】这条是查看器自动转来的，不是用户说的话。"   # 第一版的汇报没包标签，开头是这一句
+LIMIT_HEAD = re.compile(r"^【(额度用完[^】]*)】")   # 换号通知的开头（subsessions.LIMIT_HEAD），也包在 SUB_TAG 里
+HANDOFF_TAG = "viewer-handoff"   # 插话分身时附在用户那句话前面、交给本体的说明（subsessions.HANDOFF_TAG，见 on_user_text）
+HANDOFF_NAME = re.compile(r"交给分身「(.*?)」")
+# 分身、子会话的开场白（server.spawn_child 写的）：查看器以用户名义发进去，不是用户说的，没有标签也没有来源标记，只能认这段固定的话。同前端 util.js 的 OPENER
+OPENER = re.compile(r"^【(?:分身|子会话)】你是从会话「[\s\S]*?」(?:分身|开)出来的[\s\S]*?你在那边决定交给这里做的事：")
+# 查看器的标签打头、后面还有别的字（排队时几段文字拼成一条）：后面的字可能是用户说的，所以拆开，标签那段照常画小字，后面的照常算
+VIEWER_LEAD = re.compile(r"\s*<(viewer-(?:subsessions|relay|handoff|restart))>.*?</\1>\s*", re.S)
+RELAY_TAG = "viewer-relay"   # 传过来的话、转回来的传话回复都包在这个标签里（subsessions.RELAY_TAG，见 on_relay）
+# 群聊会话（groupchat.py）：汇报进群后用户几分钟没说话，查看器叫醒父会话的那句（groupchat.WAKE_TAG）画成一行小字，同汇报；
+# 不分叉的子会话第一句话里带的群聊记录（groupchat.TAG）页面上只写一句，记录在群聊里看
+QUN_WAKE_TAG = "viewer-qun-wake"
+QUN_NAME = re.compile(r"(\d+) 号「(.*?)」")
+QUN_BLOCK = re.compile(r"\s*<viewer-qun>.*?</viewer-qun>\s*", re.S)
+RELAY_FROM = re.compile(r"^【传话】这是会话「(.*?)」（[0-9a-f]{8}）")   # 传过来的话开头（subsessions.relay_text）
+RELAY_BACK = re.compile(r"^\d+\. 会话「(.*)」（[0-9a-f]{8}）", re.M)   # 传话回复里每个会话那段的开头（subsessions.compose_replies）
+LANDED_KEEP = 64   # Session.landed / dropped 各留最近几条（查看器替人发的话几分钟内就核对完）
+from cardcache import BLOCKED_HEAD   # CLI 记「提交前的钩子拦下了这句话」的固定开头（总览判断空会话也用它，放在一处）
 # 到达限额那一行里的恢复时刻：CLI 写「resets 6am (Asia/Shanghai)」「resets Oct 18, 1pm (UTC)」，括号里是 CLI 那边的时区
 # （见过 UTC 的）；预测拦截照着写的（server.en_time）不带时区，就是本机时间
 RESETS_AT = re.compile(r"resets (?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm)(?: \(([^)]+)\))?")
@@ -27,7 +54,7 @@ RESETS_AT = re.compile(r"resets (?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d
 
 def resets_at(text: str, ts: float) -> float | None:
     """限额那一行写的恢复时刻（unix 秒），ts 是这一行写下的时刻，按它推是哪一天；写的不是这种格式就是 None。
-    server.resets_of、server.resume_tick 共用这一份"""
+    server.resets_of、server.resume_one 共用这一份"""
     m = RESETS_AT.search(text or "")
     if not m:
         return None
@@ -45,6 +72,31 @@ def resets_at(text: str, ts: float) -> float | None:
     elif t <= base:
         t += timedelta(days=1)
     return t.timestamp()
+
+
+def last_uuid(path) -> str | None:
+    """会话记录里最后一条对话条目（用户、回复、系统消息）的编号，插话分身从这里分叉（server.handoff 的 resume_session_at）：
+    钉住分叉点，之后本体那边再写进来的话就进不了分身。只从末尾往前读，一条特别长（带图的工具结果）时把窗口放大再读。"""
+    p = Path(path)
+    with p.open("rb") as f:
+        size = f.seek(0, 2)
+        back = 256 * 1024
+        while True:
+            start = max(0, size - back)
+            f.seek(start)
+            lines = f.read().split(b"\n")
+            if start:   # 窗口开头多半切在一行中间
+                lines = lines[1:]
+            for raw in reversed(lines):
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if e.get("type") in ("user", "assistant", "system") and e.get("uuid") and not e.get("isSidechain"):
+                    return e["uuid"]
+            if not start:
+                return None
+            back *= 4
 
 
 # DeepSeek 官方分词器（HuggingFace 上 deepseek-ai/DeepSeek-V4.1-Flash 的 tokenizer.json；deepseek-flash 就是这个版本）。
@@ -140,14 +192,22 @@ class Session:
         self.gen = uuid.uuid4().hex[:8]
         self.offset, self.buf, self.inode = 0, b"", None
         self.items, self.info = [], {}
+        self.ask_open = None   # 最近一条带申请卡片的助手文字（后面还没被用户的话隔开）：用户点了按钮时把答复记到它身上
         self.ai_title = ""   # 记录里最近的自动标题；没有它时标题退回最后一句话（on_last_prompt）
         self.images = {}     # 图片编号 → 它在记录文件里的位置（见 keep_image），条目里只放编号，前端要看才来取
         self.line_at = (0, 0)   # 正在解析的这一行在记录文件里从第几个字节开始、有多长
         self.enqueued = {}   # 排队中的话 → 排进去的时间
+        # 查看器替人发的话确认送到没有（server.say_watch）：进了记录的话 → 进来的时刻；被提交前的钩子扔掉的 [(时刻, 原话或 None, 原因)]。
+        # 都只留最近的（LANDED_KEEP 条），按原话认，时刻和交出去的时刻比
+        self.landed = {}
+        self.dropped = []
         self.usage = {}      # 回复编号 → 这次 API 调用的四个数（同一条回复拆成好几行写，只算一次）
         self.seq_of = {}     # 记录行编号 → 它的第一个条目是第几条：上下文环形图上点一块，跳到那个气泡
         self.effort_cmds = []   # 对话里执行过的 /effort：[(时间, 参数)]，服务器拿它跟上 CLI 实际的思考强度（Tab.sync_effort）
-        self.compacts = 0       # 记录里有几个压缩分界：变多了，下一轮发话时服务器重新挑号（server.repick_after_compact）
+        self.compacts = 0       # 记录里有几个压缩分界：变多了，下一轮发话时服务器重新挑号（server.compact_pick）
+        # 最近一个压缩分界以后发过几次 API 调用（按回复编号数，同一条回复拆成几行只算一次）：
+        # 大于 0 说明压缩后的上下文已经在某个号上写进了缓存，再重新挑号就是整段重写
+        self.calls_after_compact = 0
         # 正在解析的这一行是不是前面已经有过的记录行（编号相同）：CLI 有时把一整段旧记录原样再追加一遍
         # （见过压缩时在新分界前面补了九百行），这些行生成的条目标上 dup，前端不画，也不拿来改会话的状态
         self.dup = False
@@ -226,11 +286,11 @@ class Session:
                 item = {"kind": "result", "id": b.get("tool_use_id"),
                         "text": clip(block_text([x for x in body if not is_image(x)] if shots else body)),
                         "error": bool(b.get("is_error"))}
-                # 自动审稿：review.py 第一行打印审稿工作区，记进会话信息，前端据此给这个会话「审稿看板」的入口（review_board.py）。
-                # 最近用的排最后，看板默认打开它
-                if not self.dup and (ws := review_board.ws_from_result(item["text"])):
-                    seen = [w for w in self.info.get("reviewWs") or [] if w != ws]
-                    self.info["reviewWs"] = seen + [ws]
+                # 自动审稿：review.py 打印一行「审稿工作区：<路径>」，记进会话信息，前端据此给这个会话「审稿看板」的入口（review_board.py）。
+                # 最近用的排最后，看板默认打开它；没开着的会话由 review_board.transcript_ws 按同一个口径认
+                if not self.dup:
+                    for ws in review_board.ws_all(item["text"]):
+                        self.info["reviewWs"] = [w for w in self.info.get("reviewWs") or [] if w != ws] + [ws]
                 # Read 的结果另外记着读了几行、文件一共几行（结果文本可能被截断，不能靠它数）
                 tur = e.get("toolUseResult")
                 if isinstance(tur, dict) and isinstance(tur.get("file"), dict) and "numLines" in tur["file"]:
@@ -245,7 +305,8 @@ class Session:
                 self.on_user_text(b["text"], e)
             elif kind == "image":
                 key = str(len(self.items))
-                self.add({"kind": "user", "text": "", "image": self.keep_image(b, key, (i,))["key"]}, e)
+                self.add({"kind": "user", "text": "", "image": self.keep_image(b, key, (i,))["key"],
+                          **({"auto": True} if e.get("isCompactSummary") or e.get("origin") else {})}, e)
 
     def keep_image(self, block, key, where, dims=None):
         """记下一张图在记录文件里的位置（哪一行、这一行里的哪一块），图片数据本身不留在内存里，前端点开了才按位置回去读（read_image）。
@@ -270,13 +331,33 @@ class Session:
         pos, size, where = ref
         with self.path.open("rb") as f:
             f.seek(pos)
-            node = json.loads(f.read(size))["message"]["content"][where[0]]
+            d = json.loads(f.read(size))
+        # 带图的插话存在 attachment.prompt 里（on_attachment），没有 message
+        node = (d["message"]["content"] if "message" in d else d["attachment"]["prompt"])[where[0]]
         if len(where) > 1:
             node = node["content"][where[1]]
         src = node["source"]
         return src.get("media_type") or "image/png", base64.b64decode(src["data"])
 
+    def note_landed(self, text, e):
+        """一句话进了记录（用户消息，或者 Claude 正忙时排进这一轮中间的插话附件）：记下原话和时刻（见 __init__ 的 landed）"""
+        if isinstance(text, str) and (text := text.strip()):   # 首尾空白不算数（CLI 写记录时可能去掉末尾的换行）
+            self.landed.pop(text, None)
+            self.landed[text] = e.get("timestamp")
+            while len(self.landed) > LANDED_KEEP:
+                self.landed.pop(next(iter(self.landed)))
+
     def on_user_text(self, text, e):
+        self.note_landed(text, e)
+        # 答复申请卡片（chat.answer 交进来的就是这几个字）：把答复记到前面那条带申请的话上（askChosen），这句话本身
+        # 像「中断了本轮」那样画成一行小字。手动打出来的「同意」前面没有带申请的话，照旧是正常的绿色气泡
+        if text in ASK_ANSWERS and self.ask_open is not None:
+            self.ask_open["askChosen"] = text
+            item = {"kind": "notice", "text": f"{text}了该申请", "ask": text}
+            self.add(item, e)
+            self.ask_open = None
+            return item
+        self.ask_open = None   # 用户说了别的（或通知、中断这些）：没答的申请不再算被这句答复
         tags = dict(TAG_RE.findall(text))
         if "task-notification" in tags and not TAG_RE.sub("", text).strip():
             # 单独一条用户消息的通知是 Claude 空闲时到的：CLI 拿它开了新的一轮，和用户说话一样算一轮的开头
@@ -284,6 +365,33 @@ class Session:
         if RESTART_TAG in tags and not TAG_RE.sub("", text).strip():
             # 实例重启后查看器发给 AI 的提示（server.RESUME_TEXT）：用户看不到，只当一轮的分界（前端 tabs.js 的 cuts）
             return self.add({"kind": "restart", "turn": True}, e)
+        if SUB_TAG in tags and not TAG_RE.sub("", text).strip():
+            self.enqueued.pop(text, None)   # 和用户的话一样经网页对话交进去的，排过队也不算插话
+            return self.on_subreport(tags[SUB_TAG], e, turn=True)
+        if text.startswith(SUB_OLD):   # 第一版没包标签的汇报（只在早期试用的几个父会话里有）：一样认成一行小字
+            self.enqueued.pop(text, None)
+            return self.on_subreport(text, e, turn=True)
+        if RELAY_TAG in tags and not TAG_RE.sub("", text).strip():
+            self.enqueued.pop(text, None)
+            return self.on_relay(tags[RELAY_TAG], e, turn=True)
+        if QUN_WAKE_TAG in tags and not TAG_RE.sub("", text).strip():
+            # 群聊里的汇报到点叫醒父会话（groupchat.wake_take）：同汇报那样一行小字「群里的新汇报「名字」」，点开看原文，算一轮的开头
+            self.enqueued.pop(text, None)
+            body = tags[QUN_WAKE_TAG]
+            return self.add({"kind": "subreport", "names": [n for _, n in QUN_NAME.findall(body.split("停下了")[0])],
+                             "who": "群里的新", "text": clip(body.strip()), "turn": True}, e)
+        if "<viewer-qun>" in text:
+            text = QUN_BLOCK.sub("\n\n（带上了群聊记录，在群里看）", text, count=1).strip()
+        if HANDOFF_TAG in tags and not TAG_RE.sub("", text).strip():
+            # 插话分身（server.handoff）：查看器附在用户那句话前面、告诉本体手上的活交给了哪个分身，不是用户说的。
+            # 页面上一行小字，算一轮的开头（同一条消息里后面那段才是用户的话），不然它会落在被打断的那一轮末尾、跟着工作过程收起来
+            m = HANDOFF_NAME.search(tags[HANDOFF_TAG])
+            return self.add({"kind": "handoff", "name": m.group(1) if m else "", "turn": True}, e)
+        if (m := VIEWER_LEAD.match(text)) and (rest := text[m.end():].strip()):
+            if (at := self.enqueued.pop(text, None)) is not None:
+                self.enqueued[rest] = at
+            self.on_user_text(m.group(0).strip(), e)
+            return self.on_user_text(rest, e)
         if tags and not TAG_RE.sub("", text).strip():
             self.add({"kind": "command", "tags": {k: clip(v.strip()) for k, v in tags.items()}}, e)
         elif text.startswith("[Request interrupted"):
@@ -295,7 +403,7 @@ class Session:
             if waited(self.enqueued.pop(text, None), e.get("timestamp")) > 1:
                 item["queued"] = True
             # 压缩摘要、带来源标记的（CLI 自己塞的）不是用户说的话：先照旧画成绿色气泡，前端默认收起
-            if e.get("isCompactSummary") or e.get("origin"):
+            if e.get("isCompactSummary") or e.get("origin") or OPENER.match(text):
                 item["auto"] = True
             self.add(item, e)
 
@@ -310,6 +418,35 @@ class Session:
         item = {"kind": "task", "status": get("status"), "text": clip(task_text(get("summary")) or body.strip())}
         if event := get("event"):
             item["event"] = clip(event)
+        if turn:
+            item["turn"] = True
+        self.add(item, e)
+
+    def on_subreport(self, body, e, turn=False):
+        """子会话的汇报（subsessions.compose）：查看器以父会话归属的用户的名义发进父会话，好让它的 AI 开一轮接着做，可那不是用户说的话。
+        画成用户的绿色气泡又长又像用户在说话，所以单独成一类，页面上是一行可以点开看原文的小字。
+        names 是汇报了的那几个子会话的名字，写在那一行上；who 是它们合起来的叫法（分身、子会话、分身和子会话），那一行写「who汇报」。
+        turn 同 on_task：父会话闲着时到的开了新的一轮，前端按它分轮。"""
+        found = SUB_NAME.findall(body)
+        kinds = {k for k, _ in found}
+        item = {"kind": "subreport", "names": [n for _, n in found], "who": "分身和子会话" if len(kinds) > 1 else kinds.pop() if kinds else "子会话",
+                "text": clip(body.strip())}
+        if m := LIMIT_HEAD.match(body.lstrip()):   # 换号通知：那一行写方括号里那句（「额度用完换了号：号甲 → 号乙」）
+            item["quota"] = m.group(1)
+        if turn:
+            item["turn"] = True
+        self.add(item, e)
+
+    def on_relay(self, body, e, turn=False):
+        """传话（subsessions.relay_text）和转回来的传话回复（subsessions.compose_replies）：查看器以会话归属的用户的名义发进去，
+        不是用户说的话，和汇报一样是一行可以点开看原文的小字。back 是传话回复，names 是那几个回话的会话；不是回复的 names 是传话的那一个。
+        turn 同 on_task：闲着时到的开了新的一轮。"""
+        names = RELAY_BACK.findall(body)
+        back = bool(names) or body.lstrip().startswith("【传话回复】")
+        if not back:
+            m = RELAY_FROM.search(body.lstrip())
+            names = [m.group(1)] if m else []
+        item = {"kind": "relay", "back": back, "names": names, "text": clip(body.strip())}
         if turn:
             item["turn"] = True
         self.add(item, e)
@@ -356,6 +493,8 @@ class Session:
                 self.info["context"] = ctx
             key = msg.get("id") or e.get("uuid")
             prev = self.usage.get(key)
+            if prev is None and not self.dup:
+                self.calls_after_compact += 1
             cur = self.usage[key] = calls.merge(prev, now)
             tot = self.info.setdefault("tokens", dict.fromkeys(now, 0))
             for k in now:
@@ -372,13 +511,16 @@ class Session:
             kind = b.get("type")
             # 正文和用户的话一样不截，太长了在页面上右键折叠
             if kind == "text":
-                self.add({"kind": "text", "text": b["text"], **meta}, e)
+                it = {"kind": "text", "text": b["text"], **meta}
+                self.add(it, e)
+                # 带申请卡片的助手话记下来，用户的「同意/不同意」答复记到它身上；不带申请的话把前面记着的隔开
+                self.ask_open = it if ASK_LINE.search(b["text"]) else None
             # API 号的思考块装的是真正的思考（明文全文），照思考画。按调用表里这条回复是哪个号发的来认：
-            # ccapi1 的模型名和订阅号一样是 claude-opus-5-5，看模型名认不出来（英文思考链会混进正文）。
+            # 有的 API 号模型名和订阅号一样是 claude-opus-5-5，看模型名认不出来（英文思考链会混进正文）。
             # 网页对话在 CLI 写这一行之前就记上了号（api_calls.note）。
             # 模型名开头的那条留着：调用表里查不到号的老回复（开始记调用以前的、终端里的）照旧按模型名认。
             # DeepSeek 带上多少 token（气泡头部写「思考 51.9k」），用官方分词器数（ds_tokens）；数不了就不写，不拿估的数顶上；
-            # 智谱和 ccapi1 没有分词器，不写 token 数
+            # 智谱和这类 API 号没有分词器，不写 token 数
             elif kind == "thinking" and ((msg.get("model") or "").startswith(("deepseek-", "glm-"))
                                          or ((b.get("thinking") or "").strip() and self.api_account(msg.get("id")))):
                 t = b.get("thinking") or ""
@@ -404,6 +546,7 @@ class Session:
             pre, post = meta.get("preTokens"), meta.get("postTokens")
             if not self.dup:
                 self.compacts += 1
+                self.calls_after_compact = 0
                 if post:
                     self.info["context"] = post
             how = {"auto": "自动", "manual": "手动"}.get(meta.get("trigger"), "")
@@ -434,28 +577,66 @@ class Session:
             self.enqueued.pop(prompt)
         m = re.search(r"timed out after (\d+)\s*ms", reason)
         why = f"查看器 {int(m.group(1)) // 1000} 秒没回应提交前的钩子" if m else reason
+        # 查看器替人发的话（开分身的第一句、传话、汇报……）被扔掉时没人看得见这一行：server.say_watch 按它重发、报回去。
+        # 分身的第一句是拉起 CLI 时直接交的，不排队，这里认不出原话（是 None），那边按时刻认
+        self.dropped.append((e.get("timestamp"), prompt, why))
+        del self.dropped[:-LANDED_KEEP]
         self.add({"kind": "blocked", "text": f"消息未发送：{why}", "prompt": prompt}, e)
 
     def on_attachment(self, e):
         a = e["attachment"]
         kind = a.get("type")
         if kind == "queued_command":
-            prompt = str(a.get("prompt"))
+            # 带图的插话 prompt 是内容块列表（文字块加图片块），不能直接转字符串，不然气泡里是一整段 Python 列表和图片的 base64
+            blocks = a.get("prompt") if isinstance(a.get("prompt"), list) else None
+            prompt = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text") if blocks is not None else str(a.get("prompt"))
+            self.note_landed(prompt, e)
             # 后台任务通知在 Claude 正忙时到，CLI 先排队、在这一轮中间插进去：和空闲时到的一样画成一行灰字，只是不开新的一轮。
             # 不能画成用户的绿色插话气泡，看着像用户说的，还把 Claude 的一轮从中间切成两段
+            # 查看器的标签打头、后面是用户的字（插话分身的交接说明带着用户那句话）：标签那段先画成小字，后面的照常算
+            while (m := VIEWER_LEAD.match(prompt)) and prompt[m.end():].strip():
+                lead = dict(TAG_RE.findall(m.group(0)))
+                if SUB_TAG in lead:
+                    self.on_subreport(lead[SUB_TAG], e)
+                elif RELAY_TAG in lead:
+                    self.on_relay(lead[RELAY_TAG], e)
+                elif HANDOFF_TAG in lead:
+                    n = HANDOFF_NAME.search(lead[HANDOFF_TAG])
+                    self.add({"kind": "handoff", "name": n.group(1) if n else ""}, e)
+                prompt = prompt[m.end():].strip()
             tags = dict(TAG_RE.findall(prompt))
             if "task-notification" in tags and not TAG_RE.sub("", prompt).strip():
                 return self.on_task(tags["task-notification"], e)
-            item = {"kind": "user", "text": prompt, "queued": True}
+            if SUB_TAG in tags and not TAG_RE.sub("", prompt).strip():   # 子会话的汇报碰上 CLI 正忙、排进这一轮中间：同样一行小字，不分轮
+                return self.on_subreport(tags[SUB_TAG], e)
+            if RELAY_TAG in tags and not TAG_RE.sub("", prompt).strip():   # 传话碰上对方正忙、排进这一轮中间：同样一行小字，不分轮
+                return self.on_relay(tags[RELAY_TAG], e)
             # 排进来的不只是用户的插话（commandMode 是 prompt），还有 CLI 自己排的后台任务通知这些：
             # 不是用户说的，同上标成 auto，前端默认收起
-            if a.get("commandMode", "prompt") != "prompt" or a.get("origin"):
-                item["auto"] = True
-            return self.add(item, e)
+            extra = {"auto": True} if a.get("commandMode", "prompt") != "prompt" or a.get("origin") else {}
+            if blocks is None or prompt:
+                self.add({"kind": "user", "text": prompt, "queued": True, **extra}, e)
+            # 图片和普通消息一样各占一条，只记位置（read_image 回到 attachment.prompt 里取）
+            for i, b in enumerate(blocks or []):
+                if is_image(b):
+                    self.add({"kind": "user", "text": "", "queued": True, "image": self.keep_image(b, str(len(self.items)), (i,))["key"], **extra}, e)
+            return
         if kind == "hook_stopped_continuation":
             # 钩子让 CLI 停在这里：查看器的预测拦截（预计下一次请求会把额度扣到 0 以下）就是这样停的，
             # 说明是仿照官方写的「到达限额」那一行，CLI 自己记进记录。和别的附件不一样，它要一直看得到
             return self.add({"kind": "limit", "text": str(a.get("message") or "Claude Code 被钩子停下了")}, e)
+        if kind == "hook_additional_context" and WAKE_LOST_TAG in str(a.get("content")):
+            # 续接时没能接回约好的叫醒（chat.Driver.restore_wakes）：标签里那句画成一行灰字，同一次附上的别的文字照旧算附件
+            parts = a["content"] if isinstance(a.get("content"), list) else [str(a.get("content"))]
+            rest = []
+            for p in map(str, parts):
+                for m in WAKE_LOST_RE.finditer(p):
+                    self.add({"kind": "notice", "text": m.group(1).strip()}, e)
+                if r := WAKE_LOST_RE.sub("", p).strip():
+                    rest.append(r)
+            if not rest:
+                return
+            a = {**a, "content": rest}
         text = a.get("text") or a.get("content") or a.get("filename") or a.get("path") \
             or "\n".join(r.get("content", "") for r in e.get("rendered") or [])
         self.add({"kind": "attachment", "subtype": kind, "text": clip(block_text(text), 3000)}, e)

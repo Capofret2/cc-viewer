@@ -28,6 +28,7 @@ import platform_costs
 import copy
 import hashlib
 import hmac
+import itertools
 import json
 import math
 import os
@@ -50,8 +51,8 @@ import reserve     # 预定额度：付预定的钱、预定付掉的调用（�
 import instance
 from instance import ADMINS, CALL, DATA, MULTI, OWNERS, PAID, PAID_SINCE, PROMO, TERMINAL_OWNER
 
-USERS_FILE = DATA / "users.json"            # 用户名 → {salt, hash, ts, defaultAccount, features, autoSwitch, bottomTabs, sharedEnv, avatar}；newUser 是以前注册时打的标记，
-                                            # simpleUi 是经典模式弃用以前存的界面选择，都不再用
+USERS_FILE = DATA / "users.json"            # 用户名 → {salt, hash, ts, defaultAccount, features, autoSwitch, vibrate, sharedEnv, avatar}；newUser 是以前注册时打的标记，
+                                            # simpleUi 是经典模式弃用以前存的界面选择，bottomTabs 和 features 里的 tags 是已经删掉的两个开关存的，都不再用
 LOGINS_FILE = DATA / "logins.json"          # 登录凭据的散列 → {user, exp}；cookie 里是凭据本身
 GRANTS_FILE = DATA / "grants.jsonl"         # 发额度：一笔一行 {ts, user, amount, note, by}
 PLANS_FILE = DATA / "grant_plans.json"      # 额度计划：计划编号 → {user, total, parts, days, start, note, by, ts, revoked?: {ts, by}}（见 grant_plan）
@@ -187,7 +188,9 @@ def register(name: str, password: str) -> str:
         if name in users:
             raise HTTPException(409, f"用户名「{name}」已被占用")
         salt = secrets.token_bytes(16)
-        users[name] = {"salt": salt.hex(), "hash": _hash(password, salt), "ts": time.time()}
+        # 独立环境要弃用了：新注册的人照存的来用共用环境（sharedEnv，查看器账号在用户管理里照样能改），
+        # 不再按「没用过共用环境」算成只用独立环境的人；以前注册的那几位不动，还按 uses_shared 算
+        users[name] = {"salt": salt.hex(), "hash": _hash(password, salt), "ts": time.time(), "sharedEnv": True}
         _save(USERS_FILE, users)
         return _issue(name)
 
@@ -214,7 +217,7 @@ def uses_shared(name: str | None, shared: set[str] | None = None) -> bool:
 def is_new(name: str | None, shared: set[str] | None = None) -> bool:
     """只用独立环境的人（接口里沿用 newUser 这个名字）：界面上只有这一种环境、不提共用环境，没建好的自动建，
     会话列表默认只列自己的（别人的收起来，只改显示，见 js/sessions.js）。就是 uses_shared 的反面：没用过共用环境、
-    查看器账号也没给他打开的人，新注册的都是。游客和单用户实例都不是。"""
+    查看器账号也没给他打开的人。新注册的不是（注册时存了 sharedEnv）。游客和单用户实例都不是。"""
     return bool(MULTI and name and name in users and not uses_shared(name, shared))
 
 
@@ -370,21 +373,24 @@ def set_auto_switch(who: Who, on: bool):
         _save(USERS_FILE, users)
 
 
-def bottom_tabs(who: Who) -> bool | None:
-    """也留着页面底下的标签页栏（开关）：开着时换会话不把旧的收掉，一个个标签页切。
-    默认开：在设置里关掉记成 False、打开记成 True，没有这一项的按开；游客和单用户实例是 None，不出这个开关。"""
+def vibrate(who: Who) -> bool | None:
+    """手机上的振动反馈（前端 util.js 的 buzz：点按钮、侧边栏和会话区滑到位、语音输入）。默认开着，在设置里关了才记成 False；
+    游客和单用户实例是 None，没处关，照样振。"""
     if not (MULTI and who.name):
         return None
-    return users.get(who.name, {}).get("bottomTabs") is not False
+    return users.get(who.name, {}).get("vibrate", True) is not False
 
 
-def set_bottom_tabs(who: Who, on: bool):
+def set_vibrate(who: Who, on: bool):
     if not (MULTI and who.name):
         raise HTTPException(400, "请登录后保存此设置")
     with _lock:
         if who.name not in users:
             raise HTTPException(404, f"用户 {who.name} 不存在")
-        users[who.name]["bottomTabs"] = bool(on)   # 两头都记下：默认值以后再变，已经选过的人不跟着变
+        if on:
+            users[who.name].pop("vibrate", None)
+        else:
+            users[who.name]["vibrate"] = False
         _save(USERS_FILE, users)
 
 
@@ -457,21 +463,19 @@ def set_avatar(who: Who, data: bytes | None) -> str:
     return rec["v"] if rec else ""
 
 
-# 简洁模式的新会话页上，这几项选不选得到由用户自己在设置里开关：人设卡、共用环境（关着就只用自己的独立环境）、标签。
-# 标签那个开关默认关（DEFAULT_OFF）；只管新会话页上那一项，
-# 侧边栏按标签筛、会话行上写标签、「⋯」菜单里编辑标签照旧都有。
+# 简洁模式的新会话页上，这几项选不选得到由用户自己在设置里开关：人设卡、共用环境（关着就只用自己的独立环境）。
+# 标签那一项现在对所有人一直有、没有开关（以前存的 features.tags 不再读）。
 # persona 在设置里叫「二次元」：前端拿它同时管新会话页的颜文字和人设卡，键名不变，以前存的选择照旧算数
-FEATURES = ("persona", "shared", "tags")
-DEFAULT_OFF = ("tags",)   # 没切过的一律关着，不按用没用过定
+FEATURES = ("persona", "shared")
 
 
 def features(who: Who, used) -> dict | None:
-    """这几项开没开。用户自己切过的照存的来；没切过的：DEFAULT_OFF 里的关着，其余按用没用过定（used() 现算，server.used_features）：
+    """这几项开没开。用户自己切过的照存的来；没切过的按用没用过定（used() 现算，server.used_features）：
     用过就开着，没用过就关着，以后用上了自然就开了。游客和单用户实例是 None，前端全都显示。"""
     if not (MULTI and who.name):
         return None
     mine = users.get(who.name, {}).get("features", {})
-    seen = used() if any(k not in mine and k not in DEFAULT_OFF for k in FEATURES) else {}
+    seen = used() if any(k not in mine for k in FEATURES) else {}
     return {k: bool(mine[k]) if k in mine else bool(seen.get(k)) for k in FEATURES}
 
 
@@ -641,54 +645,75 @@ def set_owner(who: Who, sid: str, name: str | None) -> dict:
         return share(sid)
 
 
-# ---------- 删掉的会话 ----------
-# 只在查看器里删：记一笔，全部会话、最近会话、找话、分享链接里都不再出现，打开着的标签页关掉；
-# 会话文件一个字节不动（铁律：什么都不删），账本照样按文件算花费，终端的 /resume 里也照样看得到。删错了能恢复。
-# 和主人表一样按会话编号记，换个软链接路径、子代理记录都一起藏住
+# ---------- 归档的会话 ----------
+# 归档就是停用：记一笔，全部会话（底部「已归档」那组除外）、最近会话、找话、分享链接里都不再出现，打开着的标签页关掉，
+# 谁都打不开、不能发话，不自动继续、不重启续上、不收传话，后台摘要和冷热扫描也跳过；要接着用先取消归档。
+# 会话文件一个字节不动（铁律：什么都不删），账本照样按文件算花费，终端的 /resume 里也照样看得到。
+# 和会话归属表一样按会话编号记，换个软链接路径、子代理记录都一起停住。回忆（sessions.py）也读这份文件筛归档，名字和格式不要改
 
-DELETED_FILE = DATA / "session_deleted.json"   # 会话编号 → {by 谁删的, ts 什么时候}
-deleted: dict[str, dict] = _load(DELETED_FILE, {})
+ARCHIVED_FILE = DATA / "session_archived.json"   # 会话编号 → {by 谁归档的, ts 什么时候}
+OLD_DELETED_FILE = DATA / "session_deleted.json"   # 改名以前叫「删除」时的记录，同一个格式；不删不改，只在迁移时读
+archived: dict[str, dict] = _load(ARCHIVED_FILE, None)
+# 新文件还没有：沿用旧的删除记录，完整模式起来时写成新文件（migrate_archived）。
+# 只读实例不写：测试实例借正式数据目录起来时，新文件一写，还在跑旧代码的正式实例往旧文件里记的就再也迁不过来了
+archived_from_old = archived is None
+if archived is None:
+    archived = _load(OLD_DELETED_FILE, {})
 
 
-def is_deleted(sid: str) -> bool:
-    return sid in deleted
+def migrate_archived() -> str:
+    """完整模式起来时调：新文件不在、记录是从旧文件沿用的，就写成新文件。返回要记进日志的一句话，没做就是空的。"""
+    global archived_from_old
+    with _lock:
+        if not archived_from_old or ARCHIVED_FILE.exists():
+            return ""
+        _save(ARCHIVED_FILE, archived)
+        archived_from_old = False
+        return f"归档记录从 {OLD_DELETED_FILE.name} 迁到了 {ARCHIVED_FILE.name}（{len(archived)} 个会话，旧文件留着没动）"
 
 
-def delete_why(who: Who, sid: str) -> str:
-    """能不能删（和恢复）这个会话；空字符串就是能。删了所有人都看不到，所以只有主人和查看器账号能删，
-    无主会话谁都能用、认不出该由谁做主，只有查看器账号能删。单用户实例里打开的人就是查看器账号。"""
+def is_archived(sid: str) -> bool:
+    return sid in archived
+
+
+def archive_why(who: Who, sid: str) -> str:
+    """能不能归档这个会话；空字符串就是能。归档了所有人都用不了，所以只有会话归属的用户和查看器账号能归档，
+    无主会话谁都能用、认不出该由谁做主，只有查看器账号能归档。单用户实例里打开的人就是查看器账号。
+    取消归档不看这个：看得到这个会话的人都能取消（server 那边核对 can_see）。"""
     if who.admin:
         return ""
     owner = owner_of(sid)
     if owner is None:
-        return "仅查看器账号可删除无主会话"
-    return "" if who.name == owner else f"这是 {owner} 的会话，只有 {owner} 和查看器账号能删"
+        return "仅查看器账号可归档无主会话"
+    return "" if who.name == owner else f"这是 {owner} 的会话，只有 {owner} 和查看器账号能归档"
 
 
-def deleted_why(sid: str) -> str:
-    """打开、订阅一个删掉的会话时怎么说。"""
-    rec = deleted.get(sid) or {}
+def archived_why(sid: str, how: str = "先在全部会话底部的「已归档」中取消归档再用") -> str:
+    """打开、订阅、往里发话碰到归档的会话时怎么说；how 是怎么取消归档（会话里的 ccgroup 换成命令）。"""
+    rec = archived.get(sid) or {}
     at = time.strftime("%m-%d %H:%M", time.localtime(rec["ts"])) if rec.get("ts") else "不知道什么时候"
-    return f"该会话已由 {rec.get('by') or '未知用户'} 删除（{at}），会话主人和查看器账号可在全部会话底部的「已删除」中恢复"
+    return f"该会话已由 {rec.get('by') or '未知用户'} 归档（{at}），{how}"
 
 
-def set_deleted(who: Who, sid: str, on: bool):
-    """删除（on）或恢复。没存下来就撤回内存里的改动，免得页面上删掉了、重启后又冒出来。"""
-    if why := delete_why(who, sid):
-        raise HTTPException(403, why)
+def set_archived(who: Who, sids: list[str], on: bool):
+    """归档（on）或取消归档这几个会话（父会话连同它的分身、子会话），一次写进文件；权限由调用的地方核对。
+    没存下来就撤回内存里的改动，免得页面上归档了、重启后又冒出来。"""
     with _lock:
-        old = deleted.get(sid)
-        if on:
-            deleted[sid] = {"by": who.name or GUEST_NAME, "ts": time.time()}
-        else:
-            deleted.pop(sid, None)
-        try:
-            _save(DELETED_FILE, deleted)
-        except HTTPException:
-            if old is None:
-                deleted.pop(sid, None)
+        old = {sid: archived.get(sid) for sid in sids}
+        now = time.time()
+        for sid in sids:
+            if on:
+                archived.setdefault(sid, {"by": who.name or GUEST_NAME, "ts": now})
             else:
-                deleted[sid] = old
+                archived.pop(sid, None)
+        try:
+            _save(ARCHIVED_FILE, archived)
+        except HTTPException:
+            for sid, rec in old.items():
+                if rec is None:
+                    archived.pop(sid, None)
+                else:
+                    archived[sid] = rec
             raise
 
 
@@ -729,6 +754,9 @@ def paid_ok(who: Who, sid: str | None = None) -> bool:
 
 def paid_block(who: Who, sid: str | None, account: str, blue_on=None) -> str:
     """用这个号会不会被拦、为什么；空字符串就是不拦。blue_on 见 paid_why。"""
+    # 查看器账号专属的号：看的是此刻动手的人，不是会话归属的用户（查看器账号替别人的会话发话照样能用）
+    if instance.admins_only(account) and not who.admin:
+        return f"{account} 只给查看器账号使用"
     if instance.remote_billed(account):
         payer = who.name if sid is None else owner_of(sid)
         return '' if payer is not None and payer == instance.REMOTE[account].get('user') else '这个远端账号仅供指定用户使用'
@@ -830,12 +858,13 @@ def _own(path: Path | str, snap: calls.Snapshot | None = None) -> list[tuple[str
     path = calls.Path(path)
     idx = api_calls.INDEX
     sizes = calls.file_sizes(path, snap)
-    key = (tuple((str(p), s) for p, s in sizes), idx.gen, idx.off, platform_costs.version())   # 先取依据再算：算到一半索引变了，存下的依据就是旧的，下次自然对不上
+    sid = sid_of(path)
+    # 先取依据再算：算到一半索引变了，存下的依据就是旧的，下次自然对不上。平台实扣只看这个会话名下的（version_of）
+    key = (tuple((str(p), s) for p, s in sizes), idx.gen, idx.off, platform_costs.version_of(sid))
     identity = (str(path), getattr(path, "run_as", None))
     hit = _owned.get(identity)
     if hit and hit[0] == key:
         return hit[1]
-    sid = sid_of(path)
     out = [(mid, c, api_calls.stamp(c["ts"]) if c["ts"] else None, idx.account(mid))
            for mid, c in calls.calls_of(sizes).items() if not ((o := idx.owner(mid)) and o != sid)]
     _owned[identity] = (key, out)
@@ -853,7 +882,7 @@ _spent: dict[tuple, tuple[tuple, list, dict]] = {}
 def _spent_key(path: Path, snap: calls.Snapshot | None) -> tuple:
     sid, idx = sid_of(path), api_calls.INDEX
     return (tuple((str(p), s) for p, s in calls.file_sizes(path, snap)), idx.gen, idx.count(sid), idx.start,
-            reserve.settled_n.get(sid, 0), reserve.promo_version(), api_usage.version(sid), platform_costs.version())
+            reserve.settled_n.get(sid, 0), reserve.promo_version(), api_usage.version(sid), platform_costs.version_of(sid))
 
 
 def _split_rows(path: Path | str, snap: calls.Snapshot | None = None) -> tuple[list, dict]:
@@ -958,7 +987,12 @@ def spending(path: Path | str, since: float | None = None, snap: calls.Snapshot 
     格式都是 {模型: {in, cw, cr, out, n}}，前端换算成点数；unknown 是查不到号、按限量号算了的有几次。
     一次调用只算在第一次记下它的会话里：分叉续接的会话抄过来的历史，算在原来那个会话名下（见 api_calls.py）。
     since 不为 None 就只算这个时刻以后的（按最近 N 分钟用量排序时用）。snap 见 _split。
-    全部时间的直接给缓存里加好的（见 _spent），最近 N 分钟的从缓存里拆好的调用按时间挑出来加"""
+    全部时间的直接给缓存里加好的（见 _spent），最近 N 分钟的从缓存里拆好的调用按时间挑出来加。
+    给了清点（全部会话的卡片）先问统一汇总（agg.spending）：这个会话的依据和清点对得上就直接拿那里算好的，不再一个个拼路径、查大小"""
+    if snap is not None:
+        import agg
+        if (got := agg.spending(path, since, snap)) is not None:
+            return got
     if since is None:
         return dict(_split_rows(path, snap)[1])
     if not touched_since(calls.Path(path), since, snap):
@@ -984,23 +1018,44 @@ def _main_files(root, snap: calls.Snapshot | None):
             yield from d.glob("*.jsonl")
 
 
-def recent_by_owner(since: float, snap: calls.Snapshot | None = None) -> dict[str | None, dict]:
+def recent_by_owner(since: float, snap: calls.Snapshot | None = None, st=None) -> dict[str | None, dict]:
     """这个时刻以后每个人名下会话花了多少（主人 → {all, paid, blue}，格式同 spending），无主会话记在 None 下；
     bought 是这段时间下单付的预定（点数，乘过收钱比例，和前端的单价一个单位），这段时间只下了单、没用过的人也列出来。
-    不只看账本里那些会话：免费号花的也算，查看器账号要看的是谁在用、用了多少。snap 见 all_sessions_snapshot。"""
+    不只看账本里那些会话：免费号花的也算，查看器账号要看的是谁在用、用了多少。snap 见 all_sessions_snapshot。
+    st 是统一汇总（agg.view）：给了就从它拿每个会话拆好的调用，先后和逐个会话拆的一样（同一个根目录按清点的先后），没算出来的那几个照旧拆"""
+    import agg
+    import isolation
     refresh_calls()
     lists: dict[str | None, tuple[list, list, list]] = {}
-    import isolation
+
+    def put(owner, mine, paid, blue):
+        got = lists.setdefault(owner, ([], [], []))
+        got[0].extend(mine)
+        got[1].extend(paid)
+        got[2].extend(blue)
     for root in isolation.roots(internal=True):
-        for p in _main_files(root, snap):
-            mine, paid, blue, _ = _split(p, since, snap)
+        recs = agg.main_recs(st, root) if st is not None else None
+        if recs is None:
+            for p in _main_files(root, snap):
+                mine, paid, blue, _ = _split(p, since, snap)
+                if mine:
+                    put(owner_of(p.stem), mine, paid, blue)
+            continue
+        for sid, key, rec in recs:
+            if rec is None:
+                mine, paid, blue, _ = _split(agg.path_of(root, key), since, st.snap)
+            elif rec.mtime < since:   # 同 touched_since：这段时间文件没写过
+                continue
+            else:
+                rows = [r for r in rec.rows if r[0] is not None and r[0] >= since]
+                mine = [r[1] for r in rows]
+                paid = [r[2] for r in rows if r[2] is not None]
+                blue = [r[3] for r in rows if r[3] is not None]
             if mine:
-                got = lists.setdefault(owner_of(p.stem), ([], [], []))
-                got[0].extend(mine)
-                got[1].extend(paid)
-                got[2].extend(blue)
+                put(owner_of(sid), mine, paid, blue)
     for sid, owner in api_usage.external_sessions().items():
-        rows = api_rows(sid, since)
+        rec = agg.api_rec(st, sid) if st is not None else None
+        rows = api_rows(sid, since) if rec is None else [r for r in rec.rows if r[0] is not None and r[0] >= since]
         got = lists.setdefault(owner, ([], [], []))
         got[0].extend(r[1] for r in rows)
         got[1].extend(r[2] for r in rows if r[2] is not None)
@@ -1020,7 +1075,7 @@ def _cost_key(path: Path, snap: calls.Snapshot | None = None) -> tuple:
     """会话和子代理的大小、调用归属及预定结算不变，就不用重算花费。给了清点结果就从里面拿大小（查不了的记 -1，同以前）。"""
     sizes = [(str(p), -1 if s is None else s) for p, s in calls.file_sizes(path, snap)]
     sid, idx = sid_of(path), api_calls.INDEX
-    return tuple(sizes), idx.count(sid), idx.start, reserve.settled_n.get(sid, 0), reserve.promo_gen, platform_costs.version()   # 自动特惠的时段变了也要重算
+    return tuple(sizes), idx.count(sid), idx.start, reserve.settled_n.get(sid, 0), reserve.promo_gen, platform_costs.version_of(sid)   # 自动特惠的时段变了也要重算
 
 
 def session_cost(path: Path, table: dict, snap: calls.Snapshot | None = None) -> tuple[float, float, int, int]:
@@ -1046,11 +1101,13 @@ def _session_cost(path: Path, table: dict, snap: calls.Snapshot | None = None) -
 def _cost_of_spending(sp, table):
     points, covered, unrated = 0.0, 0.0, 0
     for model, u in sp["paid"].items():
-        r = rates.rate(table, model)
-        if r:
+        if rates.rate(table, model) or "charge_yuan" in u:   # 没有单价但平台实扣到了的，照实扣记
             points += rates.cost(table, {"model": model, "use": u})
             if b := sp["blue"].get(model):
                 covered += rates.cost(table, {"model": model, "use": b})
+            # 号的单价表里没有、实扣还没到的那几次（platform_costs.quote 记的 unpriced_calls）：先不收钱，记成没单价的，
+            # 特惠免掉几成时这个数也跟着折过，有零头就按一次算
+            unrated += math.ceil(u.get("unpriced_calls", 0) - 1e-9)
         else:
             unrated += u["n"]
     return points, covered, unrated, sp["unknown"]
@@ -1080,7 +1137,7 @@ def _taken(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool) ->
     if table != _takings_table:
         _takings.clear()
         _takings_table = table
-    key = (api_calls.INDEX.count(sid), reserve.settled_n.get(sid, 0), reserve.promo_version(), platform_costs.version())   # 先取依据再算，理由同 _split_rows
+    key = (api_calls.INDEX.count(sid), reserve.settled_n.get(sid, 0), reserve.promo_version(), platform_costs.version_of(sid))   # 先取依据再算，理由同 _split_rows
     hit = _takings.get(sid)
     # 找不到的也记着：不带清点时每次去找，找不到就要把整个环境重列一遍（calls.find），号主收入一算就是几十个这样的会话。
     # 带了清点就照旧再找，从清点里找很便宜，文件回来了也认得出
@@ -1101,7 +1158,71 @@ def _taken(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool) ->
     return out
 
 
-def earnings(name: str, snap: calls.Snapshot | None = None) -> tuple[float, int]:
+def took_of(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool, st=None) -> dict[str, float] | None:
+    """号主收入要的「回复编号 → 照常扣的钱」：统一汇总（st）里有就直接拿它算好的（agg.Rec.took，依据同 _split_rows、含文件大小，
+    所以用不着 SETTLE 那条规矩），查不了照旧 _taken。找不到会话文件是 None。snap 见 agg.lookup"""
+    if st is not None and sid.startswith("api-") and (st.table is table or st.table == table):
+        import agg
+        rec = agg.api_rec(st, sid)
+        if rec is not None and rec.took is not None:
+            return rec.took
+    elif st is not None and (st.table is table or st.table == table):
+        import agg
+        try:
+            hit = agg.lookup(st, sid, snap)
+        except (OSError, ValueError) as e:
+            print(f"号主收入：会话 {sid} 读不了：{e}", flush=True)
+            return None
+        if hit is None:
+            return None
+        if hit is not agg.MISS and hit.took is not None:
+            return hit.took
+    return _taken(sid, table, snap, settled)
+
+
+# 号主 → [调用索引的 order 列表本身, 号和起算时刻, 扫到第几行, 会话 → 记在这些号上的回复编号, 会话 → 它在 order 里最后一行的时刻,
+#        会话 → 那些回复编号各自的时刻（余额曲线按时刻排开号主收入用）]，见 _earn_rows
+_earn_scan: dict[str, list] = {}
+_earn_lock = threading.Lock()
+# (号主, 会话) → (算它用的那份 _taken 结果, 回复编号表, 条数, 合计)，见 _earn_sum
+_earn_sums: dict[tuple, tuple] = {}
+
+
+def _earn_rows(name: str, mine: dict) -> list[tuple]:
+    """号主收入要的：记在这个号主的号上、起算时刻以后的调用按会话分好 [(会话, 回复编号表, 这次算到第几条, 调用记录里它最后一行的时刻, 各条的时刻表)]，
+    会话按第一次出现的先后，和以前每次从头扫出来的一模一样。
+    以前每算一次就把调用索引的全部行从头扫一遍，调用多了光这一段就很占全局锁；
+    现在每个号主记着扫到哪儿，只扫新增的。调用索引同一代里 order 只往后追加（api_calls.Index.refresh），
+    文件变短、从头再读时换成一份新列表：认列表本身（is），不认代次，不会拿新代次配上还没换掉的旧列表；号或起算时刻变了（热重读配置）也从头扫。
+    回复编号表之后还会被接着往后追加，所以连同这次的条数一起交出去，用的地方只看前这么多条"""
+    order, basis = api_calls.INDEX.order, tuple(sorted(mine.items()))
+    with _earn_lock:
+        st = _earn_scan.get(name)
+        if not st or st[0] is not order or st[1] != basis:
+            st = _earn_scan[name] = [order, basis, 0, {}, {}, {}]
+        by_sid, last, when = st[3], st[4], st[5]
+        end = len(order)
+        for ts, mid, acc, sid in itertools.islice(order, st[2], end):
+            last[sid] = ts
+            if acc in mine and ts >= mine[acc]:
+                by_sid.setdefault(sid, []).append(mid)
+                when.setdefault(sid, []).append(ts)
+        st[2] = end
+        return [(sid, mids, len(mids), last[sid], when[sid]) for sid, mids in by_sid.items()]
+
+
+def _earn_sum(name: str, sid: str, took: dict, mids: list, n: int) -> float:
+    """一个会话的前 n 条照常扣的钱加起来。_taken 命中缓存时交回的是同一份结果（同一个对象），条数也没变，合计就和上次一样，
+    不用逐条再加；逐条加的先后和以前一样，合计一位不差"""
+    hit = _earn_sums.get((name, sid))
+    if hit and hit[0] is took and hit[1] is mids and hit[2] == n:
+        return hit[3]
+    total = sum(took.get(mid, 0.0) for mid in itertools.islice(mids, n))
+    _earn_sums[(name, sid)] = (took, mids, n, total)
+    return total
+
+
+def earnings(name: str, snap: calls.Snapshot | None = None, st=None) -> tuple[float, int]:
     """号主的收入（点数，收钱用的单价）：他是号主的那些号从起算时刻以后，所有人照常扣的钱，加上所有人在这些号上下预定付的钱。
     和付钱的人账本里扣掉的是同一份，单价改了、预定撤销了都跟着变。
     第二个数是算不进来的调用有几次：会话文件找不到，不知道扣了多少（取不到不能当成没扣钱）。
@@ -1110,19 +1231,13 @@ def earnings(name: str, snap: calls.Snapshot | None = None) -> tuple[float, int]
     if not mine:
         return 0.0, 0
     table, old = rates.load(price=True), time.time() - SETTLE
-    by_sid: defaultdict = defaultdict(list)
-    last: dict = {}   # 会话 → 调用记录里它最近一次调用的时刻（哪个号的都算）：决定能不能缓存
-    for ts, mid, acc, sid in list(api_calls.INDEX.order):
-        last[sid] = ts
-        if acc in mine and ts >= mine[acc]:
-            by_sid[sid].append(mid)
     earned, missing = 0.0, 0
-    for sid, mids in by_sid.items():
-        took = _taken(sid, table, snap, last[sid] < old) if sid else None
+    for sid, mids, n, at, _ in _earn_rows(name, mine):
+        took = took_of(sid, table, snap, at < old, st) if sid else None   # st 见 took_of
         if took is None:
-            missing += len(mids)
+            missing += n
         else:
-            earned += sum(took.get(mid, 0.0) for mid in mids)
+            earned += _earn_sum(name, sid, took, mids, n)
     for acc, since in mine.items():
         earned += sum(reserve.charged(b) for b in reserve.sold(acc) if b["ts"] >= since) * rates.price_of(acc)
     return earned, missing
@@ -1279,33 +1394,82 @@ def revoke_plan(who: Who, pid: str) -> dict:
     return view
 
 
-def ledger(name: str, snap: calls.Snapshot | None = None) -> dict:
+SNAP_TTL = 5   # 算余额时共用的那趟清点（shared_snapshot）沿用几秒
+_snap_shared: list = [0.0, None]   # [清点的时刻（monotonic）, calls.Snapshot]
+_snap_lock = threading.Lock()
+
+
+def shared_snapshot() -> calls.Snapshot:
+    """账本没给清点时用的一趟清点（all_sessions_snapshot），SNAP_TTL 秒内的沿用。以前不给清点就一个个会话跨用户去问大小、
+    找不到的还要把整个环境重列一遍，会话多的人一本账要好几秒；
+    带清点快得多，算出来和不带清点的逐项一样。
+    清点一趟约 0.2 秒（本进程的 CPU 约 0.06 秒，其余在小助手那边），算余额的人多了每人现清点一趟也不便宜，所以几秒内共用：
+    余额本来就 10 秒内沿用（cached_balance），共用的清点最多再晚 SNAP_TTL 秒看到会话文件新写的调用，清点以后才写下记录的会话这几秒里列在 lost。
+    账本页（server.my_ledger、admin_ledger）给的是现清点的，不用这一份。"""
+    with _snap_lock:   # 正在清点的，后来的等这一趟，不另清点
+        if _snap_shared[1] is None or time.monotonic() - _snap_shared[0] > SNAP_TTL:
+            _snap_shared[1] = all_sessions_snapshot()
+            _snap_shared[0] = time.monotonic()
+        return _snap_shared[1]
+
+
+def _agg_view():
+    import agg
+    return agg.view()
+
+
+def ledger(name: str, snap: calls.Snapshot | None = None, st=None) -> dict:
     """一个人的账：收到的每一笔、号主收入（earned，见 earnings）、名下每个会话进账本花了多少、付的预定、余额。没有限量号的实例不记账。
     名下会话的文件找不到的，列在 lost 里（取不到不能当成没花）。
     预定额度（reserve.py）：下单时一次付清（reserved），之后由预定的蓝付掉的那部分调用不再扣钱（covered，从花掉里减掉）。
     covered 按名下各会话逐次调用算（这次调用有几成由预定付了 × 它现在按单价算的花费），和花费同一份调用、同一份单价：
     单价重新拟合、会话换了主人、号后来才改成限量号，减掉的都跟着花费走，不会多减或少减。
-    snap：一次清点好的所有会话文件（all_sessions_snapshot），给了就从里面找文件、查大小，不给就一个个去问，结果一样。
+    snap：一次清点好的所有会话文件（all_sessions_snapshot），给了就从里面找文件、查大小；不给就用几秒内共用的那趟（shared_snapshot）。
     同一个人的账正在算就等那一份（_heavy）：等到的和自己算是同一刻的账，只是开始算的时刻早一点（最多早算一本账的工夫）；
-    发额度、下单、撤单以后（forget_balance）换一代，之后来的不会等到那以前开始算的那份。每人拿到的是各自的一份拷贝，改了不影响别人"""
-    key = ("ledger", name, _ledger_gen.get(name, 0), platform_costs.version())
+    发额度、下单、撤单以后（forget_balance）换一代，之后来的不会等到那以前开始算的那份。每人拿到的是各自的一份拷贝，改了不影响别人。
+    统一汇总（agg.view，st 不给就自己取）在的时候不排队、当场算：每个会话的四个数从汇总里拿，一个人几千个会话也是毫秒级；
+    给了 snap 就按它逐条核对依据（账本页、下单要现清点的），对不上的那几个会话当场现算。sessions 里每一条都是这次新建的，只拷别的几样"""
+    st = _agg_view() if st is None else st
+    if st is not None:
+        led = _ledger_now(name, snap, st)
+        return {**led, "grants": copy.deepcopy(led["grants"]), "batches": copy.deepcopy(led["batches"]), "lost": list(led["lost"])}
+    # 带不带清点分开排：账本页、下单给的是现清点的，不去等一份用共用清点（可能早几秒）在算的
+    key = ("ledger", name, _ledger_gen.get(name, 0), platform_costs.version(), snap is None)
     return copy.deepcopy(_heavy(key, lambda: _ledger_now(name, snap)))
 
 
 _ledger_gen: dict[str, int] = {}   # 人 → 第几代账（forget_balance 加一）
 
 
-def _ledger_now(name: str, snap: calls.Snapshot | None) -> dict:
+def _ledger_now(name: str, snap: calls.Snapshot | None, st=None) -> dict:
+    """st 是统一汇总（agg.view）：给了就从它拿每个会话的四个数和号主收入要的明细（agg.lookup；给了别的 snap 就按它逐条核对依据），
+    查不了的那几个照旧现算；没给就和以前一样逐个会话算"""
+    import agg
     refresh_calls()
     table = rates.load(price=True)   # 收钱用的单价（乘过 rates.PRICE，GPT 模型再打折）
+    if st is not None and not (st.table is table or st.table == table):
+        st = None   # 单价表刚换，那一份是按旧单价算的
     with _lock:
         mine = [g for g in grants if g["user"] == name]
         sids = [sid for sid, rec in owners.items() if rec["owner"] == name] if PAID else []
     mine = sorted(mine + plan_grants(name), key=lambda g: g["ts"])   # 额度计划已经到期的各期，和直接发的按时间排在一起
+    need = bool(sids) or any(u == name for u, _ in OWNERS.values())   # 名下有会话、或者是号主（earnings 要找别人的会话）才要清点
+    if st is not None:
+        if snap is None:
+            snap = st.snap   # 汇总自己那次清点：不用核对，查不了的那几个也按它现算
+        elif need:
+            api_usage.STORE.refresh()   # 按给的清点核对依据要看回环记录的版本
+    elif snap is None and need:
+        snap = shared_snapshot()
     sessions, lost = [], []
     for sid in sids:
+        hit = agg.MISS
         try:
-            path = calls.find_in(snap, sid)
+            if st is not None:
+                hit = agg.lookup(st, sid, snap)
+                if hit is not None and hit is not agg.MISS and hit.cost is None:
+                    hit = agg.MISS   # 汇总里没算出来的照原来的路算（会照原样报错）
+            path = calls.find_in(snap, sid) if hit is agg.MISS else hit
         except (OSError, ValueError) as e:
             # 会话所在的独立环境读不了（比如系统用户的登记没了），或者环境已经删掉、会话登记还指着它
             # （isolation.for_sid 报登记不一致，比如删掉重建过）：和找不到一样列进 lost、日志里写明原因，
@@ -1315,11 +1479,13 @@ def _ledger_now(name: str, snap: calls.Snapshot | None) -> dict:
         if not path:
             lost.append(sid)
             continue
-        points, cov, unrated, unknown = session_cost(path, table, snap)
+        points, cov, unrated, unknown = session_cost(path, table, snap) if hit is agg.MISS else hit.cost
         if points or unrated:
             sessions.append({"sid": sid, "points": points, "covered": cov, "unrated": unrated, "unknown": unknown})
     for sid in api_usage.external_sessions(name):
-        points, cov, unrated, unknown = _cost_of_spending(_sum_rows(api_rows(sid)), table)
+        rec = agg.api_rec(st, sid) if st is not None else None   # 外部接口的会话也在汇总里，依据对得上才用
+        points, cov, unrated, unknown = (rec.cost if rec is not None and rec.cost is not None
+                                         else _cost_of_spending(_sum_rows(api_rows(sid)), table))
         if points or unrated:
             sessions.append({"sid": sid, "source": "api", "points": points, "covered": cov,
                              "unrated": unrated, "unknown": unknown})
@@ -1330,7 +1496,7 @@ def _ledger_now(name: str, snap: calls.Snapshot | None) -> dict:
     # 查看器账号撤销了的批只收没退的那部分（reserve.charged）
     reserved = sum(reserve.charged(b) * rates.price_of(b["account"]) for b in batches)
     granted, spent = sum(g["amount"] for g in mine), sum(s["points"] for s in sessions) - covered
-    earned, unearned = earnings(name, snap)
+    earned, unearned = earnings(name, snap, st)
     return {"name": name, "granted": granted, "earned": earned, "unearned": unearned, "spent": spent,
             "balance": granted + earned - spent - reserved,
             "covered": covered, "reserved": reserved, "batches": batches[::-1],
@@ -1402,18 +1568,31 @@ def me_info(who: Who) -> dict:
 
 def board(since: float | None = None) -> list[dict]:
     """余额看板：谁都能看，查看器账号不列；按余额从多到少排，一样多按名字。透支到 OVERDRAFT 的标出来（限量号已经用不了）。
-    带上注册时间，since 不为 None 时再带上每人这个时刻以后的用量（recent，同 roster），换别的排法由前端做。"""
-    snap = all_sessions_snapshot()   # 一次清点，所有人的账都从这里找文件、查大小（见 all_sessions_snapshot）
-    recent = recent_by_owner(since, snap) if since is not None else {}
+    带上注册时间，since 不为 None 时再带上每人这个时刻以后的用量（recent，同 roster）和屏幕时间（screen，口径同用量统计页），换别的排法由前端做。"""
+    # 统一汇总在就全从它拿（最多晚几秒，同 cached_balance 的口径），不另清点；不在才一次清点，所有人的账都从这里找文件、查大小（见 all_sessions_snapshot）
+    st = _agg_view()
+    snap = st.snap if st is not None else all_sessions_snapshot()
+    recent = recent_by_owner(since, snap, st) if since is not None else {}
+    # 屏幕时间排行（stats.screen_minutes）：每人 screen = {min, unread[, measErr]}；算不出来不能让看板打不开，
+    # 也不能当成 0 分钟，每人带上 {error}，页面照实写。stats 自己 import 了 users，所以在这里才 import
+    scr = None
+    if since is not None:
+        import stats
+        try:
+            s = stats.screen_minutes((time.time() - since) / 60)
+            scr = lambda n: {"min": s["min"].get(n, 0.0), "unread": s["unread"], **({"measErr": s["measErr"]} if "measErr" in s else {})}
+        except Exception as e:
+            print(f"余额看板的屏幕时间没算出来：{e!r}", flush=True)
+            scr = lambda n, e=e: {"error": f"屏幕时间没算出来：{e}"}
     out = []
     for n in names():
         if n in ADMINS:
             continue
-        led = ledger(n, snap)
+        led = ledger(n, snap, st)
         # 花掉的连付预定的钱一起算（下了单钱就花掉了），收到的连号主收入一起算，收到 − 花掉 = 余额
         out.append({"name": n, "ts": users.get(n, {}).get("ts"), "granted": led["granted"] + led["earned"], "balance": led["balance"],
                     "spent": led["spent"] + led["reserved"], "blocked": MULTI and led["balance"] <= OVERDRAFT,
-                    **({"recent": recent.get(n, {"all": {}, "paid": {}, "blue": {}, "bought": 0.0})} if since is not None else {})})
+                    **({"recent": recent.get(n, {"all": {}, "paid": {}, "blue": {}, "bought": 0.0}), "screen": scr(n)} if since is not None else {})})
     out.sort(key=lambda u: (-u["balance"], u["name"]))
     return out
 
@@ -1421,11 +1600,12 @@ def board(since: float | None = None) -> list[dict]:
 def roster(since: float | None = None) -> dict:
     """查看器账号看的用户列表：每人的注册时间和账。since 不为 None 时每人再带上这个时刻以后的用量（recent，格式同 spending），
     无主会话的那份单独放在 orphan（单用户实例没有无主会话）。"""
-    snap = all_sessions_snapshot()   # 同余额看板：一次清点往下传
-    recent = recent_by_owner(since, snap) if since is not None else {}
+    st = _agg_view()   # 同余额看板：统一汇总在就全从它拿，不在才一次清点往下传
+    snap = st.snap if st is not None else all_sessions_snapshot()
+    recent = recent_by_owner(since, snap, st) if since is not None else {}
     out, shared = [], shared_users()
     for n in names():
-        led = ledger(n, snap)
+        led = ledger(n, snap, st)
         out.append({"name": n, "ts": users.get(n, {}).get("ts"), "admin": n in ADMINS or not MULTI, "newUser": is_new(n, shared),
                     **{k: led[k] for k in ("balance", "unrated")}, "granted": led["granted"] + led["earned"],   # 同余额看板
                     "spent": led["spent"] + led["reserved"],

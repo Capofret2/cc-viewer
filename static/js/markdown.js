@@ -40,14 +40,20 @@ marked.use({
 // 加粗斜体的星号：CommonMark 判断星号能不能开、能不能关的规则是照着词间有空格的英文定的，
 // 「**注意：**这里」「是**「重点」**内容」这种星号内侧是标点、外侧紧挨汉字的写法会配不上对，星号原样露出来。
 // 这里照抄 marked 15 的 emStrong，只多一条：星号外侧挨着中日韩文字时，和挨着标点一样看待。
-// 内侧的汉字照旧算普通文字，不然「**中文**API」这种原本好好的写法反而配不上了；下划线不动，照旧交给 marked
+// 内侧的汉字照旧算普通文字，不然「**中文**API」这种原本好好的写法反而配不上了；下划线不动，照旧交给 marked。
+// 再多一条：中文全角标点（句号、逗号、冒号、引号、书名号、括号、省略号、破折号）和数字、字母之间的星号也可开可关，
+// 中文标点后面不留空格，「**还在等。**19:12重新开始」「共**「3」**题」这种照 CommonMark 配不上（星号会露出来、后面整段被加粗）
 const CJK = '[\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}]';
 const CJK_CHAR = new RegExp(CJK, 'u');
+const CJKP = '(?=[\\p{P}\\p{S}])[\\u2014\\u201c\\u201d\\u2026\\u3000-\\u303f\\uff00-\\uffef]';
+const CJKP_CHAR = new RegExp(CJKP, 'u');
 // 和 marked 开着 GFM 时一样，~ 不算标点
 const P = '(?!~)[\\p{P}\\p{S}]', PS = '(?!~)[\\s\\p{P}\\p{S}]', NPS = '(?:[^\\s\\p{P}\\p{S}]|~)';
 const AST_END = new RegExp('^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])'
   + `|${CJK}(\\*+)(?!\\*)(?=${P})`          // 1 汉字**标点：可开可关（新加的）
   + `|(?!\\*)${P}(\\*+)(?=${CJK})`          // 2 标点**汉字：可开可关（新加的）
+  + `|${CJKP}(\\*+)(?=${NPS})`              // 2b 中文标点**数字字母：可开可关（新加的）
+  + `|${NPS}(\\*+)(?!\\*)(?=${CJKP})`       // 2c 数字字母**中文标点：可开可关（新加的）
   + `|(?!\\*)${P}(\\*+)(?=[\\s]|$)`         // 3 只能关
   + `|${NPS}(\\*+)(?!\\*)(?=${PS}|$)`       // 4 只能关
   + `|(?!\\*)${PS}(\\*+)(?=${NPS})`         // 5 只能开
@@ -60,15 +66,16 @@ marked.use({
       if (src[0] !== '*') return false;
       let match = this.rules.inline.emStrongLDelim.exec(src);
       if (!match) return;
-      // 开头的星号后面是标点时，前面得是空格、标点或者（新加的）中日韩文字
-      if (match[1] && prevChar && !this.rules.inline.punctuation.exec(prevChar) && !CJK_CHAR.test(prevChar)) return;
+      // 开头的星号后面是标点时，前面得是空格、标点或者（新加的）中日韩文字；后面是中文标点时前面是什么都行（新加的）
+      if (match[1] && prevChar && !this.rules.inline.punctuation.exec(prevChar) && !CJK_CHAR.test(prevChar)
+          && !CJKP_CHAR.test(match[1])) return;
       const lLength = [...match[0]].length - 1;
       let delimTotal = lLength, midDelimTotal = 0;
       AST_END.lastIndex = 0;
       maskedSrc = maskedSrc.slice(-1 * src.length + lLength);
       while ((match = AST_END.exec(maskedSrc)) != null) {
-        const [, either1, either2, right1, right2, left1, left2, either3, either4] = match;
-        const rDelim = either1 || either2 || right1 || right2 || left1 || left2 || either3 || either4;
+        const [, either1, either2, eitherB, eitherC, right1, right2, left1, left2, either3, either4] = match;
+        const rDelim = either1 || either2 || eitherB || eitherC || right1 || right2 || left1 || left2 || either3 || either4;
         if (!rDelim) continue;
         let rLength = [...rDelim].length;
         if (left1 || left2) {
@@ -76,7 +83,7 @@ marked.use({
           continue;
         }
         // CommonMark 规则 9、10：可开可关的星号和开头的星号数加起来是 3 的倍数时不配对
-        if ((either1 || either2 || either3 || either4) && lLength % 3 && !((lLength + rLength) % 3)) {
+        if ((either1 || either2 || eitherB || eitherC || either3 || either4) && lLength % 3 && !((lLength + rLength) % 3)) {
           midDelimTotal += rLength;
           continue;
         }
@@ -102,10 +109,18 @@ const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&
 // 不带协议头的地址就是服务器上的路径（相对路径由后端按会话的工作目录算），file:// 也当路径
 const localPath = href => href.startsWith('file://') ? decodeURI(href.slice(7))
   : /^([a-z][\w+.-]*:|\/\/|#)/i.test(href) ? null : href;
+// 申请卡片：语言写成「申请」的代码块（```申请）画成一张卡片，里面的话照常按 Markdown 渲染，下面藏着「同意」「不同意」两个按钮（提示词在 chat.py 的 VIEWER_ASK）。
+// 按钮只在会话最后那个申请上亮出来（app.js 的 askLive、item-row.js 的 markAsk），点了等于在输入框里打这几个字发出去，没有别的授权效果
+const ASK_LANG = '申请';
+export const ASK_RE = /^ {0,3}(?:`{3,}|~{3,})[ \t]*申请[ \t]*$/m;
+const ASK_CARD = text => `<div class="ask-card"><div class="ask-text">${marked.parse(text)}</div><div class="ask-act"><div class="ask-btns">`
+  + '<button type="button" class="ask-yes" data-ask="同意">同意</button><button type="button" class="ask-no" data-ask="不同意">不同意</button>'
+  + '</div></div></div>';
 marked.use({
   renderer: {
     code({ text, lang }) {
       const [kind, mark] = (lang || '').trim().split(/\s+/);
+      if (kind === ASK_LANG && !mark) return ASK_CARD(text);
       if (mark !== VIZ_MARK || !VIZ_HL[kind]) return false;
       return `<div class="viz" data-viz="${kind}"><pre><code class="language-${VIZ_HL[kind]}">${esc(text)}</code></pre></div>`;
     },
@@ -128,9 +143,13 @@ document.addEventListener('click', async e => {
   if (!a) return;
   e.preventDefault();
   if (a.classList.contains('busy')) return;
-  const path = a.dataset.path, tid = a.closest('[data-tab]')?.dataset.tab;
-  if (!tid) return fail(`下载「${path}」`, '无法确定所属会话');
   a.classList.add('busy');
+  await downloadPath(a.closest('[data-tab]')?.dataset.tab, a.dataset.path);
+  a.classList.remove('busy');
+});
+// 看大图的保存（img-view.js）也走这条：服务器上的图片按原文件名下
+export async function downloadPath(tid, path) {
+  if (!tid) return fail(`下载「${path}」`, '无法确定所属会话');
   try {
     const url = `${fileUrl(tid, path)}&download=1`;
     let res;
@@ -145,8 +164,7 @@ document.addEventListener('click', async e => {
   } catch (err) {
     fail(`下载「${path}」`, err);
   }
-  a.classList.remove('busy');
-});
+}
 
 // 代码上色很贵，一个长会话有几百个代码块。改成滚到跟前（上下各留 300px）才上色，每块只上一次
 const hlSeen = new WeakSet();
@@ -182,6 +200,13 @@ const renderMd = (el, { value }) => {
     }
   }
   el.innerHTML = html;
+  // 外部链接一律在新标签页打开，点了不把查看器本身换掉（DOMPurify 会删掉 target，所以放到消毒之后再加）；
+  // 页内锚点和服务器文件的下载链接不动
+  for (const a of el.querySelectorAll('a[href]:not(.file-dl)')) {
+    if (a.getAttribute('href').startsWith('#')) continue;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+  }
   el.querySelectorAll('pre code').forEach(c => hlWatcher.observe(c));
   addCopyButtons(el);
   prepareDrawings(el);

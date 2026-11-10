@@ -14,6 +14,7 @@ CLI 的 get_context_usage（和 /context 同一份）只拆到系统提示词、
 要从第一次请求的上下文里减掉系统部分，系统部分只有 CLI 知道；CLI 没连着时系统部分只能和它们合成一块估。
 
 当前上下文是哪些行：从最新的一行顺着 parentUuid 往回走到压缩分界（倒回去重来过的支路自然不在链上）；
+同一次回复的其余几行和挂在它们底下的工具结果补回来（见 with_siblings，CLI 续接时也这样拼）；
 并行工具调用里挂在旁边一支上的结果补回来（见 with_parallel_results）；
 压缩时原样留下的那几条（compactMetadata.preservedMessages）接在压缩摘要后面。
 """
@@ -50,6 +51,10 @@ ATTACH = {"total_tokens_reminder": "用量提醒", "deferred_tools_record": "延
           "remote_session_change": "远程会话变动", "silent_turn_reminder": "静默轮提醒",
           "compact_file_reference": "压缩前读过的文件", "file": "带进来的文件", "edited_text_file": "被改过的文件",
           "command_permissions": "命令权限", "todo_reminder": "待办提醒", "plan_mode": "计划模式说明"}
+
+
+QUN_HEAD = "【群聊】"   # groupchat.HEAD
+QUN_BLOCK = re.compile(r"<viewer-qun>.*?</viewer-qun>", re.S)   # groupchat.TAG
 
 
 def est(s: str) -> float:
@@ -144,6 +149,49 @@ def clock(ts) -> str:
 def blocks_of(d: dict) -> list[dict]:
     c = (d.get("message") or {}).get("content")
     return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+
+
+def with_siblings(chain: list[dict], lines: list[dict]) -> list[dict]:
+    """把同一次回复里不在链上的那几行、连同挂在它们底下的工具结果补回链里。
+    CLI 把一次回复按内容块拆成好几行写；一次并行调了几个工具时，几个调用行一个接一个，结果各自挂在自己的调用底下，
+    链从后面往回走只走得到其中一支（比如并行调了三个工具，链上只有第一个调用和它的结果）。
+    CLI 续接时按回复编号把这次回复的所有行和它们底下的工具结果都拼回去（拼链那段代码里按 message.id 收齐同一次回复），
+    这里照做，不然饼图漏算，上下文管理也列不出那几条。补的行插在这次回复在链上的最后一行后面，按记录里的先后。"""
+    on = {d.get("uuid") for d in chain}
+    replies, kids = {}, {}   # 回复编号 → 这次回复的各行；父行编号 → 挂在它底下的工具结果行
+    for d in lines:
+        if not isinstance(d, dict) or d.get("isSidechain"):
+            continue
+        if d.get("type") == "assistant" and (m := (d.get("message") or {}).get("id")):
+            replies.setdefault(m, []).append(d)
+        elif d.get("type") == "user" and any(b.get("type") == "tool_result" for b in blocks_of(d)):
+            kids.setdefault(d.get("parentUuid"), []).append(d)
+    last = {}   # 回复编号 → 它在链上最后一行的位置
+    for k, d in enumerate(chain):
+        if d.get("type") == "assistant" and (m := (d.get("message") or {}).get("id")):
+            last[m] = k
+    pos = {id(d): i for i, d in enumerate(lines)}
+    seen, after = set(on), {}
+    for m, k in last.items():
+        extra = []
+        for d in replies.get(m, []):
+            if d.get("uuid") not in seen:
+                seen.add(d.get("uuid"))
+                extra.append(d)
+        for d in replies.get(m, []):
+            for r in kids.get(d.get("uuid"), []):
+                if r.get("uuid") not in seen:
+                    seen.add(r.get("uuid"))
+                    extra.append(r)
+        if extra:
+            after[k] = sorted(extra, key=lambda x: pos.get(id(x), 0))
+    if not after:
+        return chain
+    out = []
+    for k, d in enumerate(chain):
+        out.append(d)
+        out += after.get(k, [])
+    return out
 
 
 def with_parallel_results(chain: list[dict], lines: list[dict]) -> list[dict]:
@@ -286,7 +334,7 @@ def active_lines(path: Path) -> list[dict]:
     while u in by and len(chain) <= len(by):
         chain.append(by[u])
         u = by[u].get("parentUuid")
-    chain = with_parallel_results(chain[::-1], lines)
+    chain = with_parallel_results(with_siblings(chain[::-1], lines), lines)
     if kept.get("uuids"):
         old = [found[k] for k in kept["uuids"] if k in found]
         at = next((n + 1 for n, d in enumerate(chain) if d.get("uuid") == kept.get("anchorUuid")),
@@ -314,10 +362,23 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
             names = [k for k, _ in tags]
             if "task-notification" in names:
                 return add(["后台任务通知", f"{at} 通知"], est(text))
+            if "viewer-subsessions" in names:   # 分身、子会话的汇报（session.SUB_TAG）
+                return add(["分身、子会话汇报", f"{at} 汇报"], est(text))
+            if "viewer-handoff" in names:   # 插话分身时附在用户那句话前面的交接说明（session.HANDOFF_TAG）
+                return add(["分身、子会话汇报", f"{at} 交给分身"], est(text))
+            if "viewer-relay" in names:   # 别的会话传来的话、传话回复（session.RELAY_TAG）
+                return add(["分身、子会话汇报", f"{at} 传话"], est(text))
+            if "viewer-qun-wake" in names:   # 群聊会话里汇报到点叫醒父会话的那句（groupchat.WAKE_TAG）
+                return add(["群聊", f"{at} 叫醒"], est(text))
             cmd = next((v.strip() for k, v in tags if k == "command-name"), "")
             return add(["命令和输出", f"{at} {cmd or names[0]}"], est(text))
         if text.startswith("[Request interrupted"):
             return add(["命令和输出", f"{at} 打断"], est(text))
+        if (m := QUN_BLOCK.search(text)):   # 不分叉的子会话第一句话里带的群聊记录（groupchat.TAG）单算一项「群聊」
+            add(["群聊", f"{at} 进群带上的记录"], est(m.group(0)))
+            text = (text[:m.start()] + text[m.end():]).strip()
+            if not text:
+                return
         add([f"{CALL}的话", one_line(text, 30) or at], est(text))
 
     if t == "assistant":
@@ -328,7 +389,7 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
         ctx = sum(use.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
         # 压缩时原样留下的回复：用量是压缩前那次请求的，不算请求，和压缩摘要一样按字数估
         req = {} if d.get("kept") else {"reply": msg.get("id") or uid, "ctx": ctx, "out": use.get("output_tokens") or 0}
-        for b in msg.get("content") or []:
+        for i, b in enumerate(msg.get("content") or []):
             kind = b.get("type")
             if kind == "text":
                 add(["Claude 的回复", one_line(b.get("text"), 30) or at], est(b.get("text") or ""), **req)
@@ -337,12 +398,13 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
                 if words:   # 带字的思考块是说给用户听的过渡话，和回复一样算
                     add(["Claude 的回复", one_line(words, 30)], est(words), **req)
                 else:
-                    out.append({**base, "p": ["思考", f"{at} 思考"], "w": 0.0, "think": True, **req})
+                    out.append({**base, "p": ["思考", f"{at} 思考"], "w": 0.0, "think": True, "i": i, "at": d.get("timestamp"), **req})
             elif kind in ("tool_use", "server_tool_use"):
                 name = b.get("name") or "?"
                 key = tool_key(name, b.get("input"), cwd)
                 tools[b.get("id")] = (name, key)
-                add(["工具调用", name, key, f"{at} 调用"], est(name + json.dumps(b.get("input"), ensure_ascii=False)), **req)
+                add(["工具调用", name, key, f"{at} 调用"], est(name + json.dumps(b.get("input"), ensure_ascii=False)),
+                    i=i, at=d.get("timestamp"), **req)
         return out
     if t == "user":
         content = (d.get("message") or {}).get("content")
@@ -354,12 +416,13 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
         if isinstance(content, str):
             talk(content)
             return out
-        for b in content or []:
+        for i, b in enumerate(content or []):
             kind = b.get("type") if isinstance(b, dict) else None
             if kind == "tool_result":
                 name, key = tools.get(b.get("tool_use_id"), ("不知是哪个工具", "（调用在压缩前）"))
                 c = b.get("content")
-                add(["工具结果", name, key, f"{at} 结果"], est(text_of(c)) + sum(map(image_tokens, images_in(c))))
+                add(["工具结果", name, key, f"{at} 结果"], est(text_of(c)) + sum(map(image_tokens, images_in(c))),
+                    i=i, at=d.get("timestamp"))
             elif kind == "text":
                 talk(b.get("text") or "")
             elif kind == "image":
@@ -371,11 +434,22 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
         a = d.get("attachment") or {}
         kind = a.get("type") or "?"
         if kind == "queued_command":
-            talk(str(a.get("prompt") or ""))
+            prompt = a.get("prompt")
+            if not isinstance(prompt, list):   # 带图的插话是内容块列表，图片按图片算，不能把 base64 当字数
+                talk(str(prompt or ""))
+                return out
+            for b in prompt:
+                kind = b.get("type") if isinstance(b, dict) else None
+                if kind == "text":
+                    talk(b.get("text") or "")
+                elif kind == "image":
+                    add(["图片", f"{at} 图片"], image_tokens(b))
             return out
         name = a.get("filename") or a.get("path")
-        add(["附加信息", ATTACH.get(kind, kind), short_path(str(name), cwd) if name else f"{at}"],
-            est(json.dumps(a, ensure_ascii=False)))
+        raw = json.dumps(a, ensure_ascii=False)
+        if QUN_HEAD in raw:   # 群聊会话附进来的新消息、压缩后带回的记录（groupchat.HEAD 开头，钩子附的）单算一项「群聊」
+            return add(["群聊", f"{at} " + ("压缩后带回" if a.get("hookEvent") == "SessionStart" else "附加")], est(raw)) or out
+        add(["附加信息", ATTACH.get(kind, kind), short_path(str(name), cwd) if name else f"{at}"], est(raw))
     return out
 
 
@@ -517,11 +591,12 @@ def cli_parts(usage: dict, cwd: str) -> list[dict]:
     return out
 
 
-def compose(path: Path, usage: dict | None, cwd: str) -> dict:
-    """整棵树：根是上下文总量，第一圈是系统各部分和消息，消息往下按类别、工具、文件、气泡分。
-    usage 是 CLI 的 get_context_usage（没连着就是 None，系统部分只能估成一块）。"""
+def measure(path: Path, usage: dict | None, cwd: str) -> tuple[list[dict], int | None, list[dict]]:
+    """当前上下文里的每一条和它占多少（t）：(各条, 系统部分, 当前上下文里的记录行)。compose 拿它画图，
+    上下文管理（ctxedit）拿它列能隐藏的。usage 是 CLI 的 get_context_usage（没连着就是 None，系统部分只能估成一块）。"""
     tools: dict = {}
-    units = [x for d in active_lines(Path(path)) for x in units_of(d, tools, cwd)]
+    chain = active_lines(Path(path))
+    units = [x for d in chain for x in units_of(d, tools, cwd)]
     # 思考块是空的，光写时间分不清是哪一条：写上想完以后说了什么、或者调用了什么
     replies: dict = {}
     for u in units:
@@ -533,10 +608,17 @@ def compose(path: Path, usage: dict | None, cwd: str) -> dict:
         for u in us:
             if u.get("think") and then:
                 u["p"] = ["思考", f"{u['ts']} 想完：{then}"]
-    sys_parts = cli_parts(usage, cwd) if usage else []
     cli_msgs = next((c.get("tokens") for c in (usage or {}).get("categories") or [] if c.get("name") == "Messages"), None)
     base = (usage.get("totalTokens") or 0) - (cli_msgs or 0) if usage and cli_msgs is not None else None
-    base = attribute(units, base)
+    return units, attribute(units, base), chain
+
+
+def compose(path: Path, usage: dict | None, cwd: str) -> dict:
+    """整棵树：根是上下文总量，第一圈是系统各部分和消息，消息往下按类别、工具、文件、气泡分。
+    usage 是 CLI 的 get_context_usage（没连着就是 None，系统部分只能估成一块）。"""
+    units, base, _ = measure(path, usage, cwd)
+    sys_parts = cli_parts(usage, cwd) if usage else []
+    cli_msgs = next((c.get("tokens") for c in (usage or {}).get("categories") or [] if c.get("name") == "Messages"), None)
     msgs = {"n": "消息"}
     for u in units:
         grow(msgs, u["p"][:-1] if len(u["p"]) > 1 else u["p"], {**u, "label": u["p"][-1] if len(u["p"]) > 1 else None})

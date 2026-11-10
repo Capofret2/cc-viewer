@@ -1,11 +1,11 @@
-// 预定额度的面板（规矩和算法见 reserve.py）：账号表表头「5小时」右边的「预定」打开（先选现在用的号，标题里的下拉换号），
-// 或者右键（手机上长按）某个号直接打开那个号的。
+// 预定额度的面板（规矩和算法见 reserve.py）：从账号的「本轮额度」底部或账号页「名下」打开，
+// 旧后端继续由右键（手机长按）直接打开预定。标题里的下拉可以换号。
 // 列出从当前窗口起、本周重置之前的每个 5 小时窗口（以后的按「每次重置立刻开下一个」排，开窗服务 keeper.py 保证准时开），
-// 每个窗口拖进度条订百分之几（0～100），另外可以订本周额度的百分之几，还能提前订以后几周的（连本周最多 5 周，服务器给的 weeks，平时收着，点一下才展开；
+// 每个窗口拖进度条订百分之几（0～满额：所有号的 1% 都是 Pro 的 1%，Max 5x 满额 500，reserve.plan 给的 cap），另外可以订本周额度的百分之几，还能提前订以后几周的（连本周最多 5 周，服务器给的 weeks，平时收着，点一下才展开；
 // 旧服务器不给 weeks 就只有本周）；每一批自己选先用预定的还是当保底。一次付清，用不完也不退。
 // 上限都是服务器按此刻算好给的，这里只把填的数和上限比一比、算好价钱，下单时服务器再核一遍
 const { reactive, computed } = Vue;
-import { api, say, ago, me } from './util.js';
+import { api, say, ago, me, buzz, LONG_MS } from './util.js';
 import { FEN, yuan } from './points.js';
 
 const pad = n => String(n).padStart(2, '0');
@@ -34,6 +34,17 @@ export function useReserve({ loadQuota, loadMe }) {
       rv.error = e.status === 403 ? e.message : `无法打开 ${account} 的预定：${e.message}`;
     }
     rv.loading = false;
+  }
+  // 本轮额度里号主的两样设置（接受他人预定、折扣）：只取这个号的预定数据，不打开预定面板；不是号主就不取
+  async function loadOwnerCtl(account) {
+    if (rv.open || !account || !me.owns.includes(account)) return;
+    Object.assign(rv, { account, data: null, error: '', promoDraft: null });
+    try {
+      const data = await api(`/api/reserve/${encodeURIComponent(account)}`);
+      if (rv.account === account && !rv.open) rv.data = data;
+    } catch (e) {
+      if (rv.account === account && !rv.open) rv.error = `无法读取 ${account} 的预定设置：${e.message}`;
+    }
   }
   // 号主开关别人在这个号上下新的预定（服务器只回开关状态）：关了不影响自己订，也不动已有的预定
   async function setReserveOpen(on) {
@@ -140,27 +151,38 @@ export function useReserve({ loadQuota, loadMe }) {
     const d = Math.floor(left / 86400);
     return d ? `月订阅 ${d} 天后到期` : '月订阅今天到期';
   };
-  return { rv, openReserve, rvOrder, rvOver, rvOverWeek, submitReserve, confirmReserve, cancelBatch, setReserveOpen, winText, rvExpiry,
+  return { rv, openReserve, loadOwnerCtl, rvOrder, rvOver, rvOverWeek, submitReserve, confirmReserve, cancelBatch, setReserveOpen, winText, rvExpiry,
            rvPromoPct, promoText, setOwnerPromo };
 }
 
-// 右键（手机上长按）：账号行上打开预定面板，标签页上弹出菜单。长按弹出东西后，松手那一下的点击不再当成选号、切标签；
+// 右键（手机上长按）：账号行上打开本轮额度（旧后端打开预定），标签页上弹出菜单。长按弹出东西后，松手那一下的点击不再当成选号、切标签；
 // 安卓长按时还会再来一次右键菜单事件，同一下只开一次。回调拿到的是右键事件，长按时是一个带手指位置的同样形状的对象，
 // 弹菜单的地方照样按 clientX / clientY 摆。只有手指按着时弹出的才吞掉随后那一下点击：
 // 电脑上右键完马上左键点（比如右键看了一眼菜单又直接点标签页切过去）不能被吃掉
 export const longPress = {
   mounted(el, binding) {
     el._lp = binding.value;
-    let timer = 0, fired = 0, swallow = 0, touching = false;
-    const fire = e => { fired = Date.now(); if (touching) swallow = fired; el._lp?.(e); };
+    // .quick：侧边栏的行，和正文一样按住 LONG_MS 就弹、弹时振一下；别的地方照旧 550ms
+    const quick = binding.modifiers.quick, ms = quick ? LONG_MS : 550;
+    let timer = 0, fired = 0, swallow = 0, touching = false, x0 = 0, y0 = 0;
+    const fire = e => { fired = Date.now(); if (touching) { swallow = fired; if (quick) buzz('tap'); } el._lp?.(e); };
     const cancel = () => clearTimeout(timer);
     el.addEventListener('touchstart', e => {
       cancel();
       touching = true;
       const { clientX, clientY } = e.touches[0];
-      timer = setTimeout(() => fire({ clientX, clientY, preventDefault() {} }), 550);
+      [x0, y0] = [clientX, clientY];
+      timer = setTimeout(() => fire({ clientX, clientY, preventDefault() {} }), ms);
     }, { passive: true });
-    el.addEventListener('touchmove', cancel, { passive: true });
+    // 按着时手指总会抖一两个像素，一抖就取消的话手机上很难长按出来：挪过 10 像素才算在滑
+    el.addEventListener('touchmove', e => {
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - x0, t.clientY - y0) > 10) cancel();
+    }, { passive: true });
+    // Chrome 在手指挪出十几像素以前不发 touchmove：慢慢横拖拉侧边栏时计时器会先到点，手指挪动以指针事件为准（同 menu.js 的 longTouch）
+    el.addEventListener('pointermove', e => {
+      if (touching && e.pointerType === 'touch' && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) cancel();
+    }, { passive: true });
     for (const t of ['touchend', 'touchcancel']) el.addEventListener(t, () => { cancel(); touching = false; }, { passive: true });
     el.addEventListener('contextmenu', e => {
       e.preventDefault();

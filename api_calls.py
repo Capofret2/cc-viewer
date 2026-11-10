@@ -16,6 +16,7 @@ mid 是回复编号，session 是会话编号（会话文件名），agent 是�
 
 每个会话文件读到哪儿记在 .api_calls_state.json。第一次碰到的会话从当时的末尾开始记，以前的调用不知道是哪个号发的，不补。
 """
+import bisect
 import contextlib
 import fcntl
 import json
@@ -23,6 +24,7 @@ import os
 import threading
 import time
 from datetime import datetime
+from operator import itemgetter
 from pathlib import Path
 
 import calls
@@ -76,6 +78,10 @@ class Index:
         self.start: float | None = None   # 最早一行的时间：开始记调用的时刻
         # 按文件里的先后：(时间, 回复编号, 号, 会话编号)。预定额度要按号、按时间找调用（reserve.py）
         self.order: list[tuple[float, str, str, str | None]] = []
+        # 每个号一份，同样按文件里的先后：(到这一条为止最晚的时间, 时间, 回复编号, 会话编号)，给 since 二分用
+        self.by_acc: dict[str, list[tuple[float, float, str, str | None]]] = {}
+        # 会话编号 → 记在它名下最晚一次调用的时间：派出去的任务停下多久了（server.spend_raw 只缓存早就停下的）
+        self.last: dict[str | None, float] = {}
 
     def refresh(self):
         with self.lock:
@@ -106,6 +112,10 @@ class Index:
                     self.remote.add(mid)
                 self.by_sid.setdefault(r.get("session"), {})[mid] = acc
                 self.order.append((t, mid, acc, r.get("session")))
+                rows = self.by_acc.setdefault(acc, [])
+                rows.append((max(t, rows[-1][0]) if rows else t, t, mid, r.get("session")))
+                if t > self.last.get(r.get("session"), -1.0):
+                    self.last[r.get("session")] = t
             self.off += end
 
     def account(self, mid: str) -> str | None:
@@ -124,8 +134,18 @@ class Index:
         return len(self.by_sid.get(sid, ()))
 
     def since(self, account: str, t: float) -> list[tuple[float, str, str | None]]:
-        """这个号在 t 以后发的调用：(时间, 回复编号, 会话编号)。"""
-        return [(ts, mid, sid) for ts, mid, acc, sid in list(self.order) if acc == account and ts > t]
+        """这个号在 t 以后发的调用：(时间, 回复编号, 会话编号)，按文件里的先后。
+        预测拦截每个钩子要调好几次（server.limit_block → estimate_tables、estimated），以前每次把全部号的历史调用复制一遍再过滤，
+        很占全局锁。现在在这个号自己那份表里，按「到这一条为止最晚的时间」二分（它只增不减），
+        前面那些都不晚于 t，从找到的地方往后照原来的条件过滤。行的时间不一定递增（网页记的是发出时刻，终端和并进来的记的是会话记录里的时间），
+        所以不按时间重排：返回的顺序和以前一样，spent_since 求和的先后不变，算出来的数一位不差。
+        refresh 拿着锁往表里追加，这里不拿锁：先记下长度，只读到这里。"""
+        rows = self.by_acc.get(account)
+        if not rows:
+            return []
+        n = len(rows)
+        i = bisect.bisect_right(rows, t, 0, n, key=itemgetter(0))
+        return [(ts, mid, sid) for _, ts, mid, sid in rows[i:n] if ts > t]
 
     def recorded(self, ts) -> bool:
         """这个时刻已经在记调用了吗（之前的调用本来就不知道是哪个号发的）。"""

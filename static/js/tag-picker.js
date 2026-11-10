@@ -1,6 +1,6 @@
 // 选标签：新建会话里是一个下拉栏，「编辑标签」弹窗里直接摊开。点一下选上或取消，也能当场输入新标签；
 // 每个标签带着自己的颜色，右键能换颜色
-const { ref, computed, onMounted, onUnmounted, inject } = Vue;
+const { ref, computed, watch, onMounted, onUnmounted, inject } = Vue;
 import { tagStyle } from './tag-color.js';
 
 export const TagPicker = {
@@ -9,10 +9,11 @@ export const TagPicker = {
     options: { type: Array, default: () => [] },   // 已有的全部标签
     inline: Boolean,                                // 直接摊开，不做成下拉
   },
-  emits: ['update:modelValue'],
+  emits: ['update:modelValue', 'typing'],   // typing：输入框里还没回车的字，弹窗保存时要一起算上
   setup(props, { emit }) {
     const open = ref(false);
     const typed = ref('');
+    watch(typed, v => emit('typing', v), { flush: 'sync' });
     // 已有的标签，再加上这次刚新建、列表里还没有的
     const all = computed(() => [...new Set([...props.options, ...props.modelValue])]);
     const has = t => props.modelValue.includes(t);
@@ -46,7 +47,8 @@ export const TagPicker = {
           </button>
         </div>
         <p v-else class="empty">还没有标签，在下面输入一个</p>
-        <input v-model="typed" maxlength="24" placeholder="新建标签，回车添加" @keydown.enter.prevent="add">
+        <!-- 下拉栏点别处时把没回车的字加上（面板是浮着的，加了不挪动别的东西）；摊开时列表会变长、把正要点的圈挤走，所以不在失焦时加，由保存时算上 -->
+        <div class="tag-new"><input v-model="typed" maxlength="24" placeholder="新建标签，回车添加" @keydown.enter.prevent="add" @blur="inline || add()"><slot></slot></div>
       </div>
     </div>`,
 };

@@ -14,6 +14,10 @@ const pad = n => String(n).padStart(2, '0');
 const dayOf = s => { const d = new Date(s * 1000); return `${d.getMonth() + 1}月${d.getDate()}日`; };
 const hourOf = s => { const d = new Date(s * 1000); return `${dayOf(s)} ${pad(d.getHours())}:00`; };
 const pct = v => `${(v || 0).toFixed(1)}%`;
+// 屏幕时间（分钟）：不到一小时写分钟，多了写几小时几分
+export const minText = v => { const m = Math.round(v || 0); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; };
+// 屏幕时间实测里的会话：没认出来的标签页、新会话页、不在会话里的时候（账号页、待办页这些）各有说法
+const screenSessName = s => s.title || (s.sid === 'new' ? '新会话页' : !s.sid ? '不在会话里' : s.sid.startsWith('tab:') ? '没认出的会话' : '未命名会话');
 const share = a => { const s = a.reduce((x, y) => x + y, 0); return a.map(v => (s ? v / s * 100 : 0)); };
 
 // 折线（可带面积）：series 每条 {key, label, values, cls: 'me' | 'pool', area}，横轴按 t0 起每 step 秒一个点（times 给了就按它读时刻）。
@@ -118,7 +122,7 @@ export const BarChart = {
 
 const TOK_LABEL = { in: '未缓存输入', cw: '缓存写入', cr: '缓存命中', out: '输出' };
 const METRICS = [{ value: 'full', label: '花费' }, { value: 'n', label: '请求次数' }, { value: 'cw', label: '缓存写入' },
-                 { value: 'cr', label: '缓存命中' }, { value: 'out', label: '输出' }];
+                 { value: 'cr', label: '缓存命中' }, { value: 'out', label: '输出' }, { value: 'screen', label: '屏幕时间' }];
 const RANGES = [{ value: 1, label: '1 天' }, { value: 3, label: '3 天' }, { value: 7, label: '7 天' }, { value: 14, label: '14 天' }, { value: 30, label: '30 天' }];
 const monthBefore = s => { const d = new Date(s * 1000); d.setMonth(d.getMonth() - 1); return d.getTime() / 1000; };
 
@@ -148,7 +152,7 @@ export function useStats({ accounts, quota, sideWide }) {
       owned.list = (await api('/api/owned')).accounts;
       owned.error = '';
     } catch (e) {
-      owned.error = e.status === 404 ? '' : `我的号加载失败：${e.message}`;
+      owned.error = e.status === 404 ? '' : `名下的号加载失败：${e.message}`;
     }
   }
   // 开通时间按到期往前推一个自然月（instance.json 的 expires 就是开通时间往后一个自然月填的，README「号的到期时间」）
@@ -225,9 +229,18 @@ export function useStats({ accounts, quota, sideWide }) {
     const all = d.who === 'all', mine = d.profile, oth = d.others, hours = d.days * 24;
     // 这段时间别人一次也没用过，「其他人」那一列、那一组柱子都不出（不是 0，是没有可比的）
     const meLabel = all ? '所有人' : d.who === me.name ? '我' : d.who, othLabel = all || !oth.n ? '' : '其他人';
-    const fmtOf = m => (m === 'full' ? v => money(v) : m === 'n' ? v => `${Math.round(v)} 次` : v => tokText(v));
-    const line = [{ key: 'me', label: meLabel, values: d.series[us.metric], cls: 'me', area: true }];
-    if (!all) line.push({ key: 'pool', label: '所有人', values: d.pool[us.metric], cls: 'pool' });
+    const fmtOf = m => (m === 'full' ? v => money(v) : m === 'n' ? v => `${Math.round(v)} 次` : m === 'screen' ? minText : v => tokText(v));
+    // 屏幕时间只有新后端给（d.screen）；算不出来时没有曲线，原因写在曲线上方那一行
+    // 有浏览器实测时（measuredFrom 起），屏幕时间那条线是实测，另画一条虚线「按发话估」对照
+    const sc = d.screen, scOff = us.metric === 'screen' && !d.series.screen;
+    const line = [{ key: 'me', label: meLabel, values: d.series[us.metric] || [], cls: 'me', area: true }];
+    if (us.metric === 'screen' && d.series.screenEst) line.push({ key: 'est', label: `${meLabel}（按发话估）`, values: d.series.screenEst, cls: 'est' });
+    if (!all) line.push({ key: 'pool', label: '所有人', values: d.pool[us.metric] || [], cls: 'pool' });
+    const label = (METRICS.find(m => m.value === us.metric) || METRICS[0]).label;
+    const scNote = us.metric !== 'screen' ? '' : sc?.measErr ? `（${sc.measErr}）`
+      : sc?.measuredFrom ? `（${hourOf(sc.measuredFrom)} 起是浏览器实测，以前按发话估）`
+      : sc?.unread ? `（还有 ${sc.unread} 个会话没读完，过一会儿刷新）` : '';
+    const lineIdle = scOff ? (sc?.error || '这台服务器还不支持屏幕时间') : `每小时的${label}${scNote}`;
     const typ = ['cw', 'cr', 'out', 'in'].map(k => {
       const a = mine.typical?.[k], b = oth.n ? oth.typical?.[k] : null, top = Math.max(a?.[1] || 0, b?.[1] || 0) || 1;
       return { k, label: TOK_LABEL[k], a, b, wa: (a?.[1] || 0) / top * 100, wb: (b?.[1] || 0) / top * 100 };
@@ -246,12 +259,16 @@ export function useStats({ accounts, quota, sideWide }) {
     const topModel = mine.models?.[0]?.full || 1, topAcct = d.accounts[0]?.full || 1, topUser = d.users?.[0]?.full || 1;
     const inp = mine.tokens ? mine.tokens.in + mine.tokens.cw + mine.tokens.cr : 0;
     return {
-      all, meLabel, othLabel, line, lineFmt: fmtOf(us.metric), typ, hist, clock,
+      all, meLabel, othLabel, line, lineFmt: fmtOf(us.metric), lineIdle, typ, hist, clock,
+      metrics: METRICS.filter(m => m.value !== 'screen' || sc),
       kpis: [{ k: '花费（按单价）', v: money(mine.full || 0) }, { k: '实际扣费', v: money(mine.paid || 0) },
              { k: '请求次数', v: `${mine.n || 0}` }, { k: '会话数', v: `${d.sessions.count}` },
              { k: '平均每小时', v: money((mine.full || 0) / hours) }, { k: '最忙的一小时', v: money(Math.max(0, ...d.series.full)) },
              { k: '缓存命中占输入', v: mine.hit == null ? '–' : pct(mine.hit * 100) },
-             { k: '每次请求花费（中位）', v: mine.typical ? money(mine.typical.cost[1], 3) : '–' }],
+             { k: '每次请求花费（中位）', v: mine.typical ? money(mine.typical.cost[1], 3) : '–' },
+             ...(sc && sc.total != null ? [{ k: '屏幕时间', v: minText(sc.total) }, { k: '平均每天屏幕时间', v: minText(sc.total / d.days) }] : []),
+             ...(sc?.estTotal != null ? [{ k: '屏幕时间（按发话估）', v: minText(sc.estTotal) }] : [])],
+      screenSess: sc?.sessions ? sc.sessions.map(s => ({ ...s, label: screenSessName(s) })) : null,
       mix: inp ? ['cr', 'cw', 'in'].map(k => ({ k, label: TOK_LABEL[k], w: mine.tokens[k] / inp * 100 })) : [],
       out: mine.tokens?.out || 0,
       models: (mine.models || []).map(m => ({ ...m, label: modelName(m.model), w: m.full / topModel * 100 })),
@@ -264,5 +281,5 @@ export function useStats({ accounts, quota, sideWide }) {
   });
 
   return { bal, loadBalance, owned, ownedRows, ownedShown, ownedMax, ownedOpen, loadOwned, mini, loadMini,
-           us, openUsage, loadUsage, refreshUsage, uv, METRICS, RANGES, TOK_LABEL, money, tokText, dayText };
+           us, openUsage, loadUsage, refreshUsage, uv, METRICS, RANGES, TOK_LABEL, money, tokText, dayText, minText };
 }

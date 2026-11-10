@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -I
+"""ccqun：群聊会话压缩以后把群聊记录带回上下文（查看器挂的钩子调它，不是给人或 AI 用的）。
+  ccqun seg <k>    打出这个会话所在群聊记录的第 k 段（从 0 数），没有这一段、没开群聊就什么都不打
+"""
+# 查看器拉起 CLI 时给开放名单上的账号挂几个 SessionStart（matcher compact）钩子，每个打一段（groupchat.py：钩子附的文字超过 1 万字就只给开头）。
+# 服务端是查看器的 groupchat.handle，经人设卡接口的套接字（personas.py，op=qun），靠内核报来的进程号认出是哪个会话。
+# 出什么错都不能挡住压缩后的那次请求：只在标准错误上说一句，退出码照旧是 0。
+import json
+import os
+import socket
+import sys
+
+
+def main() -> int:
+    if sys.argv[1:2] in (["-h"], ["--help"]) or len(sys.argv) != 3 or sys.argv[1] != "seg" or not sys.argv[2].isdigit():
+        print(__doc__.strip(), file=sys.stderr)
+        return 0
+    path = os.environ.get("CC_VIEWER_PERSONA")
+    if not path:
+        return 0
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(8)
+    try:
+        s.connect(path)
+        s.sendall(json.dumps({"op": "qun", "cmd": "seg", "k": int(sys.argv[2])}).encode() + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+        r = json.loads(buf)
+    except (OSError, ValueError) as e:
+        print(f"ccqun：群聊记录没取到（{e}）", file=sys.stderr)
+        return 0
+    finally:
+        s.close()
+    sys.stdout.write(r.get("out", ""))
+    if r.get("err") and "不认识的操作 qun" not in r["err"]:
+        sys.stderr.write(r["err"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -21,6 +21,7 @@
 """
 import array
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -93,12 +94,12 @@ def who_sent(pid: int) -> tuple[str, str | None]:
     """连接进程在哪个网页对话的 CLI 底下：(会话编号, 会话主人)。不在任何一个底下就报错。"""
     import chat   # 只有对话模式才有驱动，也只有对话模式才开门卫
     me = _proc(pid)
-    for d in list(drivers()):
-        if d.client and {pid, me and me[1]} & set(chat.cli_pids(d.client)):
-            # 自己在 CLI 底下，或者所在会话的组长在 CLI 底下：sshfs 起 ssh 程序时多分叉一层让它脱离自己（父进程变成 1），
-            # 但会话编号是继承的，组长就是 ccssh mount 起的那个 sshfs
-            return d.session_id, users.owner_of(d.session_id)
-    raise PermissionError("ccssh 只能在网页上开的会话里使用（认不出这条命令是哪个会话发出来的）")
+    # 自己在 CLI 底下，或者所在会话的组长在 CLI 底下：sshfs 起 ssh 程序时多分叉一层让它脱离自己（父进程变成 1），
+    # 但会话编号是继承的，组长就是 ccssh mount 起的那个 sshfs
+    if d := chat.driver_of([pid, me and me[1]], list(drivers())):
+        return d.session_id, users.owner_of(d.session_id)
+    raise PermissionError("ccssh 只能在网页上的会话里使用：查看器没认出这条命令是从哪个会话发出来的。"
+                          "如果查看器刚重启过、或者会话刚换过号，之前在后台跑的程序会跟会话断开，请回到会话里重新运行")
 
 
 def config_for(user: str, name: str, mine: dict) -> Path:
@@ -155,9 +156,12 @@ def run_ssh(conn, fds, user: str, sid: str, name: str, cmd: str, sftp: bool = Fa
     p = subprocess.Popen(argv, stdin=fds[0], stdout=fds[1], stderr=fds[2],
                          close_fds=True, start_new_session=True, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
     gone = False
+    # 用 poll 不用 select.select：文件号过了 1024，select.select 直接报错（本进程的文件数上限已提到 65536，见 server.main）
+    watch = select.poll()
+    watch.register(conn, select.POLLIN)
     try:
         while p.poll() is None:
-            r, _, _ = select.select([conn], [], [], 0.5)
+            r = watch.poll(500)
             if r and not conn.recv(1):   # ccssh 被打断、退出了：别让 ssh 在那边接着跑
                 gone = True
                 with contextlib.suppress(OSError):
@@ -229,7 +233,8 @@ def mount_owner(pid: int, target: str) -> tuple[str, str]:
     with lock:
         m = me and _mounts().get(str(me[1]))
     if not m:   # _mounts() 已经核对过启动时间
-        raise PermissionError("ccssh 只能在网页上开的会话里使用（认不出这条命令是哪个会话发出来的）")
+        raise PermissionError("ccssh 只能在网页上的会话里使用：查看器没认出这条命令是从哪个会话发出来的。"
+                              "如果查看器刚重启过、或者会话刚换过号，之前在后台跑的程序会跟会话断开，请回到会话里重新运行")
     if m["target"] != target:
         raise PermissionError(f"这个挂载是连 {m['target']} 的，不能拿来连 {target}")
     return m["session"], m["user"]
@@ -469,10 +474,8 @@ def manage(req: dict, fds, user: str, sid: str) -> int:
 def model_driver(pid):
     """内部认证只认实际子孙进程，不沿用 SSH 挂载的会话组/重连例外；不接受客户端自报账号。"""
     import chat
-    for d in list(drivers()):
-        client = d.client or getattr(d, "starting_client", None)
-        if client and pid in chat.cli_pids(client):
-            return d
+    if d := chat.driver_of([pid], list(drivers()), starting=True):
+        return d
     raise PermissionError("认不出认证请求所属的会话")
 
 
@@ -556,8 +559,14 @@ def _accept(sock: socket.socket):
     while True:
         try:
             conn, _ = sock.accept()
-        except OSError:
-            return
+        except OSError as e:
+            if e.errno in (errno.EBADF, errno.EINVAL):   # 套接字关掉了
+                return
+            # 文件用光（EMFILE）这类是一时的。以前这里一律 return，接连接的线程一退，门卫在这个进程里就再也不接连接，
+            # 要重启才回来。歇一秒再接。
+            print(f"门卫接连接出错，1 秒后再试：{e}", flush=True)
+            time.sleep(1)
+            continue
         threading.Thread(target=serve, args=(conn,), daemon=True, name="sshgw").start()
 
 

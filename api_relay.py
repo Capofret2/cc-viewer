@@ -29,7 +29,7 @@ TLS = ssl.create_default_context()
 # 智谱（GLM Coding Plan）是订阅、不是余额：没有余额接口，查的是 5 小时和本周额度用了百分之几（quota）。
 # 接口是 https://docs.bigmodel.cn/cn/coding-plan/tool/claude 写给 Claude Code 的那个；x-api-key 和 Bearer 两种认证头实测都认
 VENDORS = {"deepseek": {"name": "DeepSeek", "host": "api.deepseek.com", "prefix": "/anthropic", "balance": "/user/balance",
-                        "compact": "786432"},
+                        "compact": "786432", "inline_tool_changes": True},
            "glm": {"name": "智谱", "host": "open.bigmodel.cn", "prefix": "/api/anthropic", "quota": "/api/monitor/usage/quota/limit",
                    "compact": "1000000"}}
 # 中转站（instance.RELAY）的平台名、域名、路径前缀写在号的配置里，不在这张表里；自动压缩窗口都按 1M
@@ -38,6 +38,78 @@ RELAY_COMPACT = "1000000"
 
 class RelayError(ValueError):
     pass
+
+
+class ModelSwap(RelayError):
+    """中转站回的模型和请求的不是同一个（比如把 Opus 的请求换成同一家低一档的 Sonnet 回复），要拦下。"""
+
+
+# 模型的核心字母：中转站换模型是同一家里降档，不会换厂商，所以比的是型号里区分档次的词（claude-opus-5-5 的 opus、gpt-6-astra 的 astra、
+# gemini-4-argon 的 argon），厂商名、版本号、写法（5-5 和 5.5）、方括号里的渠道前缀和 [1m] 都不算。请求的这几个词回包里都要有。
+VENDOR_WORDS = {"claude", "gpt", "chatgpt", "gemini", "glm", "deepseek", "kimi", "qwen", "grok", "anthropic", "openai", "google"}
+HOLD_LIMIT = 1024 * 1024
+
+
+def model_words(model) -> list[str]:
+    name = re.sub(r"\[[^\]]*\]", " ", str(model or "").lower())
+    return [w for w in re.split(r"[^a-z0-9]+", name) if w.isalpha()]
+
+
+def core_words(model) -> tuple[str, ...]:
+    return tuple(w for w in model_words(model) if w not in VENDOR_WORDS)
+
+
+class ReplyModelCheck:
+    """中转站的回复先扣在这里：读到回包自己报的模型名、和请求的核心字母对上了才转给 CLI；对不上抛 ModelSwap，整条丢弃，一个字节都不进会话。
+    流式回复的模型名在第一个事件 message_start 里，扣住的只是开头那一小段；非流式回复要整条收完才知道，收完再一起转。
+    上游报错（状态码不是 200、流里的 error 事件）原样转；读不出模型名（格式解析不了、开头超过 1MB、回包没写模型）时放行，并在日志里写明没核对。"""
+    def __init__(self, account, requested):
+        from platform_costs_wire import ResponseAudit
+        self.account, self.requested, self.want = account, requested, core_words(requested)
+        self.audit = ResponseAudit(None)
+        self.held = bytearray()
+        self.decided = not self.want   # 型号里没有区分档次的词（比如 glm-5.3）就不核对
+
+    def _release(self, why=None):
+        if why:
+            print(f"{self.account} 回包的模型没核对上（{why}），请求的是 {self.requested}，照常转发", flush=True)
+        self.decided = True
+        out = bytes(self.held)
+        self.held.clear()
+        return out
+
+    def _judge(self, model):
+        if not model:
+            return self._release("回包没写模型名")
+        if not set(self.want) <= set(model_words(model)):
+            raise ModelSwap(f"中转站把请求的 {self.requested} 换成了 {model} 回复，这条回复已丢弃，没有转给会话")
+        return self._release()
+
+    def feed(self, chunk: bytes) -> bytes:
+        """返回现在可以转给 CLI 的字节（还在扣着就是空的）。"""
+        if self.decided:
+            return chunk
+        self.held.extend(chunk)
+        self.audit.feed(chunk)
+        rec = self.audit.record
+        if self.audit.error:
+            return self._release(self.audit.error)
+        if "status" in rec and rec["status"] != 200:
+            return self._release()
+        if "mid" in rec:   # 流式回复读到了 message_start
+            return self._judge(rec.get("model"))
+        if len(self.held) > HOLD_LIMIT:
+            return self._release("开头超过 1MB 还没读到模型名")
+        return b""
+
+    def end(self) -> bytes:
+        """上游收完了还没定下来（非流式回复，或者流断在 message_start 之前）：按整条回包判一次。"""
+        if self.decided:
+            return b""
+        rec = self.audit.finish()
+        if "mid" in rec:
+            return self._judge(rec.get("model"))
+        return self._release(self.audit.error or "回包里没有消息")
 
 
 def vendor(account: str) -> dict:
@@ -194,6 +266,55 @@ def model_body(account: str, body: bytes) -> tuple[bytes, str]:
     return body, holder
 
 
+def inline_tool_changes(body: bytes) -> bytes:
+    """会话中途工具有变化时（MCP 服务断开又连上、内置工具按需加载），CC 在对话中间 role=system 的消息里发 tool_addition、tool_removal 块。
+    DeepSeek 的 /anthropic 只认引用已有工具的 tool_addition（tool_reference）：带完整定义的（tool_definition）报 422，tool_removal 整个不认。
+    所以新增工具的定义并进顶层 tools（同名的已经在就不重复加），
+    这两种块从消息里拿掉，引用式的 tool_addition 原样留着；撤下的工具仍留在 tools 里（从 tools 里删会让整段缓存作废），模型再调用它时由 CC 回「工具不可用」。
+    每次请求都从整段历史重新算，同一段历史算出来的 tools 一样，缓存只在工具有变化的那一次断开。没有这两种块的请求原样转发。"""
+    if b'"tool_definition"' not in body and b'"tool_removal"' not in body:
+        return body
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body   # 不是 JSON 的照原样发，由上游报错
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(messages, list):
+        return body
+    tools = data.get("tools") if isinstance(data.get("tools"), list) else []
+    have = {t.get("name") for t in tools if isinstance(t, dict)}
+    added, kept, changed = {}, [], False
+    for msg in messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            kept.append(msg)
+            continue
+        blocks = []
+        for b in content:
+            kind = b.get("type") if isinstance(b, dict) else None
+            tool = b.get("tool") if isinstance(b, dict) else None
+            if kind == "tool_removal":
+                changed = True
+                continue
+            if kind == "tool_addition" and isinstance(tool, dict) and tool.get("type") == "tool_definition":
+                d = tool.get("definition")
+                if isinstance(d, dict) and d.get("name") and d["name"] not in have:
+                    added[d["name"]] = d   # 同名的后一次定义覆盖前一次，位置按第一次出现
+                changed = True
+                continue
+            blocks.append(b)
+        if blocks or not content:
+            kept.append(msg if len(blocks) == len(content) else {**msg, "content": blocks})
+        else:
+            changed = True   # 只剩工具变化的消息整条拿掉：空的 content 上游不收
+    if not changed:
+        return body
+    data["messages"] = kept
+    if tools or added:
+        data["tools"] = tools + list(added.values())
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+
+
 async def forward(reader, writer, head, driver, proxy_port, link, meter):
     """在闸门认过通行证以后调用（gate._serve）：只给 API 号的会话转，被拦下的不转。"""
     import gate
@@ -231,8 +352,18 @@ async def forward(reader, writer, head, driver, proxy_port, link, meter):
         if remote and path not in ('/v1/messages', '/v1/messages/count_tokens', '/v1/models'):
             raise RelayError('远端入口不支持这个接口')
         holder = driver.account   # 这个模型实际用哪把钥匙的号（同站第二把令牌，model_keys 并号）：没指到别的号就是自己
+        check = None   # 中转站回复的模型核对（ReplyModelCheck），只管中转站的 /v1/messages
         if method == b"POST" and path.startswith("/v1/messages") and not remote:
+            requested = body
             body, holder = model_body(driver.account, body)
+            if v.get("inline_tool_changes"):
+                body = inline_tool_changes(body)
+            if path == "/v1/messages" and is_relay(driver.account):
+                try:
+                    asked = json.loads(requested).get("model")
+                except (ValueError, AttributeError):   # model_body 已经核过正文是 JSON 对象，走到这里说明它被替换了（测试里）
+                    asked = None                       # 认不出请求的模型就不核对，core_words(None) 为空
+                check = ReplyModelCheck(driver.account, asked)
         if not remote:
             secret = key(holder)
         # 对账跟着钥匙走：这个模型的消费日志在持钥匙的号名下（同站第二把令牌并号），本地回包也记在它那边才配得上对
@@ -247,8 +378,8 @@ async def forward(reader, writer, head, driver, proxy_port, link, meter):
         else:
             response, upstream = await connect(v["host"], proxy_port, link)
         pair = (writer, upstream)
-        gate._conns.setdefault(driver.gate_token, set()).add(pair)
-        # 上传正文期间也可能被拦下：连接登记好以后再核一次，之后由 gate.cut 当场掐断两头
+        seen = gate.track(driver.gate_token, pair)
+        # 上传正文期间也可能被拦下：连接登记好以后再核一次，之后由 gate.cut 当场掐断两头（钩子拦下时 gate.hold 等这条回复收完再断）
         if why := driver.gate_why():
             await gate._reply(writer, "403 Forbidden", why)
             return
@@ -263,14 +394,23 @@ async def forward(reader, writer, head, driver, proxy_port, link, meter):
         async def pump():
             nonlocal replied
             while chunk := await asyncio.wait_for(response.read(65536), 900):
-                replied = True
+                seen["rx"] = time.monotonic()
                 if audit:
                     audit.feed(chunk)
                 if link is not None:
                     now = time.monotonic()
                     link.update(rx=now, stage="flow", t=now if link["stage"] != "flow" else link["t"])
                 gate._count(meter, "rx", len(chunk))
+                if check:
+                    chunk = check.feed(chunk)   # 模型核对完以前扣着；对不上抛 ModelSwap，这条回复不给 CLI
+                    if not chunk:
+                        continue
+                replied = True
                 writer.write(chunk)
+                await writer.drain()
+            if check and (rest := check.end()):
+                replied = True
+                writer.write(rest)
                 await writer.drain()
 
         # CLI 取消请求（断开）时同时收掉上游，不让已经不要的回复在后台接着跑、接着花钱
@@ -284,6 +424,10 @@ async def forward(reader, writer, head, driver, proxy_port, link, meter):
             for t in (transfer, gone):
                 t.cancel()
             await asyncio.gather(transfer, gone, return_exceptions=True)
+    except ModelSwap as e:
+        print(f"{driver.account}：{e}", flush=True)
+        if not replied:
+            await gate._reply(writer, "502 Bad Gateway", str(e))
     except RelayError as e:
         if not replied:
             await gate._reply(writer, "400 Bad Request", str(e))
@@ -295,7 +439,7 @@ async def forward(reader, writer, head, driver, proxy_port, link, meter):
             await gate._reply(writer, "502 Bad Gateway", f"模型中转失败（{type(e).__name__}: {e}），未改用其他线路")
     finally:
         if pair:
-            gate._conns.get(driver.gate_token, set()).discard(pair)
+            gate.untrack(driver.gate_token, pair)
         if upstream:
             upstream.close()
             with contextlib.suppress(Exception):

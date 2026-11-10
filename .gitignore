@@ -7,6 +7,7 @@
 !/requirements.txt
 !/instance.example.json
 !/points_rates.json
+!/routing_table.json
 !/*.py
 !/*.sh
 !/ccssh
@@ -16,6 +17,9 @@
 !/persona_hook
 !/ccagent
 !/ccchan
+!/ccsub
+!/ccqun
+!/ccgroup
 !/cctodo
 !/ccrecall
 !/static/

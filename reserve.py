@@ -5,8 +5,8 @@
   它同时占着折成周额度的那部分（百分点 × FIVE_IN_WEEK），下单当场就从别人能用的本周额度里扣掉，
   不然别人可能先把周额度烧完，到时候这个窗口兑现不了。窗口过去了没用完的，那部分周额度还回去。
 - 周预定：订本周额度的百分之几，不绑窗口，本周重置时没用完的作废。用它时 5 小时窗口的限制照样有，和别人共用。
-  还能提前订以后的几周（连本周最多 WEEKS 周）：周额度固定 7 天一轮（额度历史里 Claude 号相邻两次重置都正好隔 7 天，
-  analysis/first_use.py 核对的），以后各周按本周重置时刻往后推。以后的周记在这一批的 weeks 里（[{start, until, pct}]），
+  还能提前订以后的几周（连本周最多 WEEKS 周）：周额度固定 7 天一轮（额度历史里 Claude 号相邻两次重置都正好隔 7 天），
+  以后各周按本周重置时刻往后推。以后的周记在这一批的 weeks 里（[{start, until, pct}]），
   到了那一周才开始占额度、付调用，和本周的周预定（week）一样；每一周最多订 100% 减去那一周已经被订的。
   号到期以后的周和窗口不列出来、也不能订（instance.EXPIRES，没写到期时间的号不限）。
 
@@ -15,7 +15,7 @@
 最后几管别人看来已经空了）。血条上别人看不出有人在预定；打开预定面板才列出这个号上所有人的每一批（mine_list）。
 预定的人自己看到蓝条：周预定是深蓝，5 小时预定是浅一点、会呼吸的蓝。每一批预定（付一次款）自己选先用还是后用：
 front=True 先用预定的（蓝条在绿条右边，先被吃掉，不容易浪费），False 当保底最后才用（蓝条在左边）。
-用蓝条不扣钱：每次调用发出后，后台按会话主人、号、时刻决定由哪几批的蓝来付，一次一行记进 reserve_use.jsonl，记下就不再改；
+用蓝条不扣钱：每次调用发出后，后台按会话归属的用户、号、时刻决定由哪几批的蓝来付，一次一行记进 reserve_use.jsonl，记下就不再改；
 账本（users.ledger）里扣掉付预定的钱，蓝付掉的那部分调用不再扣钱。
 特惠（手写的限时特惠 instance.PROMO、号主自己定的折扣 set_owner_promo 和自动特惠 AUTO_PROMO，见 promo_factor）：时段里的调用免掉的那几成要有绿的来出、
 不碰预定，其余进账本的那几成照常由预定付；绿的不够就少免，用完了（剩下的全是自己的预定）就不免，整次由预定付。预定本身按原价收，不受特惠影响。
@@ -23,13 +23,15 @@ front=True 先用预定的（蓝条在绿条右边，先被吃掉，不容易浪
 以后窗口的时刻要靠「每次重置立刻开下一个窗口」才确定（重置后没人用，下一个窗口就会往后推），这件事由独立的 keeper.py 做。
 预测拦截（server.limit_block）也用这里的算法：一个人此刻还能用多少（split），下一次请求大约要花多少（next_cost）。
 
-单位：5 小时预定、蓝条、绿条都按真实的 5 小时百分点，周预定按本周百分点；和点数的换算靠实例配置（instance.py）的
+单位：5 小时预定、蓝条、绿条都按 5 小时百分点，周预定按本周百分点，都是 Pro 号的 1%（套餐更大的号满额是 100 × 倍数，
+server.quota 的 cap、instance.plan_scale，Max 5x 每个窗口、每周最多 500%）；和点数的换算靠实例配置（instance.py）的
 PTS_PER_FIVE（5 小时 1% 合几点）和 FIVE_IN_WEEK（5 小时 1% 合本周百分之几）；GPT 号各有各的（instance.pts_per_five / five_in_week 按号取）。
 没有 5 小时限额的号（instance.WEEK_ONLY）：「5 小时百分点」只是计价单位，5 小时这层当成无穷大，只能周预定。
 """
 import contextlib
 import json
 import math
+import os
 import statistics
 import threading
 import time
@@ -45,7 +47,7 @@ import peak
 import rates
 # 换算按号取：GPT 号（ChatGPT 的订阅）的 5 小时窗口折合本周、合几点都和实例里的 Claude 号不一样（见 instance.py）
 from instance import ADMINS, AUTO_ACCOUNTS, AUTO_PROMO, DATA, EXPIRES, FIVE_IN_WEEK, NO_RESERVE, OWNERS, WEEK_ONLY, five_in_week, pts_per_five, week_end
-from instance import model_family
+from instance import base_account, model_family, plan_scale
 from instance import promo_factor as fixed_promo_factor   # 手写的限时特惠；加上自动特惠的是下面的 promo_factor
 
 FILE = DATA / "reservations.jsonl"          # 预定：一批一行
@@ -65,7 +67,7 @@ IMAGE_TOKENS = 1600    # 一张图大约多少 token
 # 一次工具结果最多算多少 token：太长的输出 CLI 会存成文件、只把开头一小段交给模型（实测 165KB 的输出只交了 2KB 预览），
 # Read 自己也限在 25000 token 以内，所以按这个封顶，免得把存成文件的大输出整个算进去
 TOOL_TOKENS_MAX = 25000
-CACHE_TTL = 3600       # 缓存一小时没用就失效，再发要整段重新写入；写入只有一个价，和存多久无关（见 FITTING.md）
+CACHE_TTL = 3600       # 缓存一小时没用就失效，再发要整段重新写入；写入只有一个价，和存多久无关
 FEN = 5                # 1 点 = 5 分，和前端 points.js 的 FEN 一致，只用在给人看的说明里
 
 _lock = threading.RLock()
@@ -128,6 +130,32 @@ def week_slots(b: dict) -> list[tuple]:
 
 def _active(start: float | None, until: float, t: float) -> bool:
     return (start is None or start <= t) and t < until
+
+
+def conversion_report(now: float, accounts=None) -> list[str]:
+    """号的额度换算（instance.pts_per_five / five_in_week）和预定下单时记下的不一样时，列出还没过期的预定给日志看：
+    预定按下单时的大小收钱，结算按现在的换算扣百分点，换算变大，同样的百分比就装得下更多 token（比如号升级了套餐）。
+    accounts 给了就列这几个号上全部还没过期的预定（热重读改了换算时），不给就只列记下的换算和现在不一样的（启动时核一遍）。
+    只写百分点和换算，不写钱，要不要撤了重订由查看器账号定。"""
+    out = []
+    with _lock:
+        for b in batches:
+            a = b["account"]
+            if accounts is not None and a not in accounts:
+                continue
+            live = [s for s in b["five"] if s["start"] + FIVE > now] + [s for s in week_slots(b) if s[2] > now]
+            if not live:
+                continue
+            was, k = b.get("ptsPerFive"), b.get("k")
+            same = was is not None and abs(was - pts_per_five(a)) < 1e-9 and k is not None and abs(k - five_in_week(a)) < 1e-9
+            if accounts is None and (same or was is None):
+                continue
+            weeks = "、".join(f"{clock(s[1]) if s[1] else '本周'}起 {s[3]:g}%" for s in week_slots(b) if s[2] > now)
+            fives = "、".join(f"{clock(s['start'])} {s['pct']:g}%" for s in b["five"] if s["start"] + FIVE > now)
+            out.append(f"{a} 上 {b['user']} 的预定 {b['id']}：下单时 5 小时 1% 合 {was if was is not None else '（没记）'} 点、本周 {k}，"
+                       f"现在 {pts_per_five(a):g} 点、本周 {five_in_week(a):g}；还没过期的"
+                       + "；".join(x for x in (f"周预定 {weeks}" if weeks else "", f"5 小时预定 {fives}" if fives else "") if x))
+    return out
 
 
 def _used_share(b: dict) -> float:
@@ -202,6 +230,18 @@ def _read_history():
                 if not any(abs(x - s) < 600 for x in got[-5:]):   # 状态栏和 /usage 报的重置时刻会差一分钟左右
                     got.append(s)
     _hist_off += end
+
+
+def rehistory():
+    """号的到期时间热改了以后（server.reload_config）：额度历史从头再读一遍，自动特惠的时段照新的到期时间重算，
+    和重启以后从头读出来的一样（_note_week 记下的重置时刻按读的那一刻的到期时间截过）。时段变了 promo_gen 跟着加，账本缓存自己作废"""
+    global _hist_off, _auto_checked
+    with _lock:
+        _hist_off = 0
+        _starts.clear()
+        _weekR.clear()
+        _week_dirty.update(_auto)
+        _auto_checked = -math.inf
 
 
 def window_at(account: str, ts: float) -> float | None:
@@ -372,7 +412,7 @@ def auto_promo_view() -> dict:
 
 def free_of(mid: str, account: str | None, t: float | None) -> float:
     """这次调用有几成是特惠免掉的（0～1）：结算时记下的（绿条不够就免得少，用完了就不免，见 _settle）；
-    没结算的（会话主人在这个号上没有预定，只能花绿的，绿的总是够）按特惠折扣算。"""
+    没结算的（会话归属的用户在这个号上没有预定，只能花绿的，绿的总是够）按特惠折扣算。"""
     u = uses.get(mid)   # 不拿锁，见 uses
     if u is not None and "free" in u:
         return u["free"]
@@ -449,11 +489,12 @@ def decorate(accounts: dict, viewer: str | None, now: float):
 
 
 def rest(w: dict | None, now: float, extra: float = 0.0) -> float | None:
-    """一个窗口还剩多少（百分点）：已过重置时刻的按满的算，再扣掉别人的预定（hold）和读数之后估出来的消耗（extra）。没读数是 None。"""
+    """一个窗口还剩多少（百分点）：已过重置时刻的按满的算，再扣掉别人的预定（hold）和读数之后估出来的消耗（extra）。没读数是 None。
+    满额是 cap（套餐更大的号由 server.quota 写成 100 × 倍数，读数也已经乘过），没写就是 100。"""
     if not w or w.get("used_percentage") is None:
         return None
     used = 0.0 if w.get("resets_at") and w["resets_at"] <= now else float(w["used_percentage"])
-    return max(0.0, 100 - used - extra - (w.get("hold") or 0))
+    return max(0.0, (w.get("cap") or 100) - used - extra - (w.get("hold") or 0))
 
 
 def split(F: float, W: float | None, mine: dict | None, pay: bool = True, k: float | None = None) -> dict:
@@ -462,18 +503,30 @@ def split(F: float, W: float | None, mine: dict | None, pay: bool = True, k: flo
     此刻能用的部分按 5 小时百分点拆成几段，顺序就是消耗的先后：ff 先用的 5 小时预定、wf 先用的周预定、
     g 绿的（大家共用，用了要付钱；pay 为假即付不起钱时是 0）、fb 保底的 5 小时预定、wb 保底的周预定。
     同一批里 5 小时的先用（它过期早）。周预定、绿的都受这个窗口共用的 5 小时空间限制。
+    自己的预定也花本周额度，所以每一段都不超过本周还剩的（in_week，按消耗先后扣）：本周读数已经用光、预定还挂着时，
+    这个号不再算有蓝，预测拦截也当场拦下（不然请求发出去才被上游拒，会在几个号之间来回切）。
+    本周剩的不少于自己锁住的预定时（平时都是这样）这层限制不起作用，结果不变（至多差浮点误差）。
     前端 quota.js 的 segments 是同一套算法，改一处要改两处。"""
     m, k = mine or _zero(), k or FIVE_IN_WEEK
-    ff = min(m["ff"], F)
-    fb = min(m["fb"], F - ff)
-    room = F - ff - fb   # 这个窗口里大家共用的 5 小时空间
-    free = (math.inf if W is None else max(0.0, W / k - m["lock"] / k)) if pay else 0.0
+
+    def in_week(x: float, spent: float) -> float:
+        return x if W is None else min(x, max(0.0, W / k - spent))
+
+    ff = in_week(min(m["ff"], F), 0.0)
+    fb5 = min(m["fb"], F - ff)
+    room = F - ff - fb5   # 这个窗口里大家共用的 5 小时空间
+    # 本周额度还容得下多少绿的；付不起钱时绿的是 0，可那是余额的事，不是本周额度到头了，所以 weekBound 照它算
+    # （拿付不起时的 0 去比，5 小时还剩一点就会被说成「Weekly limit reached」，其实本周额度还多着）
+    wfree = math.inf if W is None else max(0.0, W / k - m["lock"] / k)
+    free = wfree if pay else 0.0
     wf_cap, wb_cap = m["wf"] / k, m["wb"] / k
-    wf = min(wf_cap, room)
+    wf = in_week(min(wf_cap, room), ff)
     g = min(free, room - wf)
-    wb = min(wb_cap, room - wf - g)
+    fb = in_week(fb5, ff + wf + g)
+    wb = in_week(min(wb_cap, room - wf - g), ff + wf + g + fb)
     return {"ff": ff, "wf": wf, "g": g, "fb": fb, "wb": wb, "total": ff + wf + g + fb + wb,
-            "weekBound": W is not None and wf_cap + free + wb_cap < room}
+            "weekBound": W is not None and (min(wf_cap + wfree + wb_cap, max(0.0, W / k - ff - fb5)) < room
+                                            or ff + fb < min(m["ff"], F) + fb5 - 1e-9)}
 
 
 def blue_left(user: str | None, account: str, snap: dict, now: float) -> float:
@@ -488,30 +541,97 @@ def _points(c: dict, table: dict) -> float:
     return rates.cost(table, c)
 
 
-_paths: dict[str, Path] = {}
+# 按调用记录找会话文件，查现成的工作区清单：根目录 → (开始清点的时刻, 编号 → 相对根目录的路径)。统一汇总每一趟清点都会交过来（note_listing）。
+# 以前每个会话走 calls.find：没文件的（一次性、不写记录的请求，5 小时窗口里常有上百个）每碰到一个就把整个工作区重列一遍，结果还不记，
+# 预测拦截、换算系数自检一遍下来几十秒，长时间占着全局锁。
+_listing: dict[str, tuple[float, dict[str, str]]] = {}
+_located: dict[tuple[str, str], Path] = {}   # (根目录, 相对路径) → Path：拼路径本身也贵，同一个文件只拼一次
+_list_lock = threading.Lock()
+LIST_MARGIN = 15   # 秒：清单比这个会话最后一次调用晚这么久还没有它，才算它真的没有文件（文件可能比记下的调用时刻晚一点才出现）
+LIST_TRUST = 60    # 秒：清单比这还旧时，列着的文件要再确认一次还在
+
+
+def note_listing(snap, t: float):
+    """一次清点（calls.Snapshot，t 是开始清点的时刻）顺便当清单用，不另外列"""
+    for rs, mains in snap.mains.items():
+        cur = _listing.get(rs)
+        if cur is None or cur[0] <= t:
+            _listing[rs] = (t, mains)
+
+
+def _relist(root) -> tuple[float, dict[str, str]]:
+    rs, asked = str(root), time.time()
+    with _list_lock:
+        cur = _listing.get(rs)
+        if cur is not None and cur[0] >= asked:   # 等锁的时候别人刚列过
+            return cur
+        t, base, mains = time.time(), rs.rstrip("/") + "/", {}
+        for q in root.glob("*/*.jsonl"):
+            mains.setdefault(q.stem, str(q)[len(base):])
+        _listing[rs] = (t, mains)
+        return _listing[rs]
 
 
 def _path_of(sid: str | None) -> Path | None:
+    """调用记录里这个会话的主文件，没有文件是 None。清单够新（晚于它最后一次调用）就直接信清单；不够新才重列，一次重列管住之前的所有会话"""
     if not sid or sid.startswith("api-"):
         return None
-    if sid not in _paths or not _paths[sid].exists():
-        p = calls.find(sid)
-        if not p:
+    import isolation
+    env = isolation.for_sid(sid)
+    root = env.projects if env else calls.PROJECTS
+    rs = str(root)
+    t, mains = _listing.get(rs, (0.0, {}))
+    rel = mains.get(sid)
+    if rel is None:
+        last = api_calls.INDEX.last.get(sid)
+        if last is not None and t > last + LIST_MARGIN:
             return None
-        _paths[sid] = p
-    return _paths[sid]
+        t, mains = _relist(root)
+        rel = mains.get(sid)
+        if rel is None:
+            return None
+    p = _located.get((rs, rel))
+    if p is None:
+        p = _located[(rs, rel)] = root / rel
+    if time.time() - t > LIST_TRUST and not p.exists():
+        rel = _relist(root)[1].get(sid)
+        if rel is None:
+            return None
+        p = _located[(rs, rel)] = root / rel
+    return p
 
 
-def spent_since(account: str, t: float, live: dict | None = None) -> float:
+def tables_since(account: str, t: float) -> dict[str, dict]:
+    """spent_since 要用的各会话调用表（会话编号 → calls.session_calls）：要找文件、读会话记录，重启后冷读一个大会话要十几秒。
+    拿 _lock 之前先读好交给 spent_since（server.room_for、process），锁里就不碰文件：在锁里冷读记录的话（比如刚重启时），
+    所有等这把锁的（看身份、看额度、事件循环里算花费）会一起卡上几十秒。"""
+    out = {}
+    for _, _, sid in api_calls.INDEX.since(account, t):
+        if sid not in out:
+            p = _path_of(sid)
+            out[sid] = calls.session_calls(p) if p else {}
+    return out
+
+
+def spent_since(account: str, t: float, live: dict | None = None, tables: dict | None = None) -> float:
     """这个号在 t 以后的调用（所有人的）按单价估一共花了多少 5 小时百分点：读数是隔一阵才查一次的，预测拦截要把这段补上。
-    live 是网页对话的驱动从流事件里当场记下的请求（回复编号 → {model, use}）：刚发出的那次 CLI 往往还没写进记录，靠它补上。"""
+    live 是网页对话的驱动从流事件里当场记下的请求（回复编号 → {model, use}）：刚发出的那次 CLI 往往还没写进记录，靠它补上。
+    tables 是事先读好的调用表（tables_since）；里面没有的会话（读完以后才有调用的）照旧当场读。"""
     table, by_sid = rates.load(), defaultdict(list)
     for _, mid, sid in api_calls.INDEX.since(account, t):
         by_sid[sid].append(mid)
+    # 各会话的调用表先备齐，再一起和 API 记录合并（merge_many 只读一次新增记录、拿一次锁）；求和的先后和以前一样，一位不差
+    originals = {}
+    for sid in by_sid:
+        if tables is not None and sid in tables:
+            originals[sid] = tables[sid]
+        else:
+            p = _path_of(sid)
+            originals[sid] = calls.session_calls(p) if p else {}
+    merged = api_usage.merge_many(originals)
     pts = 0.0
     for sid, mids in by_sid.items():
-        p = _path_of(sid)
-        got = api_usage.merge_for(sid, calls.session_calls(p) if p else {})
+        got = merged[sid]
         pts += sum(_points(got[m] if m in got else live[m], table) for m in mids if m in got or m in (live or {}))
     return pts / pts_per_five(account)
 
@@ -521,13 +641,120 @@ def _base(model: str) -> str:
     return (model or "").split("[")[0].removesuffix(peak.OFF)
 
 
+# CLI 认的模型简称：号的设置里写的是 opus[1m] 这类，launch_model 照它带 --model（续接也明确带），
+# CLI 换成这一族的全名去请求，记录里记的是全名（claude-opus-5-5）。不认简称就把每个会话都当成换了模型、整段重写，
+# 重启后就会成片预测拦截、来回换号。不写死简称对哪个版本：简称和同一族的全名算同一个
+CLI_ALIASES = rates.CLI_ALIASES
+
+
+def same_model(a: str, b: str) -> bool:
+    """两个模型名是不是同一份缓存：去掉后缀后一样，或者一边是 CLI 简称、另一边是这一族的全名。"""
+    a, b = _base(a), _base(b)
+    return a == b or any(x in CLI_ALIASES and y.startswith(f"claude-{x}-") for x, y in ((a, b), (b, a)))
+
+
+def priced_model(model: str, table: dict, hint: str | None = None) -> str:
+    """查单价用的模型名：CLI 简称在单价表里查不到，会退回最贵的一档（估出的花费会大好几倍，成片误拦）。
+    简称换成全名：和上一次调用（hint）同一族就用它，
+    不然取单价表里这一族（不带号后缀）的最新一个；都没有就原样。"""
+    fam = _base(model)
+    if fam not in CLI_ALIASES:
+        return model
+    if hint and same_model(model, hint):
+        return hint
+    names = [k for k in table if k.startswith(f"claude-{fam}-") and "@account=" not in k]
+    return max(names) if names else model
+
+
+def cache_ttl(model: str | None) -> int | None:
+    """上一次请求写下的缓存多久没用就失效：一律按 CACHE_TTL（先全部按一小时统一）。
+    DeepSeek 是 None，不按时间失效（官方：不再使用后一般几个小时到几天才清空，没有准的时限，说一小时就失效是错的）。"""
+    return None if model_family(model or "") == "deepseek" else CACHE_TTL
+
+
+def cache_miss(at: float | None, call_model: str | None, prev: str | None, account: str | None,
+               model: str | None = None, now: float | None = None) -> str:
+    """上一次请求（at 是它的时刻，没有是驱动刚记下的、不会失效；call_model 是它的模型，prev 是它的号）留下的缓存，
+    现在用 account、model 接着发还能不能命中：空字符串是能；"account" 换了号、"model" 换了模型（缓存跟着号和模型走）；
+    "idle" 过了 cache_ttl。预测拦截（next_cost）、会话冷热（heat.judge：ccsub ls、传话那一关、回忆、侧边栏、输入框那行提示）
+    都只认这一条，不许各写一套（冷热要是另写一套时效，就会和输入框、预测拦截对不上）。
+    号或模型哪一边不知道（None）就不比：「取不到」不当成「不一样」。号按底层号比，回环入口和它的底层号是同一份缓存。"""
+    if prev and account and base_account(prev) != base_account(account):
+        return "account"
+    if model and call_model and not same_model(model, call_model):
+        return "model"
+    ttl = cache_ttl(call_model)
+    if at is not None and ttl is not None and (time.time() if now is None else now) - at > ttl:
+        return "idle"
+    return ""
+
+
+def latest_call(got: dict) -> tuple[str, dict] | None:
+    """一份记录的调用表（calls.file_calls）里最后一次请求 (回复编号, 调用)，按记录里的时刻排；没有是 None。冷热和预测拦截都从它算起。"""
+    return max(got.items(), key=lambda kv: api_calls.stamp(kv[1]["ts"]) if kv[1]["ts"] else 0, default=None)
+
+
+# 压缩上下文（/compact，手动或自动）以后，CLI 只在记录里写一行 compact_boundary（compactMetadata 带压缩前后的 token 数），
+# 压缩那次请求本身不进记录。冷热和预测拦截按「最后一次调用」估下一次的上下文，不认这一行就会拿压缩前那次的整段去算
+# （压缩以后输入框还会按压缩前那次整段重写的价来提示）。
+# 压缩以后的下一次请求 = 系统提示词和工具说明 + 压缩后的消息（postTokens 不含前者）。前者拿会话第一次请求的上下文近似：
+# 实测 7 次手动压缩，这样估比压缩后第一次真的请求少 4K～11K（压缩后 CLI 又附上几段提醒），够用；下一次调用一进记录就以它为准。
+# 摘要是新内容，缓存里没有，压缩后的消息一律算写入；系统提示词那段在号、模型没换，压缩那一刻起没过时效时还能命中
+_compacts: dict = {}   # 文件 → {ino, off 读到哪儿, hit 最后一次压缩 (时刻, 压缩后多少 token) 或 None}
+_compact_lock = threading.Lock()
+
+
+def last_compact(path) -> tuple[float, int] | None:
+    """这份记录里最后一次压缩：(时刻, 压缩后的消息多少 token)；没压缩过是 None。按文件记着读到哪儿，只读新增的部分
+    （每行先按字节找 compact_boundary，碰上了才解析）；读不了照旧返回已经读到的结果。"""
+    p = calls.Path(path)
+    with _compact_lock:
+        st = _compacts.get(p)
+        try:
+            with p.open("rb") as f:
+                fs = os.fstat(f.fileno())
+                if not st or st["ino"] != fs.st_ino or fs.st_size < st["off"]:   # 换了文件或被改写：从头读
+                    st = _compacts[p] = {"ino": fs.st_ino, "off": 0, "hit": None}
+                f.seek(st["off"])
+                rest = b""
+                while chunk := f.read(calls.CHUNK):
+                    data = rest + chunk
+                    end = data.rfind(b"\n") + 1   # 最后一行可能还没写完，留到下次
+                    for raw in data[:end].split(b"\n"):
+                        if b'"compact_boundary"' not in raw:
+                            continue
+                        try:
+                            e = json.loads(raw)
+                        except ValueError:
+                            continue
+                        post = (e.get("compactMetadata") or {}).get("postTokens")
+                        at = api_calls.stamp(e["timestamp"]) if e.get("subtype") == "compact_boundary" and e.get("timestamp") else None
+                        if at is not None and isinstance(post, int):
+                            st["hit"] = (at, post)
+                    st["off"] += end
+                    rest = data[end:]
+        except OSError:
+            pass
+        return st["hit"] if st else None
+
+
+def compact_after(path, got: dict, at: float | None) -> tuple[float, int, int] | None:
+    """最后一次调用（at 是它的时刻；None 是驱动刚记下、还没进记录的，比压缩新）以后压缩过上下文：
+    (压缩的时刻, 系统提示词那段多少 token, 压缩后的消息多少 token)；没有是 None。got 是这份记录的调用表（按记录里的顺序）。"""
+    if at is None or not path or not (cp := last_compact(path)) or cp[0] <= at:
+        return None
+    first = next(iter(got.values()), None)
+    base = sum(first["use"].get(k) or 0 for k in ("in", "cw", "cr")) if first else 0
+    return cp[0], base or SYSTEM_GUESS, cp[1]
+
+
 def next_cost(path: Path | str | None, account: str, model: str | None, new_bytes: int = 0, images: int = 0,
               call_account: dict | None = None, last: dict | None = None, tool: bool = False,
               out_tokens: float | None = None) -> tuple[float, str]:
     """下一次请求大约要花多少 5 小时百分点，和怎么估的（给人看）。path 是这次请求所在的那份会话记录（主会话或子代理的），
     新会话是 None；last 是驱动从流事件里当场记下的上一次请求（{mid, model, use}），记录里还没写进去时靠它。
-    上一次请求是同一个号、同一个模型发的、离现在不到 CACHE_TTL：旧的上下文算缓存命中，上一次的输出和新进来的内容算缓存写入；
-    不是（换了号或模型，或者隔了一小时以上、缓存已经失效）：整段都算缓存写入。输出事先不知道，取这份记录最近 5 次请求的中位数。不留余量。
+    上一次请求的缓存还能接着用（cache_miss，和会话冷热同一条规矩）：旧的上下文算缓存命中，上一次的输出和新进来的内容算缓存写入；
+    不能（换了号或模型，或者过了缓存时效）：整段都算缓存写入。输出事先不知道，取这份记录最近 5 次请求的中位数。不留余量。
     tool 为真表示新进来的是一次工具结果，按 TOOL_TOKENS_MAX 封顶。out_tokens 给了就按它算输出（压缩上下文时输出的是一整份摘要）。"""
     cs = []
     if path:
@@ -545,24 +772,46 @@ def next_cost(path: Path | str | None, account: str, model: str | None, new_byte
         u = last["use"]
         ctx = u["in"] + u["cw"] + u["cr"]
         prev = (call_account or {}).get(mid) or api_calls.INDEX.account(mid)
-        # 驱动当场记下的那次没有时间（ts 是 None），是刚刚发的，缓存不会失效
-        # DeepSeek 的缓存不按一小时失效（官方：不再使用后一般几个小时到几天才清空，没有准的时限），不算失效
-        expired = bool(last["ts"]) and time.time() - api_calls.stamp(last["ts"]) > CACHE_TTL \
-            and model_family(last["model"]) != "deepseek"
-        same = prev == account and (not model or _base(model) == _base(last["model"]))
-        cached = same and not expired
-        cw = u["out"] + new + (0 if cached else ctx)
-        cr = ctx if cached else 0
+        at = api_calls.stamp(last["ts"]) if last["ts"] else None
+        cp = compact_after(path, got, at) if path else None
+        # 改过上下文（上下文管理隐藏了一些，ctxedit.edit_after）：和会话冷热同一套，上下文按省下之后的算，
+        # 改动位置之后的要重新写入，系统那段（第一次请求的上下文近似，同压缩）缓存接得上就算命中
+        ed = None
+        if path and not cp:
+            import ctxedit   # 用到时才导入：keeper.py、回忆也导入 reserve，用不着它
+            ed = ctxedit.edit_after(calls.Path(path).stem, at)
+        # 驱动当场记下的那次没有时间（ts 是 None），是刚刚发的，缓存不会失效；能不能接着缓存只按 cache_miss 那一条规矩。
+        # 之后压缩过的，时效从压缩那一刻算（压缩那次请求刚用过系统提示词那段缓存）
+        miss = cache_miss(cp[0] if cp else at, last["model"], prev, account, model)
+        cached = not miss
+        if cp:
+            _, base, post = cp
+            ctx = base + post
+            cw = post + new + (0 if cached else base)
+            cr = base if cached else 0
+        elif ed:
+            first = next(iter(got.values()), None)
+            base = sum(first["use"].get(k) or 0 for k in ("in", "cw", "cr")) if first else SYSTEM_GUESS
+            ctx = max(base, ctx + u["out"] - (ed.get("save") or 0))
+            cw = ctx - base + new + (0 if cached else base)
+            cr = base if cached else 0
+        else:
+            cw = u["out"] + new + (0 if cached else ctx)
+            cr = ctx if cached else 0
         out = statistics.median(c["use"]["out"] for _, c in cs[-5:])
         use_model = model or last["model"]
-        how = f"上下文 {ctx / 1000:.0f}k，" + ("接着上一次的缓存" if cached else "换了号或模型，整段要重新写入缓存" if not same
-                                             else "离上一次请求超过一小时，缓存已失效，整段要重新写入")
+        how = f"上下文 {ctx / 1000:.0f}k，" + {
+            "": "刚压缩过上下文，压缩后的内容要重新写入缓存" if cp else
+                "改过上下文，改动位置之后的内容要重新写入缓存" if ed else "接着上一次的缓存",
+            "account": "换了号，整段要重新写入缓存", "model": "换了模型，整段要重新写入缓存",
+            "idle": "离上一次请求超过一小时，缓存已失效，整段要重新写入"}[miss]
     else:
         cw, cr, out, use_model = SYSTEM_GUESS + new, 0, 0, model or ""
         how = "会话的第一次请求"
     if out_tokens is not None:
         out = out_tokens
     table = rates.load()
+    use_model = priced_model(use_model, table, last["model"] if cs else None)
     r = rates.rate(table, use_model) or max(table.values(), key=lambda x: x["cw"], default=None)
     if not r:
         return 0.0, how + "，没有单价，估不出来"
@@ -575,10 +824,13 @@ _order_pos = 0
 _pending: dict[str, tuple[float, str, str | None]] = {}   # 回复编号 → (时间, 号, 会话编号)：token 数还没写进记录，等一会儿再分
 
 
-def process(owner_of, green_left):
-    """后台循环隔几秒调一次：新出现的调用，会话主人在这个号上有预定的，决定由哪几批的蓝来付，记进 reserve_use.jsonl。
-    先用的那几批（front）先付；绿的用完了、或者付不起钱（green_left(主人, 号) ≤ 0）才动保底的那几批。
-    分三段：会话主人是谁、这次调用用了多少（要解析会话文件，大会话要好几秒；配了 run_as 时找主人还是跨用户调用）和预定的数据无关，
+def process(owner_of, green_left, prefetch=None, prepay=None):
+    """后台循环隔几秒调一次：新出现的调用，会话归属的用户在这个号上有预定的，决定由哪几批的蓝来付，记进 reserve_use.jsonl。
+    先用的那几批（front）先付；绿的用完了、或者付不起钱（green_left(用户, 号, 事先读好的调用表) ≤ 0）才动保底的那几批。
+    green_left 要估读数以后这个号又用了多少，得读会话记录：prefetch(号) 在不拿锁的那段先读好（tables_since），
+    拿着锁结算时交给 green_left，锁里不碰文件（不然刚重启时分预定一趟要几十秒，大半拿着锁在冷读记录）；
+    green_left 还要知道这个用户付不付得起钱（要算整本账），prepay(用户, 号) 同样在不拿锁的那段先算好。
+    分三段：会话归属的用户是谁、这次调用用了多少（要解析会话文件，大会话要好几秒；配了 run_as 时找归属的用户还是跨用户调用）和预定的数据无关，
     放在中间那段不拿锁做；以前整段拿着 _lock，发话前核对余额（check_paid → holdings）、开预定面板都在线程里干等它。
     只有这里往 _pending 里放、往外拿，后台循环一次只跑一个 process，所以两次拿锁之间 _pending 不会被别人动。"""
     global _order_pos
@@ -607,12 +859,28 @@ def process(owner_of, green_left):
                 per_sid[sid] = api_usage.billable_for(sid, calls.session_calls(p) if p else {})
             c = per_sid[sid].get(mid)
         looked[mid] = (user, c)
+    pre = {}   # 号 → 事先读好的调用表（不拿锁），结算时 green_left 用
+    if prefetch:
+        for acc in {acc for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
+            try:
+                pre[acc] = prefetch(acc)
+            except Exception as e:   # 读不成就照旧在锁里当场读，结果一样，只是慢
+                print(f"分预定前读 {acc} 的调用表出错，结算时当场读：{type(e).__name__}: {e}", flush=True)
+    # 付不付得起钱（prepay(用户, 号)）要看余额、整本账重算，也在不拿锁的这段算好：在锁里算的话，
+    # 刚重启、账本全空时一趟要拿着锁好几秒，看身份、看额度、新建会话全在等
+    pays = {}
+    if prepay:
+        for key in {(looked[mid][0], acc) for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
+            try:
+                pays[key] = prepay(*key)
+            except Exception as e:   # 算不成就照旧在锁里当场算
+                print(f"分预定前算 {key[0]} 付不付得起 {key[1]} 出错，结算时当场算：{type(e).__name__}: {e}", flush=True)
     with _lock:
         table, done = rates.load(), []
         for mid, (ts, acc, sid) in todo:
             user, c = looked[mid]
             mine = [b for b in batches if b["user"] == user and b["account"] == acc and b["ts"] <= ts] if user else []
-            if not mine:   # 会话主人在这个号上没有当时就有的预定：照常付钱，不用记
+            if not mine:   # 会话归属的用户在这个号上没有当时就有的预定：照常付钱，不用记
                 done.append(mid)
                 continue
             if (user, acc) not in booked:
@@ -623,7 +891,8 @@ def process(owner_of, green_left):
                 if now - ts > GIVE_UP:
                     done.append(mid)
                 continue
-            _settle(mid, ts, user, acc, sid, c, mine, table, green_left)
+            _settle(mid, ts, user, acc, sid, c, mine, table,
+                    lambda u, a, t=pre.get(acc), p=pays.get((user, acc)): green_left(u, a, t, p))
             done.append(mid)
         for m in done:
             _pending.pop(m, None)
@@ -693,16 +962,16 @@ def frac(mid: str) -> float:
 
 
 def shares(items) -> list[tuple[float, float]]:
-    """一批调用 [(回复编号, 号, 时刻)] 各自的 (free_of, frac)，结果和逐次调这两个一样，只是整批只拿一次锁：
-    账本拆一个会话要对每次调用各问一遍，以前每问一次拿一次锁，重启后几十个线程一起算账，十几万次抢锁，大半时间在排队。
-    整批在同一把锁里读，读到的也是同一刻的预定和特惠（逐次拿锁时，中间可能插进一次结算）。"""
+    """一批调用 [(回复编号, 号, 时刻)] 各自的 (free_of, frac)，结果和逐次调这两个一样。
+    不拿锁，和 free_of、frac 一样（uses 里每条放进去以后就不改，见 uses）：整批拿一次 _lock 的话，
+    事件循环在会话摘要里算花费时会等这把锁卡上十几秒（锁被估算用量的读记录占着，见 server.room_for）。
+    自动特惠的时段由 promo_factor 里的 _refresh_auto 最多五秒拿一次锁更新，这里照旧。"""
     out = []
-    with _lock:
-        for mid, account, t in items:
-            u = uses.get(mid)
-            free = u["free"] if u is not None and "free" in u else 1.0 - promo_factor(account, t)
-            fr = 0.0 if not u or not u["points"] or not u["parts"] else min(1.0, sum(p["points"] for p in u["parts"]) / u["points"])
-            out.append((free, fr))
+    for mid, account, t in items:
+        u = uses.get(mid)
+        free = u["free"] if u is not None and "free" in u else 1.0 - promo_factor(account, t)
+        fr = 0.0 if not u or not u["points"] or not u["parts"] else min(1.0, sum(p["points"] for p in u["parts"]) / u["points"])
+        out.append((free, fr))
     return out
 
 
@@ -738,9 +1007,9 @@ def clock(ts: float) -> str:
 def plan(account: str, snap: dict, user: str, now: float, est5: float = 0.0, estW: float = 0.0) -> dict:
     """这个人此刻在这个号上能订什么：从当前窗口起、本周重置之前的每个 5 小时窗口（开始时刻按「每次重置立刻开下一个」推），
     各自最多还能订多少；本周还有多少没被任何人占（周预定和所有 5 小时预定折成的周额度加起来不能超过它）。
-    当前窗口最多订这个人此刻的绿（和别人共用、还没被占的那部分）；以后的窗口最多订 100% 减去这个窗口已经被订的。
+    当前窗口最多订这个人此刻的绿（和别人共用、还没被占的那部分）；以后的窗口最多订满额（cap，Pro 是 100%）减去这个窗口已经被订的。
     est5 / estW 是读数之后估出来的消耗（和预测拦截一样补上）。出问题抛 ValueError，原因写给人看。
-    weeks 是本周以后的几周（连本周最多 WEEKS 周），各自最多订 100% 减去那一周已经被订的。
+    weeks 是本周以后的几周（连本周最多 WEEKS 周），各自最多订满额减去那一周已经被订的。
     号到期（EXPIRES）以后才开始的周和窗口不列出来；当前窗口照样列；到期前开始、到期后才重置的那一周只算到到期时刻。
     没有 5 小时限额的号（WEEK_ONLY）没有窗口可订，只能周预定。不开放预定的号（NO_RESERVE）在这里拦下，下单也经过这里。"""
     if account in NO_RESERVE:
@@ -762,6 +1031,7 @@ def plan(account: str, snap: dict, user: str, now: float, est5: float = 0.0, est
     F = math.inf if week_only else rest({**five, "hold": sum(h["ff"] + h["fb"] for h in others)}, now, est5)
     W = rest({**week, "hold": sum(h["lock"] for h in others)}, now, estW)
     k = five_in_week(account)
+    cap = 100 * plan_scale(account)   # 一个窗口、一周的满额：所有号的 1% 都是 Pro 的 1%，Max 5x 每个窗口、每周最多订 500%
     sp = split(F, W, mine, k=k)
     week_free = max(0.0, W - mine["lock"])   # 本周还没被任何人占的（周百分点）
     cur = current_start(snap, now)
@@ -775,7 +1045,7 @@ def plan(account: str, snap: dict, user: str, now: float, est5: float = 0.0, est
                         if abs(s["start"] - t) < SAME:
                             booked += s["pct"]
                             mine_pct += s["pct"] if b["user"] == user else 0
-            top = sp["g"] if not wins else max(0.0, 100 - booked)
+            top = sp["g"] if not wins else max(0.0, cap - booked)
             wins.append({"start": t, "end": t + FIVE, "now": not wins, "started": cur is not None if not wins else False,
                          "max": max(0.0, min(top, week_free / k)), "mine": mine_pct})
             t += FIVE
@@ -793,9 +1063,9 @@ def plan(account: str, snap: dict, user: str, now: float, est5: float = 0.0, est
                         if abs(w["start"] - start) < WEEK / 2:
                             booked += w["pct"]
                             mine_pct += w["pct"] if b["user"] == user else 0
-            weeks.append({"start": start, "end": until, "max": max(0.0, 100 - booked), "mine": mine_pct})
+            weeks.append({"start": start, "end": until, "max": max(0.0, cap - booked), "mine": mine_pct})
     return {"windows": wins, "weeks": weeks, "weekMax": week_free, "weekReset": RW, "weekExpires": RW < week["resets_at"],
-            "split": sp, "five": None if week_only else F, "week": W,
+            "split": sp, "five": None if week_only else F, "week": W, "cap": cap,
             "lock": mine["lock"], "k": k, "ptsPerFive": pts_per_five(account), "weekOnly": week_only}
 
 

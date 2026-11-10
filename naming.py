@@ -6,6 +6,7 @@
   用户改成和 AI 一样的字也算用户起的。
 - AI 用会话里的 ccname（同目录的客户端，走人设卡接口的套接字，personas.handle 的 op=name 转到这里的 handle）：
   只能改自己所在的会话（认人照 personas._who），用户起的名字要加 --force 才覆盖，什么时候加由 AI 按用户的话来定（系统提示词 chat.VIEWER_NAME）；
+  用户要 AI 给别的会话改名走 ccgroup name（groups.py），同一套规矩（set_for），能改哪些会话照网页上这个用户的权限；
   名字宽度不超过 MAX_WIDTH 个半角（汉字、全角字符算两个，字母、数字、半角符号算一个），用户要了也一样，长了请用户自己在网页上改。
 - 写进记录要等 Claude 停下：CLI 内存里记着旧名字，正在干活时写进去以后可能被它写回旧的（和网页改名同一个顾虑，server.rename_in_log），
   所以先记成待写（pending），server.apply_names 等这一轮结束、没有后台任务和约好的叫醒（或者 CLI 已经收掉了）时再写，写完收掉 CLI。
@@ -107,16 +108,27 @@ def handle(req: dict, sid: str) -> str:
             if p.get("error"):
                 out += f"上次写的时候出错了：{p['error']}，查看器会接着再试。"
         return out + "\n"
-    name = _check(str(req["set"]))
-    if kind == "user" and not req.get("force"):
+    return set_for(sid, str(req["set"]), bool(req.get("force")), title)
+
+
+def set_for(sid: str, name: str, force: bool, title: str, other: bool = False) -> str:
+    """记下 AI 要起的名字（ccname set，和 ccgroup name 给别的会话改名，other）：title 是记录里最近的 custom-title。
+    用户起的名字不加 --force 不覆盖；不合规矩、不能覆盖都抛 HTTPException。"""
+    if broken:
+        raise HTTPException(503, broken)
+    name = _check(name)
+    kind, title = status(sid, title)
+    if kind == "user" and not force:
         raise HTTPException(409, f"现在的名字「{title}」是用户自己起的，不能覆盖；用户明确要你改的时候加 --force")
     with _lock:
         if name == title:
             if _state["pending"].pop(sid, None) is not None:
                 _save()
             return f"名字已经是「{name}」了，不用改。\n"
-        _state["pending"][sid] = {"name": name, "force": bool(req.get("force")), "ts": time.time()}
+        _state["pending"][sid] = {"name": name, "force": force, "ts": time.time(), **({"by": "other"} if other else {})}
         _save()
+    if other:
+        return f"好了：等那个会话这一轮结束、后台任务都停下以后，它的名字改成「{name}」（原来{'是「' + title + '」' if title else '没有名字'}）。\n"
     return f"好了：等这一轮结束、后台任务都停下以后，会话名改成「{name}」。\n"
 
 
@@ -142,6 +154,16 @@ def propose(sid: str, name: str) -> str:
         _state["pending"][sid] = {"name": name, "force": False, "ts": time.time(), "by": "summary"}
         _save()
     return ""
+
+
+def assign(sid: str, name: str):
+    """子会话（subsessions.py）开出来时定的名字：整段分叉会把父会话的名字记录一起复制过去，不换的话侧边栏里父子同名。
+    复制过去的那条算不上用户给子会话起的，所以照 --force 记成待写，等子会话停下照常写进记录、算 AI 起的（之后它自己、用户都能再改）。
+    名字不合规矩抛 HTTPException（ccsub 那边看到原因）。"""
+    name = _check(name)
+    with _lock:
+        _state["pending"][sid] = {"name": name, "force": True, "ts": time.time(), "by": "subsession"}
+        _save()
 
 
 def pending() -> dict[str, dict]:

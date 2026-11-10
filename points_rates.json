@@ -7,6 +7,11 @@
   "out": 133.3,
   "_拟合": "analysis/joint_fit.py：用 5 小时额度读数拟合，只用纯 Opus 的段（2128 段，涨幅合计 4895 个百分点，交叉验证均方根 1.62），按同期 5 小时 1% 合本周 0.1321 折成周限额，周限额 1% 按 14.74 点（价格以周限额为锚）"
  },
+ "claude-fable-5-2": {
+  "of": "claude-opus-5-5",
+  "ratio": 3,
+  "_说明": "暂定价（没有数据拟合）：四种 token 都按 Opus 5.5 的 3 倍收。参考：官方 API 价 Fable 5.2 每百万 token 输入 8、一小时写入 16、命中 0.2、输出 40 美元，Opus 5.5 是 4、8、0.2、20；套到典型一次请求（points.js 的 AVG_CALL，按一小时写入）Fable 是 Opus 的 1.60 倍"
+ },
  "claude-sonnet-5-5": {
   "of": "claude-opus-5-5",
   "ratio": 0.75,

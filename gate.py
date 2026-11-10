@@ -7,7 +7,11 @@
 代理地址里带着这个 CLI 的通行证（http://通行证:x@127.0.0.1:端口），CLI 连代理时放在 Proxy-Authorization 里，闸门据此认出是哪个驱动。
 去 anthropic.com 的连接：没带通行证的先回 407 要它带上；带了但认不出来（不知道是谁、没法拦）的一律不放；
 这个驱动已经被拦下的也不放，而且拦下的那一刻把它正连着 anthropic.com 的连接全掐断——请求走的是长连接，不掐断的话，
-下一次请求照样从老连接发出去。别的网站（工具里的 pip、git 之类）照常转发，不认通行证。
+下一次请求照样从老连接发出去。被钩子拦下时（预测拦截在 CLI 要发下一次请求之前叫停）换成「只收不发」（hold）：
+CLI 往往一边收着回复一边就执行已经收到的工具，执行前的钩子拦下时那条回复还在下发，它是额度还够时放出去的，
+立刻掐断只会让 CLI 记一条「Connection lost mid-response」、汇报里也照抄成连接中断。
+只收不发的连接上游回来的照收；CLI 再往外发一个字节（那就是新的一次请求）就整条掐断、这些字节不往上游转；上游 HOLD_IDLE 秒没再回数据（回复收完了）也关掉。
+别的网站（工具里的 pip、git 之类）照常转发，不认通行证。
 每个实例一个固定端口（实例端口 + 1000）：CLI 起的后台命令可能活得比 CLI 久、带着这个代理地址，实例重启后马上又是同一个端口。
 
 GPT 号（见 instance.py）的 CLI 不去 anthropic.com，去的是本机的翻译层（别名里写 http://127.0.0.1:翻译层端口），
@@ -56,7 +60,10 @@ LOCAL_GUARDED: set[int] = set()   # 本机这些端口也要认通行证（GPT �
 port: int | None = None             # 闸门在听的端口；None 是没起来（这时查看器不许拉起 CLI，见 chat.check_proxy）
 _drivers: dict = {}                 # 通行证 → 驱动：要有 gate_why()（被拦下时返回说明，否则空字符串）和 account
 _routes: dict[str, int] = {}        # 通行证 → 这个号的代理端口；CLI 收掉以后也不删
-_conns: dict[str, set] = {}         # 通行证 → 正连着 anthropic.com 的连接（客户端和上游两头的 writer）
+_conns: dict[str, dict] = {}        # 通行证 → {正连着 anthropic.com 的连接（客户端和上游两头的 writer）: {rx 上游最近一次回数据的时刻}}
+_held: set[str] = set()             # 只收不发的通行证（见开头的说明，hold）
+HOLD_IDLE = 10      # 只收不发的连接，上游这么多秒没再回数据就关掉：回复收完了；长回复中途停顿几秒（写长工具参数、思考）不算收完
+HOLD_MAX = 600      # 只收不发最多等这么久，再长的回复也掐断
 _bridges: dict[str, str] = {}       # 翻译层用的固定口令 → 哪个 GPT 号
 _bridge_links: dict[str, dict] = {}  # GPT 号 → 它的翻译层正开着的出网连接的进度（同 driver.links）
 _server: asyncio.Server | None = None
@@ -107,14 +114,57 @@ def register(token: str, driver):
 def forget(token: str):
     _drivers.pop(token, None)
     cut(token)
+    _held.discard(token)
+
+
+def _close(pair):
+    for w in pair:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def track(token: str, pair: tuple) -> dict:
+    """登记一条连着模型服务器的连接（客户端和上游两头的 writer）：拦下时 cut 掐断它、hold 等它收完。
+    返回它的状态，转发上游回来的数据时更新 rx（_drain 据此判断收完了没有）。设备标识中转、API 中转自己转发，也用它登记。"""
+    seen = {"rx": time.monotonic()}
+    _conns.setdefault(token, {})[pair] = seen
+    return seen
+
+
+def untrack(token: str, pair: tuple):
+    _conns.get(token, {}).pop(pair, None)
 
 
 def cut(token: str):
     """掐断这个通行证正连着 anthropic.com 的所有连接（要在事件循环里调）。"""
-    for pair in _conns.pop(token, set()):
-        for w in pair:
-            with contextlib.suppress(Exception):
-                w.close()
+    for pair in _conns.pop(token, {}):
+        _close(pair)
+
+
+def hold(token: str):
+    """这个通行证的连接改成只收不发（要在事件循环里调，见开头的说明）：新连接本来就由 gate_why 挡着，
+    这里管已经连着的——CLI 再发一个字节就掐断（_pipe 的 stop），正在下发的回复收完、上游闲了 HOLD_IDLE 秒就关（_drain）。"""
+    if token in _held:
+        return
+    _held.add(token)
+    if _conns.get(token):
+        asyncio.get_running_loop().create_task(_drain(token, time.monotonic()))
+
+
+def release(token: str):
+    """放开了（用户再发话、复核过了）：以后的连接照常收发。只收不发时留下的连接这时多半已经关了。"""
+    _held.discard(token)
+
+
+async def _drain(token: str, t0: float):
+    """只收不发的连接，上游闲下来（回复收完了）或者等满 HOLD_MAX 就关掉。"""
+    while token in _held and (pairs := _conns.get(token)):
+        now = time.monotonic()
+        for pair, seen in list(pairs.items()):
+            if now - seen["rx"] > HOLD_IDLE or now - t0 > HOLD_MAX:
+                pairs.pop(pair, None)
+                _close(pair)
+        await asyncio.sleep(0.5)
 
 
 def bridge_token(account: str) -> str:
@@ -152,11 +202,17 @@ async def _reply(writer: asyncio.StreamWriter, status: str, text: str, extra: st
 
 
 async def _pipe(r: asyncio.StreamReader, w: asyncio.StreamWriter, link: dict | None = None, mark: str = "",
-                meter: dict | None = None):
+                meter: dict | None = None, stop=None, seen: dict | None = None):
     """原样转发。link 是这条连接的进度，mark 是 rx（上游回来的）或 tx（发出去的）：每过一批数据记下时刻，
-    上游第一次回数据时进度改成 flow。meter 是这条连接的字节数（见开头「数字节」）。"""
+    上游第一次回数据时进度改成 flow。meter 是这条连接的字节数（见开头「数字节」）。
+    stop()（发出去那一头才给）为真时这批数据不转、整条关掉：只收不发的连接 CLI 又要发请求了（hold）。
+    seen（收回来那一头才给）记上游最近一次回数据的时刻，只收不发时据此判断回复收完了没有（_drain）。"""
     with contextlib.suppress(Exception):
         while data := await r.read(65536):
+            if stop is not None and stop():
+                break
+            if seen is not None:
+                seen["rx"] = time.monotonic()
             if link is not None:
                 link[mark] = time.monotonic()
                 if mark == "rx" and link["stage"] == "hello":
@@ -283,15 +339,17 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
                                       "why": f"代理 127.0.0.1:{up} 连接 {host} 时返回 {first}"}
                     return
                 link["stage"], link["t"] = "hello", time.monotonic()
+        stop = seen = None
         if guarded:
             pair = (writer, uw)
-            _conns.setdefault(token, set()).add(pair)
-        await asyncio.gather(_pipe(reader, uw, link, "tx", meter), _pipe(ur, writer, link, "rx", meter))
+            seen = track(token, pair)
+            stop = lambda: token in _held   # noqa: E731
+        await asyncio.gather(_pipe(reader, uw, link, "tx", meter, stop=stop), _pipe(ur, writer, link, "rx", meter, seen=seen))
     except Exception as e:   # 一条连接出错只关这一条，不能让闸门停掉
         print(f"网络闸门处理一条连接出错：{type(e).__name__}: {e}", flush=True)
     finally:
         if pair is not None:
-            _conns.get(token, set()).discard(pair)
+            untrack(token, pair)
         if links is not None:
             links.pop(key, None)
         if meter is not None:

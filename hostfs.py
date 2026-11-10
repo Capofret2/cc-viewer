@@ -93,6 +93,11 @@ class _Client:
                         break
                     msg, buf = json.loads(buf[4:4 + n]), buf[4 + n:]
                     fd = fds.pop(0) if msg.get("fd") and fds else None
+                    if msg.get("fd") and fd is None:
+                        # 那边交了描述符、这边没收到：本进程文件数用光时内核会把它丢掉（MSG_CTRUNC）。不能把空的当成打开好的文件交出去
+                        # （那样会在 io.open 里报一堆 TypeError），照文件用光报错
+                        msg = {"ok": False, "errno": errno.EMFILE, "file": msg.get("file"),
+                               "msg": "收不到小助手交回的文件描述符，多半是查看器的文件数用光了（看查看器的日志）"}
                     slot = self.pending.pop(msg.get("id"), None)
                     if slot:
                         slot[1], slot[2] = msg, fd

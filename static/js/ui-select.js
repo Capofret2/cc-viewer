@@ -15,6 +15,7 @@ export const UiSelect = {
     options: { type: Array, default: () => [] },
     placeholder: { type: String, default: '' },
     disabled: Boolean,
+    iconOnly: Boolean,   // 按钮上不写字（图标由外面的 class 画，aria-label 也写在外面）
   },
   emits: ['update:modelValue', 'change'],
   setup(props, { emit }) {
@@ -88,8 +89,8 @@ export const UiSelect = {
   template: `
     <button ref="btn" type="button" v-bind="$attrs" class="ui-select" :class="{ open, empty: !current }" :disabled="disabled"
             aria-haspopup="listbox" :aria-expanded="open" @click="toggle" @keydown="onKey">
-      <span class="ui-select-text">{{ current ? current.short || current.label : placeholder }}</span>
-      <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>
+      <template v-if="!iconOnly"><span class="ui-select-text">{{ current ? current.short || current.label : placeholder }}</span>
+      <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></template>
     </button>
     <!-- 进出的动画（样式里 html.simple 的 ui-pop） -->
     <Teleport to="body"><Transition name="ui-pop">

@@ -10,7 +10,7 @@ GPT 模型例外：表里写的是 GPT 号 5 小时额度的 1%，读的时候�
 import json
 from pathlib import Path
 
-from instance import API, GPT, GPT_SCALE, is_api_model, is_gpt_model, model_family
+from instance import API, GPT, GPT_SCALE, account_family, is_api_model, is_gpt_model, model_family
 
 FILE = Path(__file__).parent / "points_rates.json"
 KEYS = ("in", "cw", "cr", "out")
@@ -70,9 +70,32 @@ def sub_gpt(key: str) -> bool:
     return is_gpt_model(key) and "@account=" not in key
 
 
+# 换算好的单价表，收钱用的和算额度用的各一份：是 → ((文件修改时间, 大小), 表)。
+# platform_costs.quote 这类地方每次调用都要一份，一个会话几百次调用，每次重读文件、重新换算，总览冷算时要多花一秒多
+_tables: dict[bool, tuple[tuple[int, int], dict]] = {}
+
+
 def load(price: bool = False) -> dict[str, dict]:
     """{模型: {in, cw, cr, out}}。文件不在就是还没有单价；在却读不了、格式不对就报错，不能当成没有。
-    price 为真时是收钱用的单价（乘过 PRICE，GPT 模型再乘 GPT_PRICE）；算额度用不乘的。"""
+    price 为真时是收钱用的单价（乘过 PRICE，GPT 模型再乘 GPT_PRICE）；算额度用不乘的。
+    文件没变就给上次换算好的那份（改单价照旧不用重启），大家拿到的是同一个对象，只读不改；号的单价只在启动时读，不用算进依据。
+    先取依据再读文件：读的时候文件又变了，存下的依据就是旧的，下次自然对不上"""
+    price = bool(price)
+    try:
+        st = FILE.stat()
+    except FileNotFoundError:
+        return {}
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _tables.get(price)
+    if hit and hit[0] == key:
+        return hit[1]
+    table = _build(price)
+    _tables[price] = (key, table)
+    return table
+
+
+def _build(price: bool) -> dict[str, dict]:
+    """读文件换算出一份单价表，说明见 load"""
     try:
         raw = json.loads(FILE.read_text())
     except FileNotFoundError:
@@ -118,9 +141,11 @@ def load(price: bool = False) -> dict[str, dict]:
 
 
 def billing_model(model: str, account: str | None) -> str:
-    """只给统计用的模型名加账号后缀；发给上游的模型名和原始记录不改。"""
+    """只给统计用的模型名加账号后缀；发给上游的模型名和原始记录不改。
+    号自己配了单价表的（中转站），回包里不管是哪个模型都按这个号查价：表里没有的也带后缀，查出来就是没有单价，
+    不能按同名模型退回订阅号的单价（那样会按订阅表凑出一行，整本账报错）"""
     bare = (model or "").split('@account=')[0].split("[")[0]
-    if api_price(account, bare) is not None:
+    if api_price(account, bare) is not None or API.get(account, {}).get('rates'):
         return f"{bare}@account={account}"
     return model
 
@@ -130,21 +155,60 @@ def price_of(account: str | None) -> float:
     return PRICE * (GPT_PRICE if account in GPT else 1)
 
 
+# CLI 认的模型简称：号的设置里写的是 opus[1m] 这类，launch_model 照它带 --model，CLI 换成这一族的全名去请求。
+# 查单价一律经过下面的 rate，在这里认简称：续接也明确带简称，各处分别认的话，简称会漏到预测拦截（来回换号）、
+# 开子会话（报「模型 opus[1m] 不可用」）、会话冷热（估不出）好几处，一处处补总有漏的
+CLI_ALIASES = ("opus", "sonnet", "haiku", "fable")
+
+
 def rate(table: dict, model: str) -> dict | None:
-    """模型名后面可能带日期或 [1m]：取最长的前缀匹配，和前端 points.js 一样。"""
-    hits = [k for k in table if (model or "").startswith(k)]
+    """模型名后面可能带日期或 [1m]：取最长的前缀匹配，和前端 points.js 一样。
+    带号后缀的（billing_model）只在号自己的价里找，不拿前缀相同的订阅单价充数。
+    CLI 简称（opus[1m]）按这一族最新的全名查，表里没有这一族就是没有单价。"""
+    model = model or ""
+    tagged = "@account=" in model
+    hits = [k for k in table if model.startswith(k) and ("@account=" in k) == tagged]
+    if not hits and not tagged and (fam := model.split("[")[0]) in CLI_ALIASES:
+        names = [k for k in table if k.startswith(f"claude-{fam}-") and "@" not in k]
+        return table[max(names)] if names else None
     return table[max(hits, key=len)] if hits else None
 
 
+def _yuan_of(table: dict) -> float:
+    """这张表里一元合几点：带 yuan 的行（API 号的模型、号自己的价）都是同一个数（price 表乘过 PRICE），
+    订阅 GPT 那几行在不收钱的表里另除了 GPT_PRICE，不取。模型没有单价、只有平台实扣时按它换算。"""
+    for k, r in table.items():
+        if "yuan" in r and not sub_gpt(k):
+            return r["yuan"]
+    raise ValueError("单价表里没有按元计价的模型，换算不了平台实扣")
+
+
 def cost(table: dict, c: dict) -> float:
-    """一次调用（{model, use}）按这张单价表合多少点；没有单价的模型是 0。"""
+    """一次调用（{model, use}）按这张单价表合多少点；有平台实扣（charge_yuan）就按实扣，没有单价也照算；
+    既没有单价又没有实扣的是 0（这种调用 use 里记着 unpriced_calls，账本另记成「单价未知、等实扣」）。"""
     r = tiered(rate(table, c["model"]), c["use"])
-    if r and "charge_yuan" in c["use"]:
-        return c["use"]["charge_yuan"] * r["yuan"]
+    if "charge_yuan" in c["use"]:
+        return c["use"]["charge_yuan"] * (r["yuan"] if r and "yuan" in r else _yuan_of(table))
     if r and "@account=" in c["model"] and c["use"].get("cw1h", 0) and "cw1h" not in r and not r.get("estimate_only"):
         raise ValueError(f"{c['model']} 返回一小时缓存写入，但尚未配置对应价格，不能计费")
     return (sum(c["use"][k] * r[k] for k in KEYS)
             + c["use"].get("cw1h", 0) * r.get("cw1h", 0)) / 1e6 if r else 0.0
+
+
+def write_vs_read(model: str | None, account: str | None) -> int | None:
+    """按现行单价，同样多的 token 写入一次抵得上命中几次（取整）：拉起会话时填进分身还是子会话那段提示词（chat.VIEWER_SUB），
+    让 AI 掂量分身（每一步命中整段上下文）和子会话（要用的东西重新写一遍）哪个划算。号配了一小时写入价的按一小时算（分身、子会话都用一小时缓存）；
+    Claude 订阅号的单价表只有一种写入价，就用它。没传模型（照号的默认跑）时看这个号那一家的全部模型，算出来都一样才用；
+    查不到单价、对不上就是 None，那句话整句不写，不拿别的数凑。"""
+    table = load()
+    if model:
+        rows = [rate(table, billing_model(model, account))]
+    else:
+        fam = account_family(account)
+        rows = [r for k, r in table.items()
+                if (k.endswith(f"@account={account}") if account in API else "@" not in k and model_family(k) == fam)]
+    found = {round((r["cw"] + r.get("cw1h", 0)) / r["cr"]) for r in rows if r and r.get("cr")}
+    return found.pop() if len(found) == 1 else None
 
 
 def unpriced(model: str | None) -> str:

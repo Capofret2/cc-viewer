@@ -16,9 +16,12 @@
   --timeout 秒     最长跑多久，默认 2400
   --label 名字     任务名
 
+把活交出去默认用 ccsub 开分身或子会话（侧边栏里看得见、点得开、能接着追加需求，换模型用子会话的 --model）；
+ccagent 只留给写程序或脚本调用、批量提交、交出去以后过一阵再取，或者用户点名要用它。
 默认只对话、不碰文件。子代理是你的工具，它做的事由你负责。它看不到你的对话，要的材料都写进任务里，或者开放文件给它。
 它背后是一个完整的 Claude Code（--bypass 时带着 Claude Code 自己的系统提示），读不到运行它的那个系统用户的全局记忆和设置。
 花的是你自己的额度，算进发起它的这个会话的花费。等的时候进度写在标准错误；时间长的任务交给 Bash 的后台运行，做完再回来接着做。
+交上去以后凭查看器发的任务凭据等结果（只在这个进程的内存里）：查看器重启时会接着等几分钟，任务被打断就报「中断」，不会卡住。
 
 高级用法（批量、后台提交过后再取、取消、多轮对话、续接和分叉、写程序调用）：
   ccrun（提交、查询、等待、取消、号池）和包装 SDK ccviewer_sdk（接口和官方 claude_agent_sdk 一样），
@@ -34,6 +37,9 @@ import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+# 和 ccrun 一样：带着凭据等结果时，查看器重启的那几分钟里连不上不算失败
+RESTART_GRACE = 600
+BUSY = ("尚未启动", "正在关闭", "尚未确认", "没确认就断开")
 
 
 def request(req):
@@ -105,10 +111,23 @@ def build(a, prompt):
     return task
 
 
-def wait(jid):
-    shown, t0 = None, time.time()
+def wait(jid, token=None):
+    shown, t0, down = None, time.time(), None
     while True:
-        r = request({"op": "status", "id": jid})
+        try:
+            r = request({"op": "status", "id": jid, **({"token": token} if token else {})})
+        except (OSError, RuntimeError) as e:
+            if not token or not (isinstance(e, OSError) or any(w in str(e) for w in BUSY)):
+                raise
+            down = down or time.time()
+            if time.time() - down > RESTART_GRACE:
+                raise RuntimeError(f"查看器 {RESTART_GRACE // 60} 分钟都没有恢复（{e}）；任务 {jid} 的结果没取到") from None
+            if shown != "连不上":
+                print(f"ccagent：查看器暂时连不上，可能在重启，最多再等 {RESTART_GRACE // 60} 分钟", file=sys.stderr, flush=True)
+                shown = "连不上"
+            time.sleep(5)
+            continue
+        down = None
         if r["state"] != shown:
             shown = r["state"]
             print(f"ccagent：{ {'queued': '排队', 'checking': '挑号', 'running': '在做', 'completed': '做完了'}.get(shown, shown) }"
@@ -136,7 +155,7 @@ def main():
     p.add_argument("--timeout", type=int, default=2400)
     p.add_argument("--label")
     a = p.parse_args()
-    jid = None
+    jid = token = None
     try:
         if a.task == ["models"] and not a.file:
             show_models()
@@ -154,9 +173,9 @@ def main():
         if a.cwd and not a.bypass:
             p.error("--cwd 只在 --bypass 时用；--read、--write 时工作目录就是那几个文件所在的目录")
         r = request({"op": "submit", "task": build(a, prompt)})
-        jid = r["id"]
+        jid, token = r["id"], r.pop("token", None)   # 凭据只留在内存里
         if r["state"] not in TERMINAL:
-            r = wait(jid)
+            r = wait(jid, token)
         jid = None
         text = (r.get("result") or {}).get("result")
         if r["state"] == "completed" and not (r.get("result") or {}).get("is_error"):
@@ -169,7 +188,7 @@ def main():
     except KeyboardInterrupt:
         if jid:
             try:
-                request({"op": "cancel", "id": jid})
+                request({"op": "cancel", "id": jid, **({"token": token} if token else {})})
                 print("ccagent：已取消", file=sys.stderr)
             except (OSError, ValueError, RuntimeError):
                 print(f"ccagent：取消没成，任务编号 {jid}，可以用 ccrun cancel 再取消", file=sys.stderr)

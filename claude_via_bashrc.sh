@@ -11,6 +11,15 @@
 # 没有闸门时（开窗服务）用 CC_VIEWER_PROXY：配了代理时这个号的代理，同样在 .bashrc 之后换上；没配（打开了 allow_direct）就不给，直连。
 # 没有同名别名时直接运行 claude，配置目录由查看器经 CLAUDE_CONFIG_DIR 给（instance.json 的 accounts）。
 # CC_VIEWER_CWD：查看器经 sudo 换了用户来拉起时（claude_as_user.sh），它自己进不去会话的工作目录，由这里换好身份以后再切。
+# 查看器作为系统服务跑在服务组 ccstack.slice 里时，会话和会话里跑的命令也在这个组里：
+# 查看器、翻译层、代理是 OOMScoreAdjust=-900，这里把 CLI 调回 +300、nice 10（普通用户能往上调），
+# 组里内存撑满时内核先杀会话里最大的进程、不杀查看器，会话把 CPU 跑满时查看器优先。不在这个组里（原来的部署、开窗服务）就什么都不动
+case "$(cat /proc/self/cgroup 2>/dev/null)" in
+    */ccstack.slice/*)
+        echo 300 > /proc/self/oom_score_adj 2>/dev/null || echo "没能调高 oom_score_adj，照常启动" >&2
+        renice -n 10 -p $$ >/dev/null 2>&1 || echo "没能调低优先级，照常启动" >&2
+        ;;
+esac
 if [ -n "${CC_VIEWER_CWD:-}" ]; then
     cd -- "$CC_VIEWER_CWD" || { echo "进不去工作目录：$CC_VIEWER_CWD" >&2; exit 1; }
     unset CC_VIEWER_CWD
@@ -27,6 +36,9 @@ esac
 SETSID=setsid
 [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && SETSID=
 exec $SETSID bash +m -i -c '
+# 会话里的 CLI 和它跑的命令用洛杉矶时区：查看器自己按 TZ=Asia/Shanghai 跑（服务定义里给的），
+# .bashrc 读完之后在这里换掉，所以环境信息里的今天日期、命令里的 date 都是洛杉矶的；系统提示里交代了跟用户说时间要用 UTC+8（chat.VIEWER_TIME）
+export TZ=America/Los_Angeles
 # 代理先换好再分路：远端号也要经闸门（远端分支要是在换代理之前就启动 CLI，请求和会话里工具的上网都会绕开闸门）
 if [ -n "$CC_VIEWER_GATE" ]; then
     export http_proxy=$CC_VIEWER_GATE https_proxy=$CC_VIEWER_GATE HTTP_PROXY=$CC_VIEWER_GATE HTTPS_PROXY=$CC_VIEWER_GATE

@@ -24,6 +24,53 @@
     --reserved: #6ea6ec;
   }
 }
+/* 本轮额度：灰色用量块靠编号和列表对应，剩余固定绿，选中蓝，不为会话生成一整圈近似颜色。 */
+.picker.round-panel { --round-selected: #2a78d6; --round-left: #1baf7a; --round-used: #c4c9d0;
+  width: min(480px, 94vw); display: flex; flex-direction: column; gap: 10px; min-height: 210px; }
+.round-panel .info-head { flex-wrap: wrap; }
+.round-panel .info-head strong { margin-right: auto; }
+.round-panel .head-btns { margin-left: auto; }
+.round-body { overflow-y: auto; min-height: 100px; transition: opacity .18s ease; }
+.round-body.busy { opacity: .5; }
+.round-note { margin: 6px 0; color: var(--muted); font-size: 12px; text-align: center; }
+/* 号主的两样设置（接受他人预定、折扣）：饼图下面、「预定额度」上面，不滚动 */
+.round-owner { flex: none; overflow: visible; }
+.round-pie { display: block; width: min(240px, 100%); height: auto; margin: 12px auto; }
+.round-slice { fill: var(--round-used); stroke: var(--panel); stroke-width: 2; stroke-linejoin: round; cursor: pointer;
+  transition: fill .18s ease; }
+.round-slice.remaining { fill: var(--round-left); }
+.round-slice.on:not(.remaining) { fill: var(--round-selected); }
+.round-label { fill: var(--text); text-anchor: middle; dominant-baseline: middle; font-size: 11px; font-weight: 600;
+  paint-order: stroke; stroke: var(--panel); stroke-width: 3; stroke-linejoin: round; pointer-events: none; }
+.round-read { min-height: 24px; text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+.round-legend { display: grid; margin: 10px 0; gap: 2px; }
+.round-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  width: 100%; min-height: 40px; border: 0; background: transparent; text-align: left; padding: 8px;
+  transition: background .18s ease; }
+.round-row.on, .round-row:hover { background: var(--fill-hi); }
+.round-row:focus-visible { outline: 2px solid var(--round-selected); outline-offset: -2px; }
+.round-name { overflow-wrap: anywhere; }
+.round-row b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.round-key { display: grid; place-items: center; border-radius: 50%; width: 24px; height: 24px; background: var(--round-used);
+  color: #1f2328; font-size: 11px; }
+.round-key.remaining { background: var(--round-left); }
+.round-mask.round-pop-enter-active, .round-mask.round-pop-leave-active { transition: opacity .18s ease; }
+.round-pop-leave-active .round-panel { transition: transform .18s ease; }
+.round-mask.round-pop-enter-from, .round-mask.round-pop-leave-to { opacity: 0; }
+.round-pop-leave-to .round-panel { transform: scale(.96) translateY(8px); }
+@media (prefers-color-scheme: dark) {
+  .round-panel { --round-selected: #3987e5; --round-left: #199e70; --round-used: #77818e; }
+}
+@media (forced-colors: active) {
+  .round-slice { fill: Canvas; stroke: CanvasText; }
+  .round-slice.on { fill: Highlight; }
+  .round-label { fill: CanvasText; stroke: Canvas; }
+  .round-key { border: 1px solid CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-panel, .round-mask, .round-mask > .round-panel, .round-row, .round-slice, .round-body { animation: none !important; transition: none !important; }
+}
+
 * { box-sizing: border-box; }
 /* Vue 挂起来之前先藏着，不然模板里那几个弹窗会被浏览器照原样画出来闪一下。
    #app 自己带 display，ID 的优先级压过属性选择器，所以这里必须连 #app 一起写 */
@@ -46,6 +93,13 @@ html.kb-freeze #app { height: var(--app-h); }
 /* 手机上点输入框（app.js 的 kb-lift）：主界面的高度由脚本写死，动画期间只动输入框那几样的 transform，
    推到位再一次性改高度；body 照旧按视口裁，主界面比视口高的那一会儿被输入法盖住的那截裁掉 */
 html.kb-lift #app { height: var(--app-h); }
+/* 手机 Chrome 点到可交互元素时自己画的蓝色半透明方块不要：按下的反馈由点按水波（ripple.js）和振动（util.js 的 buzz）给 */
+* { -webkit-tap-highlight-color: transparent; }
+/* 点按水波（ripple.js）：画在整页最上面单独一层里（不插进按钮，免得打乱按钮里按位置选的规则），每帧贴着按钮的位置、圆角裁出一块，
+   里面一个灰色圆从按下的点放大到铺满再淡出；不挡点击 */
+.tap-ripple-layer { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+.tap-ripple { position: fixed; overflow: hidden; pointer-events: none; }
+.tap-ripple > i { position: absolute; border-radius: 50%; background: color-mix(in srgb, var(--text) 12%, transparent); transform: scale(0); }
 button {
   font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line);
   border-radius: 6px; padding: 2px 10px; cursor: pointer;
@@ -82,7 +136,8 @@ pre code { display: block; min-width: 0; max-width: 100%; overflow-wrap: anywher
 small { color: var(--muted); }
 
 /* 底部标签页（设置里开了才有，位置见后面「底部标签页」那段）：标签页是药丸，上边框不画、只留透明的下边框 */
-.tabbar { order: 2; display: flex; align-items: flex-start; gap: 4px; border-top: 1px solid transparent; }
+/* 标签页连同加号整排居中；放不下时 .tabs 缩到剩下的宽度、自己横着滚，从最左边的标签页开始，不会被居中裁掉左边 */
+.tabbar { order: 2; display: flex; align-items: flex-start; justify-content: center; gap: 4px; border-top: 1px solid transparent; }
 .tabs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; overflow-x: auto; }
 /* 加号：一个和关闭叉号差不多大的 + */
 .tab-new { flex: none; display: flex; align-items: center; border-top: none; }
@@ -106,7 +161,6 @@ small { color: var(--muted); }
 /* 手机上长按标签页弹菜单：不让浏览器选字、弹自己的长按菜单 */
 .tab { display: flex; align-items: center; gap: 6px; max-width: 240px; border-top: none; white-space: nowrap;
        user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.tab.on { font-weight: 600; }
 /* 文字和小圆点按字形中心对齐，不靠写死的像素：各字体在行框里偏上偏下不一样（有的电脑上偏下，测试浏览器里偏上）。
    小圆点在文字那一行里，按基线往上抬：汉字的字身框是基线下 0.12em 到基线上 0.88em，中心在基线上 0.38em 左右，
    圆点中心放在基线上 0.37em（大写字母的中心约 0.36em，也差不多）。基线和 em 都是当前字体自己的，所有浏览器都认 */
@@ -121,7 +175,6 @@ small { color: var(--muted); }
 /* 会话文件在：跟着主题色走（不是表示成功的状态色） */
 .dot.live { background: var(--me-strong); }
 .dot.gone { background: var(--err); }
-.badge { background: var(--accent); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; }
 
 /* 看板：外壳不占位，两半各自成为 #app 的一行，用 order 排开。上看板没有实体，只剩几颗圆按钮浮在对话上面（见后面「上看板」那段）；
    下看板（账号额度、模型、权限、上下文这些小标签）搬进正在看的会话输入框底下那一排（见后面「小标签那一排」），没有那一排时留在原处。
@@ -238,9 +291,6 @@ small { color: var(--muted); }
 .rdot.corner { position: absolute; top: 7px; right: 7px; margin: 0; }
 .side-round { position: relative; }
 /* 全部会话卡片上的所属用户那一行；「私有」是管理员才看得到的别人的私有会话 */
-.card-owner { color: var(--muted); }
-.card-owner .lock { margin-right: 4px; padding: 0 4px; border-radius: 4px; font-size: 11px; color: var(--err);
-                    box-shadow: inset 0 0 0 1px var(--err); }
 /* 账本和用户管理两个弹窗 */
 .picker.ledger { width: min(560px, 94vw); }
 /* 预定额度的面板（reserve.js）：窗口一行一个，时间、上限、输入框三格；整块中间部分滚动，标题和付款那行固定 */
@@ -355,7 +405,7 @@ small { color: var(--muted); }
 .fresh-cwd .env-pill { flex: none; }
 .fresh-cwd .cwd-pill { flex: 1; min-width: 0; font-family: var(--mono); }
 .pc-default { font-size: 12px; color: var(--ok); }
-.pc-preview { margin: 0; padding: 8px 10px; max-height: 260px; overflow-y: auto; border-radius: 8px; background: var(--bg);
+.pc-preview { margin: 0; padding: 10px 14px; max-height: 260px; overflow-y: auto; border-radius: 14px; background: var(--fill);
               font: 13px/1.6 inherit; font-family: inherit; white-space: pre-wrap; word-break: break-word; }
 .pc-form { font-size: 13px; }
 .pc-form label { display: flex; align-items: center; gap: 8px; }
@@ -368,7 +418,7 @@ small { color: var(--muted); }
 .pc-form small.warn, .pc-sub.warn { color: var(--warn-y); }
 /* 钩子一行一个：上面一排是时机、类型、匹配和删除，下面是文字（加随机句子）或命令和超时 */
 .pc-hooks { display: flex; flex-direction: column; gap: 6px; }
-.pc-hook { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.pc-hook { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 18px; }
 .pc-hook-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pc-hook-head input { flex: 1 1 10em; min-width: 0; }
 .pc-form .pc-hook textarea { min-height: 60px; }
@@ -390,7 +440,7 @@ small { color: var(--muted); }
 .dev-form input { flex: 1; min-width: 0; }
 .dev-confirm p { margin: 0; }
 .dev-confirm label { display: flex; align-items: flex-start; gap: 6px; color: var(--muted); }
-.dev-form-btns { display: flex; gap: 8px; }
+.dev-form-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .dev-info .info-row b { width: 72px; }
 .dev-hist { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .dev-hist li { display: flex; flex-direction: column; font-size: 12px; }
@@ -399,7 +449,7 @@ small { color: var(--muted); }
 .dev-empty { padding: 18px 8px; color: var(--muted); text-align: center; font-size: 13px; }
 .dev-removal { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 8px; background: var(--bg); font-size: 13px; }
 .dev-removal p { margin: 0; }
-.dev-removal .mini { align-self: flex-end; }
+.dev-removal .ico-btn { align-self: flex-end; }
 .dev-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .dev-add { padding: 6px 16px; font-weight: 600; color: #fff; background: var(--accent); border-color: var(--accent); }
 .dev-add:disabled { opacity: 0.5; }
@@ -642,6 +692,17 @@ small { color: var(--muted); }
 .ctx-line .ctx-trail { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-line b { color: var(--text); }
 .ctx-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+/* 花费视角：派出去的任务（ctx-ring.js 的 runs）摆在悬停说明和灰字之间，只在有的时候多出这一行 */
+.ctx-map.has-runs { grid-template-areas: "crumbs crumbs" "ring list" "line line" "runs runs" "note note"; }
+.ctx-runs { grid-area: runs; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px; background: var(--bg); font-size: 12px; }
+.ctx-runs-head { margin: 0 0 2px; color: var(--muted); line-height: 1.5; }
+.ctx-runs-head b { color: var(--text); font-variant-numeric: tabular-nums; }
+.ctx-run { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; align-items: baseline; gap: 2px 8px; }
+.ctx-run .ctx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-run small { color: var(--muted); font-size: 11px; }
+.ctx-run b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.ctx-run .ctx-run-label { grid-column: 1 / -1; margin-top: -2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-runs .error { margin: 0; }
 /* 切换、总数、会话信息入口那一行：悬停卡片里放在最底下（foot），和上面的图之间不画线（用户反馈去掉）；会话信息弹窗里在图上面 */
 .ctx-views-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .ctx-views-box.foot { flex-direction: column-reverse; }
@@ -673,26 +734,19 @@ small { color: var(--muted); }
 /* 彩色那种里 OpenAI 的「官方色」就是黑：写死 #000 的话深色模式下黑底黑标看不见，改用正文的字色，
    浅色模式下照旧近黑、深色模式下是白的。样式里的 fill 压得过 acct-tag.js 写在 path 上的 fill 属性 */
 .acct-tag svg.fam-gpt:not(.mono) path { fill: var(--text); }
-/* 看板上的提醒色：上下文用多了、当前号额度剩得少了，字变黄、橙、红，最严重的一档红色呼吸（分档见 chat.js、quota.js）。
-   只给字上色，有颜色时稍微加粗；黄色用深一点的，白底上要看得清。呼吸只动字的透明度，小标签的边框不跟着闪 */
+/* 看板上的提醒色：上下文用多了、当前号额度剩得少了，字变黄、橙、红（分档见 chat.js、quota.js）。
+   只给字上色，有颜色时稍微加粗；黄色用深一点的，白底上要看得清。
+   最严重那一档（warn-pulse）和普通红色一样不动，不呼吸闪烁 */
 .warn-y { color: var(--warn-y); font-weight: 600; }
 .warn-o { color: var(--warn-o); font-weight: 600; }
 .warn-r { color: var(--warn-r); font-weight: 600; }
 /* 流量面板里某个小时传得特别多的会话 */
 .traffic-alert .label > span, .traffic-alert b { color: var(--warn-r); }
-.warn-pulse { animation: warn-breathe 1.6s ease-in-out infinite; }
 /* 字变色时小标签的边框也跟着变：只换颜色、还是 1px 细线，不加粗，免得看成选中了。
    展开或悬停时不管它，照旧是原来的绿框（账号标签是 2px 粗绿框），一眼分得清哪个是打开着的 */
 .bar .dd:not(.on, :hover) > .chip:has(.warn-y) { box-shadow: inset 0 0 0 1px var(--warn-y); }
 .bar .dd:not(.on, :hover) > .chip:has(.warn-o) { box-shadow: inset 0 0 0 1px var(--warn-o); }
 .bar .dd:not(.on, :hover) > .chip:has(.warn-r) { box-shadow: inset 0 0 0 1px var(--warn-r); }
-/* 最严重那一档边框跟着字一起呼吸：同样的节奏，最暗时也是三成。
-   边框画在叠在上面的一层上、只动这一层的透明度：直接动阴影的颜色每一帧都要重画，手机上一直露着就一直占着 CPU（不然手机卡） */
-.bar .dd:not(.on, :hover) > .chip:has(.warn-pulse) { position: relative; box-shadow: none; }
-.bar .dd:not(.on, :hover) > .chip:has(.warn-pulse)::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  box-shadow: inset 0 0 0 1px var(--warn-r); animation: warn-edge-breathe 1.6s ease-in-out infinite; }
-@keyframes warn-edge-breathe { 50% { opacity: 0.3; } }
-@keyframes warn-breathe { 50% { opacity: 0.3; } }
 /* 字在外形里按字形居中，不按行框：字形在行框里偏上还是偏下随字体变。
    认识 text-box 的浏览器把行裁成大写字母顶到基线那一段（下看板留在原处时的小标签本身是定高、上下居中的，只裁不补）；
    不认识的浏览器：glyph.js 在页面里按这几处实际的字号、行高排一行字，量出字形中心偏离行框中心多少像素
@@ -762,8 +816,8 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .acct-table .acct-name, .fresh-acct .acct-name { display: inline-flex; align-items: center; }
 /* 百分比单独一格，不能被拉满整列（不然权威读数的淡底跟着变宽），贴左 */
 .acct-table .q-bar-pct, .acct-table .acct-row > b { justify-self: start; }
-/* 百分比后面的「in 2h13m」：多久后重置，灰色小字，和百分比隔开一个空格宽 */
-.q-in { margin-left: calc(0.4em - var(--gap, 0px)); font-size: 11px; font-weight: normal; color: var(--muted); }
+/* 百分比后面的「in 2h 13m」：多久后重置，灰色小字，和百分比隔开一个空格宽；两个单位中间的空格不折行 */
+.q-in { margin-left: calc(0.4em - var(--gap, 0px)); font-size: 11px; font-weight: normal; color: var(--muted); white-space: nowrap; }
 /* 账号行是按钮，带 1px 透明边框，表头左右多让 1px 才和下面各列对齐 */
 .acct-head { padding: 0 9px 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line);
              font-size: 12px; font-weight: 600; color: var(--muted); }
@@ -778,6 +832,13 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .acct-note { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; color: var(--muted); font-size: 12px; }
 .acct-note span { font-family: var(--mono); flex: none; }
 .acct-note small { text-align: right; white-space: normal; }
+/* 服务器热重读配置以后新冒出来的号、能不能用变了的号（sessions.js 的 arrived）：那一行淡入、从上面滑下来一点，主题色底慢慢褪掉 */
+.acct-arrive { animation: acct-arrive 0.9s ease-out; }
+@keyframes acct-arrive {
+  from { opacity: 0; transform: translateY(-4px); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  40% { opacity: 1; transform: none; }
+  to { background: transparent; }
+}
 /* 「另有 N 个号用不了」「另有 N 个号待重置」：看板账号卡片里小一号、贴着表（新会话账号表照 .acct-more 原样） */
 .acct-panel :is(.acct-dead, .acct-wait) { margin: 2px 0 0; font-size: 12px; }
 .acct-panel :is(.acct-dead, .acct-wait) svg { width: 12px; height: 12px; }
@@ -786,6 +847,7 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .q-ok { color: #2e9e5b; }
 .q-mid { color: #c79a1e; }
 .q-low { color: #d0453a; }
+.q-own { color: #2f6fd0; }   /* 本周那格写自己订的「订x%」（quota.js 的 own） */
 /* 权威读数（/usage、状态栏、限额事件，或由它们直接算出来的）的百分比：垫一层同色的淡底，像个小徽章；
    按拟合比例算出来的不垫。不加符号（不要勾之类的） */
 .q-auth { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, currentColor 12%, transparent); }
@@ -801,6 +863,11 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
    绿圆头两侧不会露出底色；它多出来的这截用左内边距补上，右端还在原来的位置 */
 /* 底槽用实心浅灰，不描边：描边在 125% 这类缩放下上下两条取整不一样，绿的盖住一条、露出另一条，看着就不居中 */
 .q-bar { --r: 5px; background: var(--line); box-shadow: none; }
+/* 套餐比 Pro 大的号（Max 5x 满额 500%）血条只画剩余所在的那层，下面还有满层时没填满的底槽换成浅绿，表示下面还有；
+   只剩最后一层时回到灰（quota.js 的 layer、view.more）。底色跟着变要有过渡。账号卡片不用这个，画几根细线（见 .q-lines） */
+.q-bar { transition: background-color 0.3s ease; }
+.q-bar.q-more { background: color-mix(in srgb, #2e9e5b 42%, var(--panel)); }
+@media (prefers-reduced-motion: reduce) { .q-bar { transition: none; } }
 /* 还能用的分几段（quota.js 的 QuotaSegs）：绿的大家共用；自己预定的是蓝的，周预定深蓝，5 小时预定浅一点、
    在更浅的蓝和浅蓝之间呼吸（这个窗口不用就没了）。最右边那段带圆头 */
 .q-bar .q-seg { position: relative; z-index: 1; }
@@ -817,13 +884,18 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .q-bar .q-blue-5::before { animation: none; } }
 /* 本周那格：剩的里面有多少是自己订下的，只给自己看，深蓝小字 */
 .q-mine { margin-left: 3px; font-size: 10.5px; font-weight: normal; color: #2f6fd0; }
-/* 淡红那截和血条一样高，右端的圆头由 clip-path 裁出来。颜色是低档那个红（#d0453a）冲淡的不透明色：
+/* 淡红那截和血条一样高，右端的圆头用 border-radius 画，和绿血、底槽一样做抗锯齿（不用 clip-path 裁，clip-path 按整像素裁：
+   血条落在半个物理像素上时，上沿或下沿那一排整排被裁掉，露出底槽，多管血时是一条浅绿，旁边绿圆头还多出一排深绿）。颜色是低档那个红（#d0453a）冲淡的不透明色：
    半透明的红叠在灰底槽上会发灰发脏。伸到血条最右边时放不下就让它自己缩（绿的不缩） */
 .q-bar .q-recent { flex: 0 1 auto; background: #f2aba5;
                    box-sizing: content-box; margin-left: calc(-1 * var(--r)); padding-left: var(--r);
-                   clip-path: inset(0 round 0 999px 999px 0); animation: q-recent-breathe 2.4s ease-in-out infinite; }
-@keyframes q-recent-breathe { 50% { opacity: 0; } }   /* 最暗时完全透明 */
-@media (prefers-reduced-motion: reduce) { .q-bar .q-recent { animation: none; } }
+                   border-radius: 0 999px 999px 0; position: relative; }
+/* 呼吸不再让整段变透明：以前透明到露出底槽，底槽是灰的还好，套餐更大的号底槽是浅绿（q-more），淡红叠浅绿混成土黄。
+   改成整段一直是实心淡红，上面叠一层更浅的实心粉红只动它的透明度（只动透明度，手机上不卡），两种底槽上看起来一样 */
+.q-bar .q-recent::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: #fbe4e1; opacity: 0;
+                          animation: q-recent-breathe 2.4s ease-in-out infinite; }
+@keyframes q-recent-breathe { 50% { opacity: 1; } }   /* 最浅时是更浅的粉红，不露出底槽 */
+@media (prefers-reduced-motion: reduce) { .q-bar .q-recent::after { animation: none; } }
 .q-week-out { color: var(--muted); }
 /* 本周用完的号：号名后面一句灰字「本周用完了，几时重置」占满这一行剩下的列，别的格子都不画 */
 :is(.acct-table, .acct-body) > .acct-row > .acct-week-out { grid-column: 2 / -1; }
@@ -896,11 +968,17 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
   box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.22);
   transition: padding-bottom 0.18s ease;
 }
-.composer:focus-within { border-color: var(--me-strong); }
 /* 按钮和文字互相让：文字占满整宽，按钮浮在右下角，上面几行照样从按钮头顶走过去；
    最后几行伸进按钮那一块时（chat.js 的 fitButtons 量），底下让出一排按钮的高度，按钮落到文字下面 */
 .composer-btns { position: absolute; right: var(--pad); bottom: var(--pad); display: flex; gap: 8px; }
 .composer.drop { padding-bottom: calc(var(--pad) * 2 + 36px); }
+/* 手机上按钮这一排四周垫一圈死区：点语音键点偏了落在这圈透明的区域上，
+   不会点进输入框弹出键盘；index.html 里这一排的 mousedown.self.prevent 让点在这圈上也不抢焦点，键盘开着时照旧开着。
+   这一排自成一层（z-index: 0），这圈垫在按钮底下（-1），不挡按钮自己；右边、底下只往外扩到外框内边距以内 */
+@media (hover: none) {
+  .composer-btns { z-index: 0; }
+  .composer-btns::before { content: ""; position: absolute; inset: -21px -9px -9px -27px; z-index: -1; }
+}
 @media (prefers-reduced-motion: reduce) { .composer { transition: none; } }
 /* min-height 和按钮一样高：只有一行时文字正好居中，不会上面空一截。
    右边伸进外框的内边距、只离边框 4px，再用同样多的右内边距把文字挪回原处：
@@ -909,14 +987,19 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
                      margin-right: calc(4px - var(--side)); border: none; outline: none; padding: 7px calc(var(--side) - 4px) 7px 0;
                      background: none; color: inherit; font: inherit; line-height: 1.5; }
 /* 缓存失效提醒顶替输入框空着时的提示（见 index.html）：原生提示的字透明，叠在上面的一行灰字照着输入框的内边距、行高排，
-   正好落在原生提示的位置；「已失效」和金额用计费的红色。不占排版的位置（绝对定位，以前跟在输入框后面占一行，负外边距抵不掉行距，
+   正好落在原生提示的位置；打头的金额用计费的红色。不占排版的位置（绝对定位，以前跟在输入框后面占一行，负外边距抵不掉行距，
    输入框高出 8px）：输入框空着时文字区只有一行、是最后一行，所以贴着外框的下内边距（--pad）放，左边和文字区对齐、右边到按钮左边 8px 为止
    （--hint-left、--hint-w 由 chat.js 的 fitButtons 量），放不下截成省略号。这句提示不参与「按钮要不要让到文字下面」的判断，不然它一长输入框就高出一行 */
 .composer textarea.cache-ph::placeholder { color: transparent; }
 .composer .cache-hint { position: absolute; left: var(--hint-left, var(--side)); bottom: var(--pad); width: var(--hint-w, 60%);
                         box-sizing: border-box; height: 36px; padding: 7px 0; line-height: 1.5; color: var(--muted); pointer-events: none;
                         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer .cache-hint em { font-style: normal; color: var(--paid); }
+.composer .cache-hint em { font-style: normal; color: var(--me-strong); }
+/* 输入框打的字、空着时的提示和缓存提醒按汉字的墨迹居中：按行高居中时汉字偏上，一台手机上约 1.2px、测试浏览器里 2px
+   （按墨迹量；原来上下 7px 加一行 21px 只有 35px，比 36px 的最小高度还差 1px，也跟着偏上）。
+   textarea 里 text-box 只裁第一行顶上、不裁最后一行底下（量过，按内容定高时多出 11px），所以不用它：
+   chat.js 的 cjkNudge 用 glyph.js 的探针按这台设备上实际用的字体量字比行框中线高多少（--cjk-nudge），上边多垫、下边少垫这么多，一行照旧 36px */
+.composer textarea, .composer .cache-hint { padding-top: calc(7.5px + var(--cjk-nudge, 0px)); padding-bottom: calc(7.5px - var(--cjk-nudge, 0px)); }
 /* 打「/」开头时的指令卡片（chat.js 的 cmdMenu）：看上去像输入框底下垫着一颗一样大的灰色药丸，往上长高了。
    和输入框一样宽、一样的圆角、一样的阴影（box-shadow 照抄输入框的，新会话页那种带主题色的也一样），下沿藏在输入框后面（落在输入框半高处，
    底下的圆角和阴影都被输入框盖住）。要让它垫在输入框「后面」，输入框的白底另画在一层 ::before 上（z-index -1），卡片在 -2：
@@ -928,7 +1011,8 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
                       padding: 8px 8px calc(var(--composer-h, 56px) / 2 + 8px); border-radius: inherit;
                       /* 下面两个角是直角：两边是竖直的直线，一直落到输入框半高处，正好和输入框两头的半圆相切（                         以前下角也是大圆角，卡片在输入框顶上往里收了一下，看着像两颗药丸叠着） */
                       border-bottom-left-radius: 0; border-bottom-right-radius: 0;
-                      background: var(--code); box-shadow: inherit; }
+                      background: var(--code); box-shadow: inherit; scrollbar-width: none; }   /* 不显示滚动条，照样能滚 */
+.composer .cmd-card::-webkit-scrollbar { display: none; }
 .cmd-item { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; padding: 6px 10px; border: none; border-radius: 12px;
             background: none; text-align: left; font: inherit; font-size: 13px; color: var(--text); cursor: pointer; }
 .cmd-item:hover { background: var(--fill-hi); }
@@ -940,6 +1024,19 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .composer .cmd-card.todo-note { flex-direction: row; align-items: flex-start; gap: 4px; }
 .todo-note p { flex: 1; min-width: 0; margin: 0; padding: 6px 10px; white-space: pre-wrap; word-break: break-word;
                font-size: 13px; line-height: 1.55; color: var(--muted); }
+/* 语音输入的状态卡片（index.html 的 voice-card）：和指令卡片同一张，只有一行字。连接中橙红、能说话了主题绿、收尾时退回卡片原来的灰，
+   底色渐变过去；只换字、高度不变，cardGrow 不再长一遍 */
+.composer .cmd-card.voice-card { background: var(--warn-o); color: #fff; transition: background-color 0.25s, color 0.25s; }
+.composer .voice-card.live { background: var(--me-strong); }
+.composer .voice-card.closing { background: var(--code); color: var(--muted); }
+.voice-card p { margin: 0; padding: 4px 10px; font-size: 13px; line-height: 1.55; text-align: center; transition: opacity 0.2s; }
+/* 字和波形叠在同一格里（卡片是竖排的 flex，波形绝对定位压在字那一行正中），说话时字淡出、波形淡入；
+   竖条用字的颜色（白），16px 高、和那行字的中线对齐（卡片上内边距 8px + 字的上内边距 4px + 行高一半约 10px，再减去 8px） */
+.voice-card p.off { opacity: 0; }
+.voice-card .vc-wave { position: absolute; left: 8px; right: 8px; top: 14px; height: 16px; width: calc(100% - 16px);
+                       color: inherit; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.voice-card .vc-wave.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .voice-card p, .voice-card .vc-wave { transition: none; } }
 .todo-note-x { flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%; background: none;
                color: var(--muted); font-size: 16px; line-height: 1; }
 .todo-note-x:hover { background: var(--fill-hi); color: var(--text); }
@@ -958,7 +1055,7 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .composer .send { transition: background-color 0.2s, border-color 0.2s, color 0.2s, opacity 0.2s; }
 .composer .send:not(:disabled) { background: var(--me-strong); border-color: var(--me-strong); color: #fff; }
 .composer .send:disabled { opacity: 1; cursor: default; border-color: transparent; background: var(--fill); color: var(--muted); }
-/* Claude 干活时输入框里只有打断按钮，打上字（插话）发送按钮才冒出来：从透明淡入，不是一下子出现 */
+/* 输入框刚画出来时发送按钮从透明淡入，不是一下子出现 */
 @starting-style { .composer .send { opacity: 0; } }
 /* 只添加不发送：主题色描边的空心按钮，和点了以后出现的空心气泡一个样子 */
 .composer .stage:not(:disabled) { border-color: var(--me-strong); color: var(--me-strong); }
@@ -967,12 +1064,38 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .bubble.me.staged { background: var(--panel); border: 1.5px solid var(--me-strong); }
 .staged-x { margin-left: 6px; padding: 0 5px; border: none; background: none; color: var(--muted); line-height: 1.2; }
 .staged-x:hover { color: var(--err); }
+/* 插话分身（chat.js 的 handoffChat）：和指令卡片、语音卡片同一张灰卡片，只有一行，整行是按钮，字居中、分叉图标用主题绿；
+   长出来、缩回去和那两张一样走 cardGrow / cardShrink */
+/* 高度和语音卡片一样：内边距、行高照抄 .voice-card p，不用指令项的 6px */
+.handoff-btn { justify-content: center; align-items: center; gap: 6px; padding: 4px 10px; line-height: 1.55; }
+/* 语音输入时垫在语音卡片（-2）后面：两张一样高，整张被盖住、点不到，语音卡片缩回去时它已经在原位 */
+.composer .cmd-card.handoff-card { z-index: -3; }
+.handoff-btn svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--me-strong); stroke-width: 1.6;
+                   stroke-linecap: round; stroke-linejoin: round; }
 /* 打断按钮：不描边，垫一层淡灰底，指上去深一档 */
-.composer .stop { border-color: transparent; background: var(--fill); }
+.composer .stop { display: flex; flex-direction: row-reverse; align-items: center; justify-content: center; width: auto; min-width: 36px; padding: 0 10px; border-radius: 18px;
+  border-color: transparent; background: var(--fill); transition: background 0.2s ease, color 0.2s ease; }
 .composer .stop:hover { background: var(--fill-hi); }
-.composer .stop svg { fill: currentColor; stroke: none; }
+.composer .stop svg { flex: none; fill: currentColor; stroke: none; }
+/* 按了打断、还没停下：图标一闪一闪，按钮照样能按。等了一阵还没停就展开成红色的「强制中断」（chat.js 的 stopChat）：
+   字一直在，靠宽度和透明度展开、收起，出现、消失都有动画。字排在方块左边（row-reverse）：打断键在按钮那一排的左头、整排靠右，
+   变宽时只有左沿往外长，方块钉在原位不动，底色往左扩成红色药丸（字排在右边的话方块跟着往左滑，看着像先收起、再弹出一颗新按钮） */
+.composer .stop.wait svg { animation: stop-wait 1s ease-in-out infinite; }
+@keyframes stop-wait { 50% { opacity: 0.3; } }
+.composer .stop .stop-word { max-width: 0; margin-right: 0; overflow: hidden; opacity: 0; white-space: nowrap; font-size: 13px;
+  transition: max-width 0.22s ease, margin-right 0.22s ease, opacity 0.22s ease; }
+.composer .stop.force { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); }
+.composer .stop.force:hover { color: var(--err); background: color-mix(in srgb, var(--err) 20%, transparent); }
+.composer .stop.force .stop-word { max-width: 5em; margin-right: 4px; opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .composer .stop.wait svg { animation: none; } .composer .stop .stop-word { transition: none; } }
+/* 打断键在按钮那一排的左头，开始干活时淡入放大，干完淡出缩小（index.html 的 btn-pop） */
+.composer .stop.btn-pop-enter-active, .composer .stop.btn-pop-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.composer .stop.btn-pop-enter-from, .composer .stop.btn-pop-leave-to { opacity: 0; transform: scale(0.6); }
+@media (prefers-reduced-motion: reduce) { .composer .stop.btn-pop-enter-active, .composer .stop.btn-pop-leave-active { transition: none; } }
 /* 语音输入按钮（voice.js）：平时和打断按钮一样淡灰底；说话时主题绿底白条，五根竖条以不同步调伸缩，幅度跟着音量（--lv，0～1，脚本直接改） */
-.composer .voice { border-color: transparent; background: var(--fill); color: var(--muted); transition: background-color 0.2s, color 0.2s; }
+/* 按住说话：手机上长按不选字、不弹放大镜和系统菜单，按住时手指挪一挪也不被当成滚动收走（voice.js 的 voiceDown） */
+.composer .voice { border-color: transparent; background: var(--fill); color: var(--muted); transition: background-color 0.2s, color 0.2s;
+                   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .composer .voice:hover { background: var(--fill-hi); color: var(--text); }
 .composer .voice.on { background: var(--me-strong); color: #fff; }
 .composer .voice svg { stroke-width: 1.7; }
@@ -988,22 +1111,33 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 }
 @media (prefers-reduced-motion: reduce) { .composer .voice.on path { animation: none; } }
 
-/* 回到底部、回到顶部：浮在对话框右上方、刻度尺左边，摞在右下角（电脑也这样），回到顶部在上面。
+/* 输入框的实际高度（chat.js 的 setComposerH 量了写进来）：注册成不继承的，改了只重算写到的那几层（输入框、.log-body、.logwrap、body），
+   不牵动整段正文。不注册就是继承的，以前写在根元素上，输入框高度一变整页都要重算样式，长会话粘贴、打字折行都卡。
+   直接用它的子元素从父元素那层显式继承（屏幕下方的提示条由 menu.js 写在自己身上，不写 body：body 上一写整页重算）；注册以后 var() 的后备值用不上，没量到之前是 0（只读实例没有输入框，也写 0） */
+@property --composer-h { syntax: '<length>'; inherits: false; initial-value: 0px; }
+form.composer > .cmd-card, .logwrap > .to-jump { --composer-h: inherit; }
+/* 回到顶部 / 底部（合成一颗，.to-jump）：浮在对话框右上方、刻度尺左边，右下角（电脑也这样）。
    位置跟着输入框的实际高度走，输入框底下还有小标签那一排（--tools-slot-h），输入框长高（多行、缓存失效提醒）也跟着往上让。
-   和顶上那几颗一样，页面底色的圆底、极细的淡灰边、没有阴影 */
-.to-bottom, .to-top { position: absolute; right: 72px; z-index: 9; width: 36px; height: 36px; border-radius: 50%; }
-.to-top, .to-bottom { border: none; background: var(--bg); box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
-.to-top { bottom: calc(var(--composer-h, 56px) + var(--tools-slot-h) + 60px); }
-.to-top .spinner.small { margin: 0; }
-.to-bottom { bottom: calc(var(--composer-h, 56px) + var(--tools-slot-h) + 12px); }
-@media (max-width: 768px) { .to-bottom, .to-top { right: 16px; } }
-/* 回到顶部、回到底部用不着时（离顶、离底近了）原地淡出，不一下子没了；淡完再藏起来，点不到也不挡读屏
+   和顶上那几颗一样，页面底色的圆底、极细的淡灰边、没有阴影；圆底半透明，底下的字透得出来（不透明的话会挡字） */
+.to-jump { position: absolute; right: calc(var(--mm-r) + var(--mm-w)); z-index: 9; width: 36px; height: 36px; border-radius: 50%;
+           bottom: calc(var(--composer-h, 56px) + var(--tools-slot-h) + 12px);
+           border: none; background: color-mix(in srgb, var(--bg) 60%, transparent); box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.to-jump .spinner.small { margin: 0; }
+/* 刻度盘藏起来时（手机、窄窗口，html:not(.mm-room)）挪到右边 16px，和正文的右留白一样 */
+html:not(.mm-room) .to-jump { right: 16px; }
+/* 箭头画的是朝下到底；回到顶部（.flip）时转半圈朝上，换方向时转过去，不一下子翻。转多少由 minimap.js 的 jumpTurn 给（--jump-turn），
+   每次换方向都接着顺时针再转半圈，不倒回去。转圈和箭头换来换去时淡入 */
+.to-jump svg { transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.to-jump svg { transform: rotate(var(--jump-turn, 0deg)); }
+.to-jump > * { animation: jump-in 0.15s ease-out; }
+@keyframes jump-in { from { opacity: 0; } }
+/* 用不着时（离顶、离底都近了）原地淡出，不一下子没了；淡完再藏起来，点不到也不挡读屏
    （以前是 v-show 直接拿掉）。手机上点过以后悬停状态会一直挂着，下次冒出来还是高亮的绿字：
    摸屏上不要悬停的样子 */
-.to-top, .to-bottom { transition: opacity 0.18s, transform 0.18s, visibility 0s; }
-.to-top.gone, .to-bottom.gone { opacity: 0; pointer-events: none; visibility: hidden;
-                                transition: opacity 0.18s, transform 0.18s, visibility 0s 0.18s; }
-@media (hover: none) { .to-top:hover, .to-bottom:hover { color: inherit; } }
+.to-jump { transition: opacity 0.18s, transform 0.18s, right 0.22s ease, visibility 0s; }
+.to-jump.gone { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.18s, transform 0.18s, right 0.22s ease, visibility 0s 0.18s; }
+@media (hover: none) { .to-jump:hover { color: inherit; } }
+@media (prefers-reduced-motion: reduce) { .to-jump svg { transition: none; } .to-jump > * { animation: none; } }
 
 /* 发送中的气泡：从下方屏幕外浮上来，半透明；等写进会话记录后换成正常气泡 */
 .row.sending .bubble { opacity: 0.55; animation: rise-in 0.24s cubic-bezier(0.22, 0.7, 0.3, 1); }
@@ -1017,15 +1151,17 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 
 /* 对话列表末尾的「正在工作」：和 Claude 气泡左边对齐的转圈 */
 .working { align-items: center; gap: 8px; padding: 4px 2px; }
-/* 状态那句话前面的链路段小标签（phase.js）：查看器、Claude Code、工具灰，出网黄、上游主题色、网络红；出错重试、推送断了时整句标黄 */
-.work-src { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px;
-            border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-.work-src.up { border-color: var(--me-strong); color: var(--me-strong); }
-.work-src.out { border-color: var(--wait); color: var(--wait); }
-.work-src.net { border-color: var(--err); color: var(--err); }
+/* 状态那句话前面的链路段名（phase.js），不加框线、只靠颜色区分，免得药丸框把这一行撑高：查看器、Claude Code、工具灰，出网黄、上游主题色、网络红；出错重试、推送断了时整句标黄 */
+/* 字号、行高和右边那句话（small）一样，上下才对得齐 */
+.work-src { flex: none; font-size: smaller; color: var(--muted); white-space: nowrap; margin-right: -4px; }
+/* 段名后面一个灰点和那句话隔开，和秒数前面的「·」一样：点前后各空 4px（抵掉一半的 gap） */
+.work-src:not(:empty)::after { content: '·'; margin-left: 4px; color: var(--muted); }
+.work-src.up { color: var(--me-strong); }
+.work-src.out { color: var(--wait); }
+.work-src.net { color: var(--err); }
 .working small { min-width: 0; color: var(--muted); }
 .working small.work-warn { color: var(--wait); }
-/* 额度恢复后自动继续：开关和后台任务那几行左边对齐，后面一行小字说明打算几点发。
+/* 额度恢复后自动继续：开关和后台任务那几行一样居中，后面一行小字说明打算几点发。
    开关用界面上统一的拨动开关（.switch，用户反馈别再用浏览器自带的方框），字照旧 12px */
 .auto-go-switch { flex: none; font-size: 12px; }
 .auto-go-switch:has(input:disabled) { cursor: default; opacity: 0.6; }
@@ -1036,11 +1172,12 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 /* 这一轮的状态（不转圈）：上面一行段名和那句话居中，下面一行细进度条居中。整块固定两行高：
    话再长也只占一行、末尾省略号，换句、换长短都不改高度，会话区不会跟着跳；全文在悬停或点开的卡片里 */
 .row.working { position: relative; }
-.row.working.work-now { flex-direction: column; gap: 6px; }
+/* 上边多留 6px：下面的进度条只有 3px 高、看着轻，上下留得一样多时，离上面正文反而显得近 */
+.row.working.work-now { flex-direction: column; gap: 6px; padding-top: 10px; }
 .work-line { position: relative; width: 100%; cursor: default; }
 /* 换句时旧的往上滑走、新的从下面滑上来，两句叠在同一格里，滑出这一格的部分裁掉 */
-.work-clip { position: relative; height: 18px; overflow: hidden; }
-.work-say { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 4px; }
+.work-clip { position: relative; height: 16px; overflow: hidden; }
+.work-say { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 4px; line-height: 16px; }
 .work-say .work-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-say .work-sec { flex: none; white-space: nowrap; margin-left: -4px; }   /* 秒数挨着那句话，空一格字的距离就够 */
 .work-roll-enter-active, .work-roll-leave-active { transition: transform 0.32s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.32s ease; }
@@ -1079,15 +1216,15 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
                            animation: step-sweep 1.4s ease-in-out infinite; }
 @keyframes step-sweep { from { transform: translateX(-100%); } to { transform: translateX(170%); } }
 @media (prefers-reduced-motion: reduce) { .work-steps i.now::after { animation-duration: 4s; } }
-/* 后台任务、约好叫醒那两行：16px 的静止小钟、靠左，一看就知道这一轮已经结束了 */
+/* 后台任务、约好叫醒那两行：16px 的静止小钟，一看就知道这一轮已经结束了。
+   和这一轮的状态（work-now）一样在正文那栏居中，额度恢复后自动继续那行跟着一起居中 */
+.row.working:is(.bg-work, .auto-go) { justify-content: center; text-align: center; }
 .bg-mark { width: 16px; height: 16px; border-radius: 50%; flex: none; position: relative; border: 2px solid var(--line); }
 .bg-mark::before, .bg-mark::after { content: ''; position: absolute; left: calc(50% - 0.75px); background: var(--muted); border-radius: 1px; }
 .bg-mark::before { top: 18%; width: 1.5px; height: 34%; }
 .bg-mark::after { top: calc(52% - 0.75px); width: 30%; height: 1.5px; }
 
-/* Claude 正在工作的标签：小绿点一闪一闪 */
-.dot.run { animation: pulse 1.2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.3; } }
+/* Claude 正在工作的点（.dot.run）：呼吸的实心点，写在后面「工作中的点」那条（work-breathe），各处统一 */
 
 .mini { font-size: 12px; padding: 0 8px; margin-left: auto; }
 .picker textarea { font: inherit; color: inherit; resize: vertical; }
@@ -1105,8 +1242,6 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .switch input:checked + i { background: var(--me-strong); }
 .switch input:checked + i::after { transform: translateX(16px); }
 .switch input:focus-visible + i { outline: 2px solid var(--me-strong); outline-offset: 2px; }
-/* 要先开别的开关才能开的（.dep，比如垂直标签页要先开底部标签页）：没开时整行变淡、点不了 */
-.switch.dep:has(input:disabled) { cursor: default; opacity: 0.5; }
 
 /* 右键 / 长按 / 「⋯」菜单（手机上双击）：借下拉面板那一套，位置由脚本按点击处算；大圆角卡片，一项一颗药丸。
    只做淡入加一点点位移：菜单一出来 menu.js 就量它的大小摆位置，缩放会把它量小 */
@@ -1115,12 +1250,25 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
             gap: 2px; padding: 8px; border: none; border-radius: 18px; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
             opacity: 1; visibility: visible; transform: none; transition: none; animation: menu-in 0.18s ease-out; }
 @keyframes menu-in { from { opacity: 0; translate: 0 -4px; } }
+/* 菜单里的字不让选。安卓上长按 200ms 菜单就弹在手指底下，手指还按着时（holding，menu.js 的 longTouch）菜单不接触摸，
+   浏览器自己的长按（约半秒）落到底下的正文上、在那里选字，菜单随之收起；松手以后照常能点 */
+.ctx-menu { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ctx-menu.holding { pointer-events: none; }
+/* 收起时淡出、往上收一点（进场是上面的 menu-in）：离场时盖掉进场动画，不然两样叠着 */
+.ctx-menu-leave-active { animation: none; transition: opacity 0.15s ease-in, translate 0.15s ease-in; pointer-events: none; }
+.ctx-menu-leave-to { opacity: 0; translate: 0 -4px; }
 .ctx-menu .dd-item { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; border-radius: 999px; padding: 7px 14px; }
 .ctx-menu .dd-item small { flex: none; }
 /* 要小心的项只给字上色（menu.js 的 tone，马卡龙那组）：关闭其他标签页杏橙、删除会话珊瑚红，
    亮而软、不扎眼；深色底上也看得清，两套主题共用 */
 .ctx-menu .dd-item.tone-warn { color: #e8873f; }
 .ctx-menu .dd-item.tone-danger { color: #e0686e; }
+/* 菜单最上面不能点的一行小字（menu.js 的 note）：侧边栏会话「⋯」里写接着聊要花多少 */
+.ctx-menu .menu-note { margin: 0; padding: 4px 14px 6px; white-space: pre-line; font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 260px; }
+/* 菜单里「选择文字」以后浮在选区下方正中的「复制」（menu.js 的 selCopy），样子同菜单里的一项药丸 */
+.sel-copy { position: fixed; z-index: 60; transform: translateX(-50%); padding: 7px 18px; border: none; border-radius: 999px;
+            background: var(--panel); color: var(--text); font: inherit; font-size: 14px;
+            box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 8px 24px -8px rgb(0 0 0 / 0.3); animation: menu-in 0.18s ease-out; }
 /* 屏幕下方浮一句话（复制、导出的结果，各种动作失败的原因），一会儿自己消失；出错的是红底，长的会换行 */
 .ctx-tip { position: fixed; z-index: 61; left: 50%; transform: translateX(-50%);
            bottom: calc(var(--composer-h, 52px) + 28px);   /* 浮在对话框上面，别压着它 */
@@ -1137,7 +1285,7 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 /* touch-action: pan-y：浏览器只接竖着起手的滑动，横着起手的不当成滚动，触摸点一个不落、按时交给 app.js 的跟手拉侧边栏和跟手翻页
    （和慢慢拖发抖的修复一起加的：浏览器把这一下当成滚动接走以后，触摸点会不会挤着来，模拟器里量不出，真机上没单独比过）。双指缩放照旧；
    代码块、宽表格自己能横滚，到它们那里就停，照旧能左右滚 */
-.log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px max(16px, calc(50% - 460px)); touch-action: pan-y pinch-zoom; }
+.log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px max(16px, calc(50% - var(--col-max) / 2)); touch-action: pan-y pinch-zoom; }
 /* 输入框上面的全部内容：至少撑满对话区减去输入框、它头顶 10px 和底下小标签那一排（伸进内边距的那 16px 不算）的高度，
    内容很短时输入框也贴在最底下，也不会滚出这一截。不把对话区改成弹性布局，是为了让各行之间的外边距照旧合并；
    flow-root 把第一行、最后一行的外边距关在里面，不然第一行的 6px（新会话页是 12vh）会穿出去，内容比对话区多出一截能滚 */
@@ -1147,8 +1295,12 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .bubble { max-width: 85%; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); }
 /* 用户的气泡（药丸的样子见后面「用户的药丸」那段）；时间写在气泡外面左边，靠它定位 */
 .bubble.me { margin-left: auto; background: var(--me); position: relative; }
+/* 不是用户说的（后端标了 auto：压缩摘要、CLI 自己排进来的通知）：还是靠右的气泡，底色同输入框语音键（--fill），刻度和预览同样的灰度 */
+.bubble.me.auto { background: var(--fill); }
 /* 用户的话不渲染 Markdown 时按原样显示：保留换行和空格，长串自己折行 */
 .bubble.me .plain { white-space: pre-wrap; word-break: break-word; }
+/* 从待办开出的第一句拆成两个气泡（item-row.js 的 todoParts）：上面灰的说明、下面用户的话，都靠右 */
+.row.todo-split { flex-direction: column; align-items: flex-end; gap: 6px; }
 .bubble.ai { border-bottom-left-radius: 4px; }
 /* 连续的 Claude 气泡连成一块：GPT 常常一次调用只调一个工具，一句话就是一长串气泡，留着间隔太刷屏。
    只去掉中间的间隔，每个气泡照旧是一次请求、头上照旧是它自己的花费；接缝处的角改成直角，接缝两侧的内边距减半。
@@ -1189,18 +1341,49 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .bubble .pts-note { display: none; margin: 0 0.4em 0 0; font-size: 0.9em; color: var(--muted); }
 .bubble.ai .pts-note.shown { display: inline; }
 .pts.plus { color: var(--muted); font-weight: normal; }
-/* 花费的分项卡片（points.js 的 vSplit，index.html 底下的 .split-pop）：界面上的花费只写实扣的一个数，
-   照常扣钱、预定付掉、免掉的各多少浮在这张小卡片里，一项一行；以数字为中心、浮在它上面，太靠顶时放到下面 */
-.split-pop { position: fixed; z-index: 60; transform: translate(-50%, -100%); max-width: 300px; padding: 6px 10px;
-             background: var(--panel); color: var(--text); border-radius: 10px; box-shadow: var(--float-shadow), 0 0 0 1px var(--line);
-             font-size: 12px; line-height: 1.6; white-space: pre-line; pointer-events: none; }
-.split-pop.below { transform: translateX(-50%); }
+/* 花费的分项卡片（points.js 的 vSplit、SplitPop，index.html 底下的 <split-pop>）：界面上的花费只写实扣的一个数，
+   照常扣钱、预定付掉、免掉的各多少，还有气泡的用量、账号浮在这张小卡片里；以数字为中心、浮在它上面，上面放不下时放到下面。
+   定位用 translate（不占 transform），出现、收起的动画只动 scale、transform 和透明度，两边不打架；
+   开着时挪到别的花费，left / top 滑过去；尺寸的过渡由脚本做（SplitPop.measure），这里 overflow: hidden 免得过渡途中内容露出来 */
+.split-pop { position: fixed; z-index: 60; translate: -50% -100%; transform-origin: 50% 100%; box-sizing: border-box;
+             width: max-content; min-width: 180px; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px; overflow: hidden;
+             background: var(--panel); color: var(--text); border-radius: 12px; box-shadow: var(--float-shadow), 0 0 0 1px var(--line);
+             font-size: 12px; line-height: 1.55; pointer-events: none;
+             transition: left 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.split-pop.below { translate: -50% 0; transform-origin: 50% 0; }
+.sp-enter-active { transition: opacity 0.16s ease-out, scale 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sp-leave-active { transition: opacity 0.12s ease-in, scale 0.12s ease-in, transform 0.12s ease-in; }
+.sp-enter-from, .sp-leave-to { opacity: 0; scale: 0.94; transform: translateY(4px); }
+.split-pop.below:is(.sp-enter-from, .sp-leave-to) { transform: translateY(-4px); }
+/* 换了内容：新内容淡入（换一把 key 重新挂上，见 SplitPop 的 ver） */
+.sp-body { display: grid; grid-template-columns: auto auto auto; column-gap: 12px; row-gap: 1px; align-items: baseline;
+           animation: sp-swap 0.18s ease-out; }
+@keyframes sp-swap { from { opacity: 0; } }
+.sp-k { white-space: nowrap; }
+.sp-wide { grid-column: 1 / 3; }   /* 扣费那几行没有 token 数，名目占前两列 */
+.sp-n, .sp-v { font-family: var(--mono); text-align: right; white-space: nowrap; }
+.sp-n { color: var(--muted); }
+.sp-v { padding-left: 4px; }
+.sp-pay { color: var(--accent); }   /* 真正扣了钱的那几项用主题色，和界面上写出来的那个数同色 */
+.sp-dim { color: var(--muted); }
+/* 没扣钱的金额（全价、免掉的、用量各项）：名目灰，数字的有效数字用正文色、前面的零照旧灰（.pts-zero），
+   有效数字一眼就出来；扣了钱的才是主题色。整个数都灰的话零和有效数字混成一片 */
+.sp-v.sp-dim { color: var(--text); }
+.sp-title { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.sp-line { grid-column: 1 / -1; }
+/* 出错说明往往很长：不拿它撑宽卡片（contain: inline-size 不算进内容宽），按上面几段的宽度折行 */
+.sp-note { color: var(--warn-o); contain: inline-size; }
+.sp-hr { grid-column: 1 / -1; height: 1px; margin: 5px 0; background: var(--line); }
+@media (prefers-reduced-motion: reduce) { .split-pop, .sp-enter-active, .sp-leave-active { transition: none; } .sp-body { animation: none; } }
 .bubble small > .pts { margin-right: 0; }
 .bubble .use .pts { margin: 0 0 0 0.3em; }   /* 悬停的四个数里，跟在 token 数后面的那一项的点数 */
 .bubble img { max-width: 100%; border-radius: 6px; }
 /* 用户话里的图片单独占一块：当成一个字排在行里的话，底下会空出字的下沿那截（约 7px），气泡下边距看着比上边宽。
-   后面还有字时隔 6px，和以前那截空差不多 */
-.bubble.me .fold-body > img { display: block; }
+   后面还有字时隔 6px，和以前那截空差不多。
+   大小和发送中那张（.row.sending）一样：高不过 320px、宽不过 min(70vw, 420px)，等比缩，想看全图点开看大图（img-view.js）。
+   宽度上限不能写百分比：气泡是按内容收窄的，算内容宽时百分比的上限不算数，气泡按图的原宽撑开、图却只画 160px，
+   右边空出一大块，四边距不等；vw 和 px 算内容宽时照样生效 */
+.bubble.me .fold-body > img { display: block; max-width: min(70vw, 420px); max-height: 320px; }
 .bubble.me .fold-body > img:not(:only-child) { margin-bottom: 6px; }
 /* 收起只露四行（一整套规则见 item-row.js 开头）：用户的话、Claude 的汇报、单独一个气泡都一样，
    内容照原样排，只留前四行高、往下渐隐，底下一颗「展开全文」（后面写多少字、几个工具），整个气泡点哪里都展开。
@@ -1235,6 +1418,7 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .th-meta b.th-price { margin: 0; font-size: 13px; font-weight: 600; color: var(--accent); }
 .th-meta b.th-price.paid { color: var(--paid); }
 .th-meta b.th-price.blue { color: var(--reserved); }
+.th-meta.th-cost .pts-zero { opacity: 1; }   /* 标题栏这一行只用一种灰（用户要求）：总价前面的「0.0」不再另外调淡，和左边用时、次数、增量同一个灰 */
 /* 标题栏那一行自成一层（以前背后垫着错开的纸边，现在不画了），里面的东西不和别的行叠在一起比层级 */
 .row.k-thead { isolation: isolate; }
 /* 请求气泡：一次 API 请求的正文和工具装在一个气泡里，带工具的才撑到整宽（工具卡片要地方） */
@@ -1254,11 +1438,20 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 .think-run { font-size: 12px; color: var(--muted); background: var(--code); border-radius: 10px; padding: 1px 9px; }
 /* 头部里的跟着小字的字号走、去掉上下内边距，和头部的字一样高，不把头部那行撑高 */
 .bubble small .think-run { margin-left: 6px; font-size: inherit; padding: 0 7px; }
-/* 有明文思考的（API 号）药丸能点：右边一颗主题色小三角，点开时朝下，思考原文摊在气泡最上面 */
+/* 有明文思考的（API 号）药丸能点：字左边一颗主题色小三角，点开时朝下，思考原文摊在气泡最上面 */
 .think-btn { cursor: pointer; user-select: none; }
 @media (hover: hover) { .think-btn:hover { background: var(--fill-hi); } }
-.think-tri { width: 7px; height: 7px; margin-left: 4px; fill: var(--accent); vertical-align: 0.05em; transition: transform 0.15s; }
+.think-tri { width: 7px; height: 7px; margin-right: 4px; fill: var(--accent); vertical-align: 0.05em; transition: transform 0.15s; }
 .think-btn.open .think-tri { transform: rotate(90deg); }
+/* 对话里花费数字左边的小三角（item-row.js 的 PTS_TRI）：同思考药丸那颗，跟着花费的颜色、淡一点，告诉人点它（悬停）有分项卡片；
+   卡片开着（.split-open）时转成朝上、颜色加深。
+   平时不显示，点一下气泡（.picked）或悬停时才淡入；只淡不收，位置照样占着，花费那一列不跟着挪 */
+.pts-tri { width: 6px; height: 6px; margin-right: 3px; fill: currentColor; opacity: 0; vertical-align: 0.08em;
+           transition: transform 0.15s, opacity 0.18s; }
+.bubble.picked .pts-tri { opacity: 0.55; }
+@media (hover: hover) { .bubble:hover .pts-tri { opacity: 0.55; } }
+.split-open > .pts-tri { transform: rotate(-90deg); opacity: 1; }
+.pts:has(> .pts-tri) { cursor: pointer; }
 .call-part > .md.think-body { color: var(--muted); font-size: 13px; margin: 4px 0 6px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
 /* 工具调用（tool-card.js）：一行淡淡的灰字细条，字小一号、上下很窄，左边一道两头圆的状态色竖条（正常绿、在跑黄、出错红），
    点那一行或眼睛就点开：细条原地不动（以前会往下挪一点，用户反馈不要），下面直接接一张圆角卡片
@@ -1356,6 +1549,50 @@ details[open] > summary::before { content: "▾ "; }
 .code-copy.done { opacity: 1; color: #fff; background: var(--me-strong); }
 @media (hover: none) { .code-copy, .viz-flip { opacity: 0.75; } }   /* 手机上没有悬停，直接露出来 */
 
+/* 申请卡片（markdown.js 的 ```申请）：不打底、不描边，左边一道两头圆的主题色竖条，申请的话用次要的灰字。
+   会话最后那个申请（.live，item-row.js 的 markAsk）才长出「同意」「不同意」两颗圆按钮（PS 手柄的 ⭕ ❌），靠右、文字环绕：最后一段字和按钮挤得下就排在同一行右边，
+   挤不下按钮就落到下一行右边。收起、长出都有动画（竖条跟着卡片一起变长）；点了以后（.sent）点中的那个留着、另一个淡掉，这一轮开始跑就整排收起 */
+.md .ask-card { position: relative; display: flow-root; margin: 0.6em 0; padding: 2px 0 2px 20px; color: var(--muted); }
+.md .ask-card::before { content: ""; position: absolute; left: 6px; top: 4px; bottom: 4px; width: 3px; border-radius: 999px;
+                        background: var(--me-strong); }
+/* 环绕只靠样式（卡片的结构在 markdown.js 里没动）：正文和它最后一段改成行内，后面右浮动的按钮就落在最后一行里；最后是列表、代码块这些就照常在它下面靠右 */
+.ask-text { display: inline; }
+.ask-text > :first-child { margin-top: 0; }
+.ask-text > :last-child { margin-bottom: 0; }
+.ask-text > p:last-child { display: inline; }
+.ask-act { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden;
+           transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease, visibility 0s linear 0.24s; }
+/* 亮着、答过了（.sent）都浮到右边（不亮时是一行零高的块，不占最后一行的地方）。按钮整块占两行字高
+   （上下让出的空隙写在按钮自己的 margin 上，不能写在 .ask-btns 上，不然收起时折不成零高），和上面的字就有了间距 */
+.ask-card:is(.live, .sent) .ask-act { float: right; margin: 0 0 0 12px;
+                                     grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
+/* 收起时要靠 overflow 藏住按钮 */
+.ask-btns { min-height: 0; overflow: hidden; display: flex; gap: 8px; }
+/* 两颗 30px 的圆按钮照输入框语音、发送按钮那套：不描边、淡灰底，指上去底色深一档、图标颜色也深一档（--c 是各自己的图标色，伪元素用它画）。
+   图标照 PS 手柄、颜色调淡了：同意是淡红的圈、不同意是淡蓝的叉；按钮里的字「同意」「不同意」留着给读屏，字号 0 不显示 */
+.ask-btns button { position: relative; flex: none; width: 30px; height: 30px; margin: calc((var(--lh) * 2em - 30px) / 2) 0; padding: 0; border: none; border-radius: 50%;
+                   background: var(--fill); font-size: 0; cursor: pointer;
+                   transition: opacity 0.2s ease, background-color 0.2s ease; }
+.ask-btns button:hover { background: var(--fill-hi); }
+.ask-btns .ask-yes { --c: #cd8a8a; }
+.ask-btns .ask-no { --c: #8fa6c6; }
+.ask-btns .ask-yes:hover { --c: #b87272; }
+.ask-btns .ask-no:hover { --c: #7890b5; }
+.ask-btns .ask-yes::before { content: ""; position: absolute; inset: 8px; border: 2.4px solid var(--c); border-radius: 50%;
+                             transition: border-color 0.2s ease; }
+.ask-btns .ask-no::before, .ask-btns .ask-no::after { content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 2.4px;
+                                                      border-radius: 2px; background: var(--c); transform: translate(-50%, -50%) rotate(45deg);
+                                                      transition: background-color 0.2s ease; }
+.ask-btns .ask-no::after { transform: translate(-50%, -50%) rotate(-45deg); }
+/* 答过了（.sent，选了哪个记在行上、重画由 item-row.js 的 markAsk 照记的恢复）：按钮不收起，
+   点中的那颗变成自己颜色的实心彩底白图标（同语音按钮说话时的样子），另一颗淡掉留在原地 */
+.ask-card.sent button { pointer-events: none; }
+.ask-card.sent button:not(.chosen) { opacity: 0.4; }
+.ask-card.sent button.chosen { background: var(--c); }
+.ask-card.sent .ask-yes.chosen::before { border-color: #fff; }
+.ask-card.sent .ask-no.chosen::before, .ask-card.sent .ask-no.chosen::after { background: #fff; }
+@media (prefers-reduced-motion: reduce) { .ask-act, .ask-btns button { transition: none; } }
+
 /* 示意图（markdown.js）：平时只露图，切到源码时只露源码；画不出来时写明原因、源码直接露出来，不给切 */
 .viz { position: relative; margin: 0.6em 0; }
 .viz:not(.src) > .pre-wrap, .viz.src > .viz-view { display: none; }
@@ -1420,19 +1657,27 @@ details[open] > summary::before { content: "▾ "; }
 .sys { width: auto; min-width: 0; }
 /* 通用的 details[open] > summary::before 比 .sys > summary::before 更具体，点开后会把左边的三角又画出来，所以 [open] 也要写上 */
 .sys > summary::before, .sys[open] > summary::before { content: none; }
-.sys > summary::after { content: " ▸"; font-size: 10px; }
+/* .sys-head 是要播展开收起动画的小条（子会话汇报，item-row.js）：不用 details，拿按钮当那一行，画法和 summary 一样 */
+.sys > :is(summary, .sys-head)::after { content: " ▸"; font-size: 10px; }
 /* 小条在弹性行里只有字那么大，12 号字点不准：四周垫一圈能点的空白，负外边距抵掉，行距不变；悬停打底告诉人这里能点 */
-.sys > summary { padding: 5px 14px; margin: -5px 0; border-radius: 8px; }
-@media (hover: hover) { .sys > summary:hover { background: var(--hover-fill); } }
-.sys[open] > summary::after { content: " ▾"; }
-.sys > pre { text-align: left; font-size: 12px; }
+.sys > :is(summary, .sys-head) { padding: 5px 14px; margin: -5px 0; border-radius: 8px; }
+.sys > .sys-head { font-size: 12px; color: inherit; background: none; border: none; }
+@media (hover: hover) { .sys > :is(summary, .sys-head):hover { background: var(--hover-fill); } }
+.sys[open] > summary::after, .sys.open > .sys-head::after { content: " ▾"; }
+.sys > pre, .sys-roll pre { text-align: left; font-size: 12px; }
+/* 点开的原文从 0 高长出来、淡入，收起倒过来（网格行从 0fr 到 1fr，里面那层裁掉超出的部分，灰底框的上边距也一起收） */
+.sys-roll { display: grid; grid-template-rows: 1fr; }
+.sys-roll > div { min-height: 0; overflow: hidden; }
+.sys-roll-enter-active, .sys-roll-leave-active { transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.sys-roll-enter-from, .sys-roll-leave-to { grid-template-rows: 0fr; opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .sys-roll-enter-active, .sys-roll-leave-active { transition: none; } }
 .sys.warning, .line.warning { color: var(--wait); }
 .line.limit-line { color: var(--err); }   /* 到达限额（预测拦截让 CLI 停下的那一行） */
 .k-error :is(.sys, .line), .error { color: var(--err); }
 .empty { color: var(--muted); text-align: center; }
 .empty.error { color: var(--err); }   /* 空提示其实是出错的原因（最近会话没取到、内容没取到） */
 .load-err .mini { margin-left: 8px; }
-/* 点下去在等结果的按钮（存待发、打断）：变淡、鼠标转成等待 */
+/* 点下去在等结果的按钮（存待发）：变淡、鼠标转成等待 */
 .icon-btn.busy { opacity: 0.45; cursor: progress; }
 /* 能点的小标签（比如服务器配置没取到，点一下重试）：行高跟着那一排走 */
 button.chip { line-height: inherit; }
@@ -1458,7 +1703,8 @@ button.chip { line-height: inherit; }
 .attach img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 .attach button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0;
                  border-radius: 50%; font-size: 12px; line-height: 1; display: grid; place-items: center; }
-.row.sending .bubble img { max-width: 160px; border-radius: 6px; margin-bottom: 4px; }
+.row.sending .bubble img { display: block; max-width: min(70vw, 420px); max-height: 320px; border-radius: 6px; }
+.row.sending .bubble img:not(:last-child) { margin-bottom: 6px; }
 /* 回形针传的文件：一个文件一张小卡片，传的时候底边一条进度，没传成的标红，点角上的叉取消或去掉 */
 .upfiles { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
 .upfile { position: relative; display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px;
@@ -1518,11 +1764,14 @@ button.chip { line-height: inherit; }
 .logwrap { flex: 1; min-height: 0; display: flex; position: relative; }
 /* 每个标签一份，叠在一起。没在看的那份只是「看不见」，排版结果留着，
    切回来不用重新排版几千行，所以切换很快。顶上让出浮着的那排圆按钮的高度 */
-.logwrap .log { position: absolute; inset: 0; min-width: 0; padding-top: 64px; padding-right: max(72px, calc(50% - 460px)); }
+/* 左右内边距和 .log 一样，两边对称，正文那栏和输入框、小标签那排在正文区里左右居中。
+   不再给刻度盘在右边单独让位：留白放不下刻度盘时就藏起它（文件最后 html:not(.mm-room) .mm） */
+.logwrap .log { position: absolute; inset: 0; min-width: 0; padding-top: 64px; }
 .logwrap .log.off { visibility: hidden; pointer-events: none; }
 /* 切标签的翻页：新页面整页滑进来、旧页面整页滑出去（back 是往左边的标签切，方向反过来）。
    时长和 app.js 的 SLIDE_MS 一致；滑的时候外框裁掉超出去的部分，免得冒出横向滚动条 */
-.logwrap:has(> .log.slide-in) { overflow: hidden; }
+/* 不用 .logwrap:has(> .log.slide-in)：祖先上挂 :has()，输入框里一有变动整段正文都要重算样式（见下面 last-user 那条的注释） */
+.logwrap.sliding { overflow: hidden; }
 .logwrap .log.slide-in { animation: page-in-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
 .logwrap .log.slide-in.back { animation-name: page-in-left; }
 .logwrap .log.slide-out { animation: page-out-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; pointer-events: none; }
@@ -1537,6 +1786,15 @@ button.chip { line-height: inherit; }
 @keyframes bar-in-right { from { transform: translateX(40px); opacity: 0; } }
 @keyframes bar-in-left { from { transform: translateX(-40px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .logwrap .log.slide-in, .logwrap .log.slide-out, .bar-in { animation: none; } }
+/* 新会话页的云（.fresh-clouds）垫在所有页后面，点标签页翻页时跟着新会话页一起滑进滑出（index.html 那层 transition） */
+.clouds-fwd-enter-active { animation: page-in-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.clouds-back-enter-active { animation: page-in-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.clouds-fwd-leave-active { animation: page-out-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
+.clouds-back-leave-active { animation: page-out-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
+/* 云自己带着淡掉用的 opacity 过渡（.fresh-clouds），离场时不能让 Vue 按它多等 0.4 秒：跟手翻页停稳后 finish 会撤掉挪出屏幕的那段位移，
+   多留的这一会儿云就跳回原处 */
+.clouds-fwd-leave-active, .clouds-back-leave-active, .clouds-none-leave-active { transition: none; }
+@media (prefers-reduced-motion: reduce) { .clouds-fwd-enter-active, .clouds-back-enter-active, .clouds-fwd-leave-active, .clouds-back-leave-active { animation: none; } }
 /* 跟手翻页（app.js 的 pager、render）：拖着的时候外框同样裁掉两边；邻居没有画好的内容时拿「正在打开」这一页顶上，
    位置由脚本跟着手指写，脚本写上位置之前藏着，免得第一帧盖在当前页面上 */
 .logwrap.dragging { overflow: hidden; }
@@ -1547,7 +1805,15 @@ button.chip { line-height: inherit; }
 /* 刻度盘里所有横向尺寸（离右边多远、多宽）都取 4px 的整数倍：屏幕缩放 125% / 150% 时 4px 正好是 5 / 6 个物理像素，
    各条边不用取整，淡色那条包住刻度时左右才一样宽（取 3px 时 125% 下实测左 3 右 4 个物理像素）。
    宽 48：用户的话最长 28px（minimap.js 的 USER_W），悬停时 32px，伸到离右边 44px，包着它的那条再多 4px，正好 48 */
-.mm { position: absolute; right: 24px; top: 50%; transform: translateY(-50%); width: 48px; z-index: 8; }
+/* 正文那栏最宽多少（--col-max）、刻度盘多宽（--mm-w）、离右边多远（--mm-r）：正文区两边留白 max(16px, 50% − 920 / 2)。
+   刻度盘左边到正文的距离（留白 − 48 − 24）不小于它右边到窗口边的距离（24）才放得下，也就是留白 ≥ 48 + 2×24 = 96，
+   正文区 ≥ 920 + 2×96 = 1112px（第一次放不下就收起侧边栏，第二次就藏刻度盘）。
+   侧边栏常驻时先让正文那栏收窄，最窄到 --col-shrink（80%）倍，两边留白至少 96 给刻度盘，再窄才收起侧边栏
+   （这样常驻门槛不至于太高）：常驻门槛 = 290 + 920×0.8 + 2×96 = 1218px。
+   这两道门槛由 sessions.js 读这几个变量推出来（mmRoom、wideMq），不在别处写死 */
+:root { --col-max: 920px; --col-shrink: 0.8; --mm-w: 48px; --mm-r: 24px; }
+html.side-docked .log { padding-inline: max(calc(var(--mm-w) + 2 * var(--mm-r)), calc(50% - var(--col-max) / 2)); }
+.mm { position: absolute; right: var(--mm-r); top: 50%; transform: translateY(-50%); width: var(--mm-w); z-index: 8; }
 .mm-rail { position: absolute; inset: 0; cursor: pointer; opacity: 0.7; transition: opacity 0.15s; }
 .mm-rail:hover { opacity: 1; }
 .mm-track { position: absolute; inset: 0; }
@@ -1570,6 +1836,7 @@ button.chip { line-height: inherit; }
 /* 用户的话长短不一（--w 由 minimap.js 按字数算），都靠右对齐 */
 .mm-user { width: var(--w, 16px); background: var(--me-strong); }
 .mm-ai { width: 8px; background: var(--muted); }
+.mm-auto { background: var(--fill); }
 .mm-side { opacity: 0.5; }
 .mm-rail:hover .mm-user { width: calc(var(--w, 16px) + 4px); }
 .mm-rail:hover .mm-ai { width: 12px; }
@@ -1580,14 +1847,11 @@ button.chip { line-height: inherit; }
 /* 和对应身份的气泡同样的底色 */
 .mm-preview.me { background: var(--me); border-bottom-right-radius: 4px; }
 .mm-preview.ai { background: var(--ai); border-bottom-left-radius: 4px; }
+.mm-preview.auto { background: color-mix(in srgb, var(--text) 5.5%, var(--panel)); border-bottom-right-radius: 4px; }
 .mm-preview b { display: block; color: var(--muted); font-weight: normal; margin-bottom: 2px; }
 .mm-preview div { white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow: hidden; }
-@media (max-width: 768px) {
-  .mm { display: none; }
-  .logwrap .log { padding-right: 16px; }
-}
 
-/* 标签上的关闭小叉：正在看的那个标签页上、或者悬停时才露出来（见后面「底部标签页」那段） */
+/* 标签上的关闭小叉：每个标签页上都一直显示（见后面「底部标签页」那段） */
 /* 关闭的叉和药丸右端的半圆同心（用户反馈没对齐）：和左边的点（.dot-slot）一个做法，单独占一格撑满药丸的整个高度
    （上下负边距伸过内边距和下边框线），右边伸过药丸的右内边距（8px）和透明的右边框线（1px）贴到边上，宽和高一样，叉是画出来的（svg，不靠字形在行框里的位置）、放在这格正中，
    圆心离药丸右边、离顶都正好是半个高，不管药丸多高都同心。悬停垫的红底是这格缩进 3px 的圆，也同心；左边少让 3px，和名字的间距和以前差不多 */
@@ -1599,10 +1863,10 @@ button.chip { line-height: inherit; }
 
 /* 全部会话总览 */
 .overview { width: 94vw; height: 90vh; }
-.overview > header { display: flex; align-items: baseline; gap: 12px; }
+.overview > header { display: flex; align-items: center; gap: 8px; }
+.overview > header strong { margin-right: auto; }
 /* 工作区标题里的「在这里新建」：标题是粗体，按钮别跟着粗，和右上角的刷新、关闭一样 */
 .overview h3 button { font-weight: normal; }
-.overview > header small { flex: 1; }
 /* 全部会话的分组、排序，用户管理、余额看板里的「最近多少分钟」和排序也长这样 */
 .ov-ctrl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
 .ov-ctrl label { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
@@ -1615,7 +1879,6 @@ button.chip { line-height: inherit; }
 .recent-pts { color: var(--muted); font-weight: normal; }
 /* 不按目录分组时：组名是所属用户或「全部会话」，不是路径；卡片上写工作区的末一段 */
 .group h3 .group-name { font-weight: 700; }
-.card-ws { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .groups { flex: 1; overflow-y: auto; padding-right: 4px; }
 .group h3 { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 8px; font-size: 14px; }
 .group h3 code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
@@ -1626,15 +1889,33 @@ button.chip { line-height: inherit; }
    标签和时间都左右对齐，不会因为标题一行两行而在中间剩下的空里高低不齐 */
 .card > :nth-child(2) { margin-top: auto; }
 .card.on { border-color: var(--accent); }
-/* 「已删除」那组：卡片打不开，不是按钮，照着按钮的边框底色画，虚线框、字淡一点；谁什么时候删的和「恢复」排一行 */
-.trash .card { background: var(--panel); border: 1px dashed var(--line); cursor: default; color: var(--muted); }
+/* 「已归档」那组：卡片打不开，不是按钮，照着按钮的边框底色画，虚线框、字淡一点；谁什么时候归档的和「取消归档」排一行 */
+.archived .card { background: var(--panel); border: 1px dashed var(--line); cursor: default; color: var(--muted); }
 .card-gone { display: flex; align-items: center; gap: 8px; }
 .card-gone .mini { color: var(--text); }
+/* 动画：整组出现、消失淡入淡出；取消归档的卡片缩小淡出，离场时钉在原位（sessions.js 的 pinLeave，网格里不钉就跳到左上角），
+   其余的滑过去补位；回到工作区的那张淡入、描一圈主题色再退掉（.card.back） */
+.archived .cards { position: relative; }
+.arch-group-enter-active, .arch-group-leave-active { transition: opacity .25s ease, transform .25s ease; }
+.arch-group-enter-from, .arch-group-leave-to { opacity: 0; transform: translateY(6px); }
+.arch-card-enter-active, .arch-card-leave-active { transition: opacity .2s ease, transform .2s ease; }
+.arch-card-enter-from, .arch-card-leave-to { opacity: 0; transform: scale(.94); }
+.arch-card-move { transition: transform .3s cubic-bezier(0.3, 1.18, 0.5, 1); }
+.card.back { animation: card-back 1.2s ease-out; }
+@keyframes card-back {
+  0% { opacity: 0; transform: scale(.96); box-shadow: 0 0 0 2px var(--accent); }
+  30% { opacity: 1; transform: none; box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .arch-group-enter-active, .arch-group-leave-active, .arch-card-enter-active, .arch-card-leave-active, .arch-card-move { transition: none; }
+  .card.back { animation: none; }
+}
 /* 工作区卡片下面的「展开其余 N 个 / 收起」：主题色浅底的整宽按钮，带一个上下翻的小箭头，一眼看得出能点 */
 .group-more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; margin-top: 8px;
-              padding: 5px; font-size: 13px; color: var(--me-strong); background: var(--me);
-              border: 1px solid transparent; border-radius: 8px; }
-.group-more:hover { border-color: var(--me-strong); }
+              padding: 7px; font-size: 13px; color: var(--muted); background: none;
+              border: 1px solid transparent; border-radius: 999px; transition: background-color 0.15s; }
+.group-more:hover { border-color: transparent; background: var(--fill); }
 .group-more svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;
                   stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
 .group-more.open svg { transform: rotate(180deg); }
@@ -1700,6 +1981,9 @@ button.chip { line-height: inherit; }
                stroke-linecap: round; stroke-linejoin: round; }
 .tag-panel .empty { margin: 0; padding: 6px 14px; font-size: 13px; text-align: left; }
 .tag-panel input { font: inherit; font-size: 13px; color: inherit; }
+/* 新建标签那一行：编辑标签弹窗里圈叉排在输入框右边 */
+.tag-new { display: flex; align-items: center; gap: 8px; }
+.tag-new input { flex: 1; min-width: 0; }
 /* 新会话标签页：颜文字 + 一句欢迎，下面工作区、标签、账号各占一行（不再套卡片），左边的字对齐成一列 */
 /* 底下和输入框之间留一段空（手机上是 8，见手机那段）；账号表露几个也按这段算（app.js 的 fitAccts）。
    宽屏的新会话页（fresh-page）里这一块是 display: contents，外边距不起作用 */
@@ -1733,10 +2017,9 @@ button.chip { line-height: inherit; }
   .fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 20%, transparent); }
   .fresh-clouds > i:nth-child(3) { --c: var(--me); }
 }
-.fresh-clouds { --cx: calc(50% + (max(16px, 50% - 460px) - max(72px, 50% - 460px)) / 2); --cy: 50%;
+.fresh-clouds { --cx: 50%; --cy: 50%;   /* 对话区左右内边距一样（.logwrap .log），正文正中就是区域正中 */
                 position: absolute; inset: 0; overflow: hidden; pointer-events: none; transition: opacity 0.4s linear; }
 .fresh-clouds.gone { opacity: 0; }
-@media (max-width: 768px) { .fresh-clouds { --cx: 50%; } }   /* 这么窄时对话区左右内边距都是 16px */
 .fresh-clouds > i { position: absolute; translate: -50% -50%; border-radius: 50%; background: radial-gradient(closest-side, var(--c), transparent);
                     animation: cloud-puff 1.8s cubic-bezier(0.2, 0, 0, 1) both; }
 .fresh-clouds > i:nth-child(1) { left: calc(var(--cx) - 22%); top: calc(var(--cy) + 8%);
@@ -1746,6 +2029,8 @@ button.chip { line-height: inherit; }
 .fresh-clouds > i:nth-child(3) { left: calc(var(--cx) + 22%); top: calc(var(--cy) + 6%); width: 44%; height: 56%;
                                  transform-origin: 2% 25%; animation-delay: 0.5s; }
 @keyframes cloud-puff { from { opacity: 0; transform: scale(0.2); } }
+/* 云上的符号波纹（fresh-ripple.js）：颜色从这里取，跟着主题色和深浅色变 */
+.fresh-ripple { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--me-strong); background: transparent; --ripple-bg: var(--bg); }
 @media (prefers-reduced-motion: reduce) { .fresh-clouds > i, .log .fresh .fresh-hi { animation: none; } }
 /* 会动的颜文字：各帧叠在同一格，只亮当前帧（见 kao.js）。
    当前帧不能写 visibility: visible，不然会盖过隐藏标签页的 visibility: hidden，切走了还留在屏幕上 */
@@ -1813,7 +2098,7 @@ button.chip { line-height: inherit; }
   /* 按钮本身贴合标题行，图标才不会偏下；手指的感应区用透明区往外扩 */
   .peek-btn::before { inset: -9px -4px; }
   .icon-btn { width: 36px; height: 36px; }   /* 发送／停止本来就是 36 的正方形，这里不用再写一遍 */
-  .to-bottom { width: 40px; height: 40px; }  /* 回到底部是正圆 */
+  .to-jump { width: 40px; height: 40px; }  /* 回到顶部 / 底部是正圆 */
   .switch { padding: 4px 0; }
   .dd-item { padding: 9px 8px; }
 }
@@ -1821,14 +2106,12 @@ button.chip { line-height: inherit; }
 @media (max-width: 760px) {
   /* Claude 的回复占满左右宽度，窄屏上不再留 15% 的空 */
   .bubble.ai { flex: 1 1 auto; min-width: 0; max-width: none; }
-  /* 回到顶部、回到底部平时藏着，只在往上翻时浮出来（minimap.js 的 scrollUp），往下滚或停下 2.5 秒就原地淡出 */
-  .to-top, .to-bottom { width: 40px; height: 40px;
-                        transition: opacity 0.18s, transform 0.18s; }
-  .to-top:not(.up), .to-bottom:not(.up) { opacity: 0; pointer-events: none; }   /* 原地淡入淡出，不上下挪 */
-  /* 往上翻到一定高度 farFromBottom 才变真，回到底部是从 v-show 藏着（display: none）直接带着 .up 冒出来的，
-     这种情况过渡不会起步，按钮就闪现了；给它一个起始样式，从透明、偏下一点淡入，和回到顶部一样 */
-  @starting-style { .to-top.up, .to-bottom.up { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { .to-top, .to-bottom { transition: none; } }
+  /* 回到顶部 / 底部平时藏着，翻动时（往上往下都算）浮出来（minimap.js 的 jumpPeek），停下 2.5 秒就原地淡出 */
+  .to-jump { width: 40px; height: 40px; transition: opacity 0.18s, transform 0.18s; }
+  .to-jump:not(.peek) { opacity: 0; pointer-events: none; }   /* 原地淡入淡出，不上下挪 */
+  /* 从藏着（visibility: hidden）直接带着 .peek 冒出来时过渡可能不起步，按钮就闪现了；给它一个起始样式，从透明淡入 */
+  @starting-style { .to-jump.peek { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .to-jump { transition: none; } }
   /* 弹出的卡片也和看板一样，能点的东西放到底下拇指够得着的地方（全部会话看板另说）：
      会话信息的头部拆开，标题和路径留在顶上，导出、刷新、关闭挪到最底下；
      选文件夹和找话整张上下翻过来，输入框和按钮在最底下，列表在上面 */
@@ -1836,8 +2119,9 @@ button.chip { line-height: inherit; }
   .info-head small { flex: none; }
   .head-btns { order: 99; display: flex; justify-content: flex-end; gap: 8px; }
   /* 预定面板和它的付款确认不翻：价格和付款按钮要在最底下，从上往下读才顺；
-     设备页也不翻，和会话信息一样标题在上、返回和关闭在最底下：添加电脑那页从上往下是命令、进度、结果，翻过来就读不通了 */
-  section.picker:not(.info, .reserve, .rv-confirm, .devices, .price-list) { flex-direction: column-reverse; }
+     设备页也不翻，和会话信息一样标题在上、返回和关闭在最底下：添加电脑那页从上往下是命令、进度、结果，翻过来就读不通了；
+     上下文管理（.ctxm）也不翻：从上往下是说明、待生效的、筛选、列表，「隐藏」那一行和关闭在最底下 */
+  section.picker:not(.info, .reserve, .rv-confirm, .devices, .price-list, .round-panel, .ctxm) { flex-direction: column-reverse; }
   /* 下看板留在原处时（没有输入框底下那一排）：「只读」这种不能点的灰标签藏起来省地方，模型、权限放不下就截，
      思考强度不写在模型小标签里（只在模型面板里选），上下文小标签撑满这一排的高度 */
   .bar .chip.faint:not(.mode-chip) { display: none; }
@@ -1846,7 +2130,7 @@ button.chip { line-height: inherit; }
   .bar .chip-grp > .ctx-dd { align-self: stretch; }
   /* 新会话标签页撑满对话区：颜文字在上面那块空里上下居中，工作区、标签、账号和下面的小字沉到底、贴着输入框，
      左右比对话区再多收 12px */
-  .log-body:has(> .fresh) { display: flex; flex-direction: column; }
+  .log.fresh-tab > .log-body { display: flex; flex-direction: column; }
   /* 最后一行离输入框顶边 8，和输入框底边到小标签那排一样近（以前空 38）：输入框自己有上外边距 10，
      这里写 −2 抵掉它。不能把输入框那 10 去掉：.log-body 的最小高度是按它算的，去掉了输入框和小标签整个往上跑 10、底下空出一截 */
   .log .fresh { flex: 1; margin: 0 auto -2px; padding: 0 12px; }
@@ -1865,37 +2149,30 @@ button.chip { line-height: inherit; }
   .tab { max-width: 150px; }
   /* 别人的会话只能看时，输入框的位置那行说明贴底，离底和左右离屏幕边一样（输入框自己的位置见「输入框」那段） */
   .composer { --pad: 6px; --side: 12px; bottom: 0; }
-  .overview { width: 100vw; height: 100dvh; }
-  /* 说明文字单独成一行，排在标题和按钮下面，不再挤在中间把那一块顶得很高 */
-  .overview > header { flex-wrap: wrap; row-gap: 4px; }
-  .overview > header strong { margin-right: auto; }
-  .overview > header small { order: 9; flex: 0 0 100%; }
-  /* 分组、排序那几个控件也单独一行，排在说明文字上面 */
-  .overview > header .ov-ctrl { order: 8; flex: 0 0 100%; }
+  /* 和别的弹窗一样是一张浮着的卡片，四边各留 8px（不再 100vw × 100dvh 顶满整个屏幕） */
+  .overview { width: calc(100vw - 16px); height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+              padding: 18px 14px 12px; border-radius: 24px; }
+  /* 钩子那一行：两个下拉和「删除」排第一行，匹配条件的输入框单独占第二行，不再被挤成两个字宽 */
+  .pc-hook-head input { order: 9; flex-basis: 100%; }
+  .pc-hook-head .mini { margin-left: auto; }
   /* 工作区那一行：路径再长也只截自己，会话数和「在这里新建」不被挤换行 */
   .group h3 code { flex: 1; min-width: 0; }
   .group h3 small, .group h3 .mini { flex: none; white-space: nowrap; }
-  /* 卡片排两列，内边距收一点，一屏能多看几个 */
-  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .card { min-height: 64px; padding: 8px 10px; gap: 4px; }
-  /* 标签栏挪到卡片墙上面，横着排一行，能左右滑 */
+  /* 标签栏挪到会话列表上面（两行药丸的样子写在后面「手机上一行一个会话」那段） */
   .overview-body { flex-direction: column; gap: 8px; }
-  .tag-side { width: auto; flex-direction: row; overflow: auto hidden; padding: 0 0 6px;
-              border-right: none; border-bottom: 1px solid var(--line); }
-  .tag-item { flex: none; }
   /* 遮罩把卡片放在屏幕正中，不是贴底的抽屉，两边各留一点，和电脑上一样是一张浮着的卡片 */
   .picker { width: calc(100vw - 16px); max-height: 88dvh; }
   .dd-panel.modes { width: min(320px, 92vw); }
   /* 手机上账号表收窄列距、血条最短 40px，还放不下先挤号名后面的角标（见账号表角标那段），再放不下才整张表左右滑 */
   /* 96vw（以前 94vw）：编号右对齐给一位数的号前面补了一个字宽，卡片两边各少留 1vw 补回来，
-     375 宽的手机上挂「50%off」的 gpt3 照旧不挤角标 */
+     375 宽的手机上挂「50%off」的号照旧不挤角标 */
   .dd-panel.modes.acct-panel { width: 96vw; max-width: 96vw; }
   /* 上下文组成：图在最上面、悬停说明和切换那一行在最下面，都固定；只有中间的表和灰字（ctx-scroll）滚。
      卡片自己不滚：一层层都是 min-height: 0 的弹性盒子或网格，卡片的限高才传得到中间那块 */
   .bar .dd-panel.ctx-panel { overflow: hidden; }
   .ctx-panel > .ctx-views-box { flex: 1 1 auto; min-height: 0; }
   .ctx-views-box > .ctx-stack { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-  .ctx-map { min-height: 0; grid-template-columns: minmax(0, 1fr);
+  .ctx-map, .ctx-map.has-runs { min-height: 0; grid-template-columns: minmax(0, 1fr);
              grid-template-areas: "crumbs" "ring" "scroll" "line"; grid-template-rows: auto auto minmax(0, 1fr) auto; }
   .ctx-ring { justify-self: center; width: min(250px, 72vw); height: auto; }
   .ctx-scroll { grid-area: scroll; display: flex; flex-direction: column; gap: 8px; min-height: 0;
@@ -1922,21 +2199,20 @@ button.chip { line-height: inherit; }
 /* 照 Gemini：这些圆按钮（页面上浮着的、侧边栏里的搜索、收起、返回、齿轮）平时没有底、边框和阴影，悬停才垫一层 8% 的底（--hover-fill） */
 :root { --hover-fill: color-mix(in srgb, var(--text) 8%, transparent); }
 .bar-head .icon-btn, .side-round { flex: none; width: 40px; height: 40px; padding: 0; display: grid; place-items: center;
-                                   border: none; border-radius: 50%; color: var(--text); background: none; box-shadow: none;
-                                   transition: background-color 0.15s; }
+                                   border: none; border-radius: 50%; color: var(--text); background: none; box-shadow: inset 0 0 0 var(--hair-w) transparent;
+                                   transition: background-color 0.15s, box-shadow 0.2s; }
 .bar-head .icon-btn:hover, .side-round:hover { background: var(--hover-fill); }
 .bar-head .icon-btn svg { width: 18px; height: 18px; }
-/* 窄屏这三个（侧边栏、新建、「⋯」）垫一片和页面同色的圆底，不要阴影：停在顶上时和底色融在一起、没有边；
-   往下滑了正文从底下走过，淡入一圈极细的淡灰边，看得出按钮的轮廓（用户反馈的；html.log-away-top 由 minimap.js 的 measure 挂）。
+/* 顶上这几颗（侧边栏、新建、审稿、「⋯」，连同分身药丸和沉浸那颗）压到正文那一栏时（html.bar-over，app.js 的 markBarOver 按位置量）
+   一起垫一片和页面同色的圆底，没压到都不垫；不按屏宽一刀切（以前窄过 760px 才垫、沉浸那颗一直垫，中间那段已经叠在字上了还没底）。不要阴影：停在顶上时和底色融在一起、没有边；
+   往下滑了正文从底下走过，淡入一圈极细的淡灰边，看得出按钮的轮廓（html.log-away-top 由 minimap.js 的 measure 挂）。
    细边用内阴影画：边框写零点几像素有的浏览器会取整成 1px。粗细取一个物理像素（2 倍屏 0.5px、3 倍屏 0.34px），颜色只有字色的 9%，
-   照 Gemini 那样淡（用户反馈再细、再淡一点） */
+   照 Gemini 那样淡 */
 :root { --hairline: color-mix(in srgb, var(--text) 9%, transparent); --hair-w: 0.5px; }
 @media (min-resolution: 2.5dppx) { :root { --hair-w: 0.34px; } }
-@media (max-width: 760px) {
-  .bar-head .icon-btn { background: var(--bg); box-shadow: inset 0 0 0 var(--hair-w) transparent; transition: background-color 0.15s, box-shadow 0.2s; }
-  .bar-head .icon-btn:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
-  html.log-away-top .bar-head .icon-btn { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
-}
+html.bar-over .bar-head .icon-btn { background: var(--bg); }
+html.bar-over .bar-head .icon-btn:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+html.bar-over.log-away-top .bar-head .icon-btn { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
 .new-btn svg, svg.ico24 { stroke-width: 1.9; }   /* 24 格画布的图标，线宽按它算，看着和别的一样粗 */
 /* 右上角：窄屏是笔和「⋯」，笔把两个一起推到右边；宽屏没有这里的笔，「⋯」自己靠右 */
 .bar-head .more-btn { margin-left: auto; }
@@ -1956,8 +2232,103 @@ button.chip { line-height: inherit; }
 .bar-head .rail-search { position: absolute; left: 12px; top: 104px; }
 /* 宽屏收起侧边栏时左下角的头像：落在侧边栏底下那个头像原来的位置（30px 的圆，中心离左 29px、离底 30px，见 .side-foot、.side-me） */
 .bar-head .rail-me { position: fixed; left: 9px; bottom: 10px; }
+/* 宽屏开合侧边栏时顶上那排的 left 在 0 和 290 之间过渡，左边这一列跟着它的话，收起时一冒出来在 302 处、再滑 290 回到左边，展开时又一下子没了。
+   宽屏把侧边栏那颗、笔、搜索钉在窗口上（位置和收着时一样：顶上那排收着时 left 是 0），开合时原地淡入淡出（index.html 的 rail-fade）；
+   侧边栏那颗不在排里了，分身药丸收着时让出它的 40 + 8，开着时它本来就是最左边，让出的这截跟着顶上那排同一条曲线收放 */
+html.side-wide .bar-head .side-btn { position: fixed; left: 12px; top: 12px; }
+html.side-wide .bar-head :is(.new-btn.rail, .rail-search) { position: fixed; }
+html.side-wide .bar-head .fam { margin-left: 48px; transition: margin-left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+html.side-docked .bar-head .fam { margin-left: 0; }
+/* 带上 .bar-head：不然压不过上面 .bar-head .icon-btn 的 transition，淡入淡出不起作用 */
+.bar-head .rail-fade-enter-active, .bar-head .rail-fade-leave-active { transition: opacity 0.2s ease; }
+.bar-head .rail-fade-enter-from, .bar-head .rail-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .bar-head .rail-fade-enter-active, .bar-head .rail-fade-leave-active, html.side-wide .bar-head .fam { transition: none; } }
+/* 左上角的分身药丸（index.html 的 .fam，sessions.js 的 family）：挨在侧边栏按钮右边，和那几颗 40px 的圆按钮一样高，两头半圆同它们的圆角。
+   底色和那几颗圆按钮对齐：没压到正文时没有底、悬停时垫 --hover-fill；压到正文时（html.bar-over）垫一片页面同色的底，
+   悬停和展开时深 8%，往下滑了淡入一圈极细的边（见「上看板」那段 .bar-head .icon-btn）。
+   药丸里是分叉图标、一共几个、状态点；卡片和右键菜单一个样子（大圆角、白卡片、两层投影），一行一颗药丸：状态点、名字、分身还是子会话、多久前动过。
+   手机上卡片铺满左右、贴着顶上按钮那一行下面 */
+/* 离场的药丸按它钉位置（sessions.js 的 famPin）。min-height 和药丸一样高：最后一颗钉成 absolute 以后这层没了高度，
+   在看板里上下居中就往下挪半颗，药丸跟着往下闪一下再淡出 */
+.bar-head .fam { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; }
+.bar-head .fam:empty { display: none; }
+.fam-kids { position: relative; display: flex; min-width: 0; }
+.fam-pill { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 13px;
+            border: none; border-radius: 999px; background: none; color: var(--text);
+            font-size: 13px; white-space: nowrap; box-shadow: inset 0 0 0 var(--hair-w) transparent; transition: background-color 0.15s, box-shadow 0.2s; }
+/* 悬停只给有鼠标的设备：手机上点过以后 :hover 一直挂着，收起卡片后药丸还是灰的。
+   展开着也不铺灰 */
+@media (hover: hover) { .fam-pill:hover { background: var(--hover-fill); } }
+html.bar-over .fam-pill { background: var(--bg); }
+@media (hover: hover) { html.bar-over .fam-pill:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); } }
+html.bar-over.log-away-top .fam-pill { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.fam-pill span { overflow: hidden; text-overflow: ellipsis; }
+/* 字按字形居中：按行框居中时汉字偏上，一台手机上约 0.75px、测试浏览器里 2px（按墨迹量）。
+   不用 text-box 裁行框：字的盒子裁到大写字母那么高，上面的 overflow: hidden（截省略号要它）就把汉字上下切掉了。
+   glyph.js 按这台设备的字体量出偏差，一侧补两倍的内边距（--glyph-pill-pt / -pb），药丸照旧上下居中摆这个盒子，字就挪回中心 */
+.fam-pill span { padding-top: var(--glyph-pill-pt, 0px); padding-bottom: var(--glyph-pill-pb, 0px); }
+.fam-pill svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round;
+                stroke-linejoin: round; }
+.fam-n { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.fam-sq { align-self: flex-start; margin: 8px 0 0 -6px; color: var(--muted); font-family: var(--mono); font-size: 9.5px; line-height: 1; }   /* 孙会话药丸图标右上角的 2 */
+.fam-pill .kid-dot { margin-left: 2px; }
+/* 返回主会话：40px 的圆（和侧边栏、新建、「⋯」几颗圆按钮一样大），只有箭头（左右各 13px + 14px 的箭头） */
+.fam-back { flex: none; gap: 0; padding: 0 13px; }
+.fam-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; flex-direction: column; gap: 2px;
+           width: max-content; min-width: 240px; max-width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 420px); overflow-y: auto;
+           padding: 8px; border-radius: 18px; background: var(--panel);
+           box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); transform-origin: 24px top; }
+.fam-row { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px 0 12px; border: none; border-radius: 999px;
+           background: none; color: var(--text); font-size: 13.5px; text-align: left; transition: background-color 0.15s; }
+.fam-row:hover { background: var(--hover-fill); }
+/* 名字和它后面的分叉图标、个数一格（index.html 的 fam-line）：名字长了先截名字，图标个数紧跟在名字后面 */
+.fam-line { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.fam-line .side-kids { flex: none; }
+.fam-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 0.6s ease; }
+.fam-name.cold { color: color-mix(in srgb, var(--muted) 70%, var(--bg)); }   /* 冷了的，同侧边栏 */
+.fam-row .fam-kind, .fam-row .fam-ctx, .fam-row .fam-cost, .fam-row .fam-time, .fam-row .side-kids { transition: opacity 0.6s ease; }
+.fam-row.cold-row .fam-kind, .fam-row.cold-row .fam-ctx, .fam-row.cold-row .fam-cost, .fam-row.cold-row .fam-time, .fam-row.cold-row .side-kids { opacity: 0.55; }
+/* 冷了的折在这一行后面（index.html 的 fam-cold-head）：横跨整张表，小箭头加一行小字 */
+.fam-row.fam-cold-head { display: flex; grid-column: 1 / -1; gap: 6px; height: 32px; color: var(--muted); font-size: 12.5px; }
+.fam-cold-head .side-grp-arrow.open { transform: rotate(90deg); }
+.fam-kind { flex: none; min-width: 3em; text-align: center; padding: 0 6px; border-radius: 8px; background: var(--hover-fill); color: var(--muted); font-size: 11px; line-height: 16px; }
+.fam-time { flex: none; min-width: 24px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* 上下文、花费两列：等宽字体、靠右；花费的着色同对话里那列（.pts，前面的零灰） */
+.fam-ctx, .fam-cost { flex: none; text-align: right; font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.fam-ctx { min-width: 5ch; color: var(--muted); }   /* 不认 subgrid 的旧浏览器：按最长的「1000k」「123.456¥」留定宽对齐 */
+.fam-cost { min-width: 8ch; }
+.fam-cost .pts { margin-right: 0; }
+.fam-err { margin: 0; padding: 4px 12px 6px; color: var(--err); font-size: 12px; line-height: 1.5; white-space: normal; }
+/* 卡片是一张表：每行借卡片的列（subgrid），每列一样宽、宽度就是这一列里最长的那个，几行上下对齐，也不按最长的可能值多留空白
+   （定宽时花费列平常只有「0.031¥」却留了八个字宽，和别的列隔得偏开）。种类那格跟着拉成一样宽 */
+@supports (grid-template-columns: subgrid) {
+  .fam-pop { display: grid; grid-template-columns: auto minmax(0, 1fr) repeat(4, auto); column-gap: 8px; row-gap: 2px; align-content: start; }
+  .fam-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+  .fam-err { grid-column: 1 / -1; }
+  .fam-ctx, .fam-cost, .fam-kind { min-width: 0; }
+}
+@media (max-width: 760px) {
+  .fam-pop { position: fixed; top: 60px; left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+}
+.fam-pill-enter-active, .fam-pill-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.fam-pill-enter-from, .fam-pill-leave-to { opacity: 0; transform: scale(0.92); }
+.fam-num-enter-active, .fam-num-leave-active { transition: opacity 0.12s ease; }
+.fam-num-enter-from, .fam-num-leave-to { opacity: 0; }
+.fam-pop-enter-active { transition: opacity 0.18s ease-out, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.15); }
+.fam-pop-leave-active { transition: opacity 0.14s ease-in, transform 0.14s ease-in; }
+.fam-pop-enter-from, .fam-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
+.fam-row-enter-active, .fam-row-leave-active { transition: opacity 0.18s ease; }
+.fam-row-enter-from, .fam-row-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .fam-pill, .fam-pill-enter-active, .fam-pill-leave-active, .fam-num-enter-active, .fam-num-leave-active,
+  .fam-pop-enter-active, .fam-pop-leave-active, .fam-row-enter-active, .fam-row-leave-active { transition: none; }
+}
 /* 标签页栏让开它：头像那颗按钮右边到 49px，再空 9px */
 .tabbar.me-gap { padding-left: 58px; }
+/* 让开以后标签页照旧按整个窗口宽度居中，不按让剩下的那段居中：右端补一块和左边多出来的一样宽的空位
+   （58px − 原来的 6px = 52px），两边一样宽，正中就是窗口正中。放不下时这块先缩没（收缩权重很大），标签页能滚动的宽度和原来一样。
+   栏里各项之间有 4px 间距（.tabbar 的 gap），这块也会多吃一份，负的左外边距把它抵掉 */
+.tabbar.me-gap::after { content: ""; flex: 0 1000 52px; min-width: 0; margin-left: -4px; }
 /* 输入框：一颗药丸（谷歌那种）：左边「＋」，中间文字，右边发送这些按钮，只有一行字时 56px 高、两头正好半圆；
    字多了变高、按钮让到文字底下（chat.js 的 drop），圆角不变，四个角不会把字切掉。
    它和底下那一排小标签（.tools-slot）都贴底悬浮在对话区这个滚动区里，回弹时两个一起动。
@@ -1975,7 +2346,7 @@ button.chip { line-height: inherit; }
 form.composer { --pad: 10px; --side: 18px; border-radius: 28px; padding-left: calc(var(--pad) + 40px);
                 box-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px -12px rgb(0 0 0 / 0.22);
                 --drop-shift: 32px; }   /* 「＋」让出的宽度（pad + 40 − side），chat.js 的 fitButtons 要用，改了 pad、side 跟着改 */
-/* 先窄后宽（用户反馈电脑上一开始太长）：起始 640px，打字时按最长那一行往两边变宽（chat.js 的 fitWidth 写 --composer-w），
+/* 先窄后宽（电脑上一开始就铺满显得太长）：起始 640px，打字时按最长那一行往两边变宽（chat.js 的 fitWidth 写 --composer-w，写在输入框和同一页的 .tools-slot 上，不写在整段正文的祖先上），
    宽到这一栏才折行变高；手机上这一栏比 640 窄，照旧撑满。不做宽度动画：量高度时要按变好的宽度量，动画半路量会先折行再弹回去 */
 :root { --composer-min: 640px; }
 form.composer { width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
@@ -1983,8 +2354,8 @@ form.composer { width: min(100%, max(var(--composer-min), var(--composer-w, 0px)
 .tools-slot > .bar-tools { flex: none; width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
 /* 字多到按钮让到底下以后（drop），「＋」也在底下那一行，文字不用再给它让位：左右一样宽（用户反馈多行时左右边距没对齐） */
 form.composer.drop { padding-left: var(--side); }
-/* 输入框没点进去时不描边，点进去照旧换主题色的边 */
-form.composer:not(:focus-within) { border-color: transparent; }
+/* 输入框不描边，点进去也不换主题色的边 */
+form.composer { border-color: transparent; }
 /* 后台的标签页也一样让：滑动翻页时邻页先露出来，它的输入框要已经在原位，不然松手切过去那一下才从标签页栏底下跳上来 */
 .log form.composer, .log p.composer-off { bottom: calc(var(--tools-slot-h) - 16px); }   /* 只能看时的那行说明也压在小标签那一排上面 */
 /* 顶上同样淡入淡出：浮着的圆按钮底下，滚上去的正文渐渐变淡，贴边那头是十成底色、正文完全淡没
@@ -1997,6 +2368,13 @@ form.composer:not(:focus-within) { border-color: transparent; }
 .tools-slot { position: sticky; bottom: -16px; z-index: 6; height: var(--tools-slot-h); margin-bottom: -16px;
               padding-bottom: var(--tabbar-h, 0px); display: flex; align-items: center; }
 .tools-slot:is(:hover, :focus-within, :has(.dd.on)) { z-index: 9; }
+/* 抬到输入框上面时，底下那层淡出（::after）跟着抬上来，会压住输入框底下那一截（悬停模型栏时渐变盖住输入框）。
+   两者实际叠了多少要看排版（量到过 26px），由 app.js 在抬起来那一下量出来写进 --slot-under：这么高的一段淡出完全去掉，输入框照常露出来；
+   输入框的阴影还往下伸 20px 左右，一刀切在底边会把阴影切出一道硬边，所以再往下 20px 里淡出从无到有渐渐浮现，阴影看着和平时一样；
+   再往下的淡出照旧，小标签底下的浓淡不变 */
+.tools-slot:is(:hover, :focus-within, :has(.dd.on))::after {
+  -webkit-mask-image: linear-gradient(transparent var(--slot-under, 0px), #000 calc(var(--slot-under, 0px) + 20px));
+  mask-image: linear-gradient(transparent var(--slot-under, 0px), #000 calc(var(--slot-under, 0px) + 20px)); }
 /* 淡出就在这一排：顶上透明（紧挨着输入框底边的正文还看得见），往下 12px（没开底部标签页时正好是这一排的 25%）已经是八成八的页面底色，再晚变浓，
    滑进来的正文会和小标签的字叠在一起看不清；往下接着加深，贴窗口底边那头是十成底色、正文完全淡没（以前到底是九成五）。
    开着底部标签页时这一排连标签页栏那截一起铺到窗口底边，标签页栏自己不垫底色，两段算一整片渐隐，最浓的在真正的最底下
@@ -2028,7 +2406,7 @@ form.composer:not(:focus-within) { border-color: transparent; }
 .bar-tools .chip:hover, .bar-tools .dd.on > .chip { background: var(--hover-fill); color: var(--text); border: none; }
 @media (max-width: 760px) {
   .bar-tools .chip { padding: 0 9px; font-size: 12.5px; }
-  /* 账号名本来就短（cc9 这种），不截，省下地方给模型和权限 */
+  /* 账号名本来就短，不截，省下地方给模型和权限 */
   .bar-tools .chip-grp > .dd:has(> .acct-chip), .bar-tools .acct-chip { flex: none; max-width: none; }
   /* 手机上宽度不够，中间那段不居中。三段拆开，每颗小标签直接排在这一行里，剩下的地方平均分在每两颗之间
      （不然空地全挤在模型和设备之间）；先后不变，照旧是模型在最左、账号在最右 */
@@ -2067,20 +2445,49 @@ form.composer:not(:focus-within) { border-color: transparent; }
 /* 卡片现在在对话区这个滚动区里，伸出对话区顶上会被裁掉：手机上限高，里面自己滚 */
 @media (max-width: 760px) {
   .bar-tools .dd-panel { max-height: calc(100dvh - 200px); overflow-y: auto; overscroll-behavior: contain; }
-  /* 账号卡片省列宽：重置时间照侧边栏只写一个单位（「2h」，不写 in），代理端口只写最后一位（「-4」） */
-  .acct-panel :is(.q-in-long, .port-long) { display: none; }
-  .acct-panel :is(.q-in-short, .port-short) { display: inline; }
-  /* 代理那一列整列不要：表头和各行的最后一格都是它，少一列轨道。
-     本周用完的号（week-out）最后一格是「本周额度已用尽」那句，不藏 */
-  /* 卡片比表宽时，多出来的宽度全给血条（至少 40px），别的列照旧按内容排，不被均摊撑开列距 */
-  .acct-panel .acct-table { grid-template-columns: auto minmax(40px, 1fr) auto auto auto auto auto; }
-  .acct-panel .acct-head > .acct-head-proxy, .acct-panel .acct-row:not(.acct-head, .week-out) > :last-child { display: none; }
+  /* 账号卡片省列宽：重置时间不写 in（还是两个单位，「2h 13m」），代理端口只写最后一位（「-4」） */
+  .acct-panel :is(.q-in-pre, .port-long) { display: none; }
+  .acct-panel .port-short { display: inline; }
 }
 /* 账号卡片里写「已重置」的那格后面没有重置时间：把右边那格空的收掉，它自己跨两列，不撑宽百分比那一列 */
 .acct-panel .q-reset { grid-column: span 2; }
 .acct-panel .q-reset + .q-in { display: none; }
-/* 只写一个单位的重置时间、只写最后一位的端口：平时不露，手机上的账号卡片才换上 */
-.q-in-short, .port-short { display: none; }
+/* 账号卡片的 5 小时、本周各一格（quota.js 的 QuotaCell）：两格一样宽，数字和重置时间在上、细血条在下。
+   颜色只画在血条上（够用绿、过半黄、快见底红，分档同 quota.js 的 tier），数字用正文色，只有快见底才变红；不垫权威读数的淡底 */
+/* 代理那一列整列不要（各号都走同一个端口）：表头和各行的代理格都藏掉，少一列轨道。
+   按类名藏、不按最后一格藏：点一行时水波（ripple.js）临时塞进行里当最后一个，按位置藏的话代理格会露出来闪一下 */
+.acct-panel .acct-table { grid-template-columns: auto minmax(104px, 1fr) minmax(104px, 1fr) auto; }
+.acct-panel .acct-head > .acct-head-proxy, .acct-panel .acct-row > .acct-proxy-cell { display: none; }
+/* 查询列靠右：表头（代理那格藏着，它是倒数第二个）和各行几分钟前 */
+.acct-panel .acct-head > span:nth-last-child(2), .acct-panel .acct-row > .acct-dim { justify-self: end; text-align: right; }
+/* 表头这一行的内边距比下面各行小 4px，靠右后要补上才和几分钟前对齐 */
+.acct-panel .acct-head > span:nth-last-child(2) { margin-right: 4px; }
+.acct-panel :is(.acct-table, .acct-body) > .acct-row > .acct-balance { grid-column: span 2; }
+.q-cell { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.q-cell-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.acct-panel .q-cell b { color: var(--muted); font-size: 12px; font-weight: normal; font-variant-numeric: tabular-nums; }
+.acct-panel .q-cell b.q-low { color: #d0453a; }
+/* 本周那格写自己订的「订x%」时用周预定的深蓝（同血条上的 q-blue-w），整号快见底也不变红：这份是自己的 */
+.acct-panel .q-cell b.q-own { color: #2f6fd0; }
+.q-cell .q-in { margin-left: 0; }
+.q-cell .q-bar { --r: 2px; height: 4px; border-radius: 2px; }
+.q-cell .q-bar .q-seg { transition: width 0.3s ease, background-color 0.3s ease; }
+.q-cell.q-mid .q-bar .q-rest { background: #c79a1e; }
+.q-cell.q-low .q-bar .q-rest { background: #d0453a; }
+@media (prefers-reduced-motion: reduce) { .q-cell .q-bar .q-seg { transition: none; } }
+/* 账号卡片里套餐比 Pro 大的号（满额超过 100%）：每 100% 一根 2px 细线，上下隔 1px，最多 5 根，最上面一根是剩余所在的那层，
+   用完一根下一根接着用；近 30 分钟用掉的淡红跨层时接到上面那根上（quota.js 的 layer、view.lines）。以前只画剩余所在的那层、
+   底色浅绿表示下面还有，淡红一铺满就看不出还有几管，所以改成这样。
+   百分比那行和细线贴紧：字的行高收到 12px，和细线只隔 2px（百分比上下留白太多，max 的单独收窄），这一格正好 28px。
+   表里有这样的号时，每个号的两格都定成 28px，单根的号字和血条整体上下居中，各行一样高；没有就照旧 */
+.q-lines { display: flex; flex-direction: column; gap: 1px; }
+.q-lines.multi .q-bar { --r: 1px; height: 2px; border-radius: 1px; }
+.q-cell:has(> .q-lines.multi) { gap: 2px; }
+.q-cell:has(> .q-lines.multi) > .q-cell-top { height: 12px; line-height: 12px; }
+.acct-table:has(.q-lines.multi) .q-cell { height: 28px; justify-content: center; }
+@media (max-width: 760px) { .acct-panel .acct-table { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; } }
+/* 只写最后一位的端口：平时不露，手机上的账号卡片才换上 */
+.port-short { display: none; }
 /* 卡片里的选项：圆角大一号，选中的垫主题色浅底 */
 .bar-tools .dd-panel .dd-item { border-radius: 14px; padding: 7px 12px; border-color: transparent; }
 .bar-tools .dd-panel .dd-item.on { background: color-mix(in srgb, var(--me) 70%, transparent); }
@@ -2092,8 +2499,8 @@ form.composer:not(:focus-within) { border-color: transparent; }
 
 /* 侧边栏：从左边滑出来，右边留一条缝露出压暗的页面（.side-shade，点它收起）；进出都滑（<transition name="side-in">，
    动画写在里面两层上，外壳只给 Vue 认时长）。整张一个滚动区，顶上、底下两条固定浮在上面、渐变透明，内容从底下滚过去 */
-/* 侧边栏宽 264px（用户反馈从 360 缩到 240，会话改成一行以后又稍稍加宽）。改了它，sessions.js 里常驻的门槛（wideMq）要跟着改 */
-:root { --side-w: 264px; }
+/* 侧边栏宽 290px。改了它，sessions.js 里常驻的门槛（wideMq）要跟着改 */
+:root { --side-w: 290px; }
 /* touch-action 同对话区（.log）：横着起手的不让浏览器当成滚动，留给 app.js 的跟手收起和会话行的往右划置顶 */
 .side-wrap { position: fixed; inset: 0; z-index: 50; touch-action: pan-y pinch-zoom; }
 .side-shade { position: absolute; inset: 0; background: #0005; }
@@ -2105,13 +2512,15 @@ form.composer:not(:focus-within) { border-color: transparent; }
 .side-glow { position: absolute; inset: 0; box-shadow: 0 0 24px rgb(0 0 0 / 0.25); pointer-events: none; }
 /* 齿轮点进去的账号页、设置页铺满全屏，从侧边栏往右展开过去；返回会话那一页再收回来 */
 .side.full { width: 100vw; }
-/* 宽屏常驻（html.side-docked，app.js 挂）：不压暗、不盖住页面，页面整个挤到侧边栏右边；只有点两条横线才收 */
-html.side-docked .side-wrap { right: auto; width: var(--side-w); }
-html.side-docked .side-shade { display: none; }
-html.side-docked .side { width: var(--side-w); border-right: var(--hair-w) solid var(--hairline); }
-html.side-docked .side-glow { display: none; }
-html.side-docked .side.full { width: 100vw; }
-#app { transition: margin-left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* 宽屏常驻（html.side-docked，app.js 挂）：不压暗、不盖住页面，页面整个挤到侧边栏右边；只有点两条横线才收。
+   侧边栏自己的样子挂在 html.side-wide（宽屏就一直在）上：收起时 side-docked 先摘、侧边栏还要滑 0.26 秒，
+   挂在 side-docked 上的话这段时间压暗层铺满全屏淡出，整页闪黑 */
+html.side-wide .side-wrap { right: auto; width: var(--side-w); }
+html.side-wide .side-shade { display: none; }
+html.side-wide .side { width: var(--side-w); border-right: var(--hair-w) solid var(--hairline); }
+html.side-wide .side-glow { display: none; }
+html.side-wide .side.full { width: 100vw; }
+/* 页面跟着侧边栏让开、回来的平移在 app.js（挂 side-docked 那段，transform 挪 .logwrap）；这里不过渡 margin-left，那样每帧都要重排整段正文（长会话一帧要几百毫秒） */
 html.side-docked #app { margin-left: var(--side-w); }
 html.side-docked .bar-head { left: var(--side-w); }
 @media (prefers-reduced-motion: reduce) { #app, .bar-head { transition: none; } }
@@ -2128,6 +2537,14 @@ html.side-docked .bar-head { left: var(--side-w); }
 /* 手机上看着新会话页时栏底透明，让主题色云（.fresh-clouds）一直透到屏幕最底下；说出第一句话、换走了就恢复（index.html 的 clear） */
 @media (max-width: 760px) { .tabbar.clear { background-color: transparent; } }
 html.side-docked .tabbar { left: var(--side-w); }
+/* 没固定垂直标签栏时，宽窗口（比 760px 宽）侧边栏一打开，标签页就列在侧边栏里，这一栏向下移出窗口，收起时移回来（index.html 的 tuck）。
+   多移 1px 把上边框也带走；移出去了不接点按。输入框和小标签那排照旧让着它的高度（--tabbar-h 不变），免得整段正文跟着重排 */
+.tabbar.tuck { transform: translateY(calc(100% + 1px)); pointer-events: none; }
+/* 输入框（只能看时是那行说明）和小标签那排跟着一起降下去，降的正是栏的高度，收起侧边栏一起升回来，节奏同栏（app.js 挂 html.tab-tuck）。
+   只挪画面、不改 --tabbar-h：改它整段正文都要重排。小标签只挪里面那条 .bar-tools，不挪外面那一格（它高 48 + 栏高，挪了会伸出滚动区底边、多出能滚的一截）。
+   新会话页上输入框不贴底，不跟着动 */
+html.tab-tuck .log:not(.fresh-page) > :is(form.composer, p.composer-off),
+html.tab-tuck .log:not(.fresh-page) > .tools-slot > .bar-tools { transform: translateY(var(--tabbar-h, 0px)); }
 /* 在弹出的卡片里打字、主界面钉住不动时（kb-freeze），标签页栏也留在原处，躲到键盘后面去，不跟着视口底边往上跑 */
 html.kb-freeze .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 /* 在底下的输入框里打字时（kb-lift）也一样，标签页栏留在屏幕底边、躲在输入法后面，不跟着输入框上移 */
@@ -2137,15 +2554,25 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
    现在点单独占一格（dot-slot）：上下用负边距伸过内边距和下边框线，撑满药丸的整个高度，宽是高的一半（aspect-ratio），
    点的圆心放在这格的右边缘上，离药丸左边、离顶都正好是半个高，不管药丸多高都同心。
    --pt、--pb 是药丸上下内边距，负边距要用；这格右边再让出 4px（点的另一半），和后面的字隔 6px（.tab 的 gap），和以前一样 */
-.tab { --pt: 1px; --pb: 0px; padding: var(--pt) 8px var(--pb) 0; font-size: 12px; line-height: 1.5; }
+/* 药丸的高度写死（一行字 1.5em + 上下内边距 + 下边框线 1px，电脑 20px、手机 24px）：点那一格和叉那一格用 aspect-ratio 按拉伸后的高算宽，
+   药丸高度不定时浏览器算药丸多宽时这两格按 0 宽算，标题被挤成「新…」、「1」那样的短标题叉伸出药丸；
+   高度定了这两格的宽一起算得出来。两格的宽不能也按公式写死：后备字体把行撑高、药丸和公式对不上时，叉那一格就不是正方形，悬停的红底圆变扁、叉不居中 */
+.tab { --pt: 1px; --pb: 0px; height: calc(1.5em + var(--pt) + var(--pb) + 1px); box-sizing: border-box;
+       padding: var(--pt) 8px var(--pb) 0; font-size: 12px; line-height: 1.5; }
 @media (hover: none) { .tab { --pt: 3px; --pb: 2px; } }
 .dot-slot { flex: none; align-self: stretch; aspect-ratio: 1 / 2; display: flex; align-items: center; justify-content: flex-end;
             margin: calc(-1 * var(--pt)) 4px calc(-1 * var(--pb) - 1px) -1px; }
-.dot-slot > .dot { margin-right: -4px; }
-/* 标签页栏照别的控件改成 Material 那样（用户反馈还是旧样式）：没有分隔线和框线，标签页是药丸，
+.dot-slot > .dot { margin-right: -4px; transition: transform .2s ease; }
+/* 闲着没有点（sideDot 是 idle）时不给点留位置，药丸缩短：这格往右让的 4px 改成 -5px，
+   名字离药丸左边 = -1 + 高/2 - 5 + 6 = 半个高，和左端半圆的圆心对齐（电脑、手机一样）；
+   点出现、消失时这格的右边距跟着过渡，点从圆心缩放出来、缩回去 */
+.dot-slot { transition: margin-right .2s ease; }
+.dot-slot.empty { margin-right: -5px; }
+.dot-slot.empty > .dot { transform: scale(0); }
+/* 标签页栏照别的控件改成 Material 那样：没有分隔线和框线，标签页是药丸，
    正在看的垫实心浅底、其余灰字，悬停垫一层底；加号同样只在悬停时垫底。高度一点不变：
    框线只换成透明、宽度留着，药丸的背景铺到下边那 1px 框线上，上面 1px 内边距、下面 1px 框线，字正好上下居中。
-   关闭的叉在正在看的那个上、或者悬停时才露出来，藏着时照样占地方，悬停时旁边的标签页不跟着挪 */
+   关闭的叉每个标签页上都一直显示，电脑和手机一样 */
 .tab, .tab-new { border-color: transparent; border-radius: 999px; background: transparent; }
 .tab { color: var(--muted); transition: background-color 0.12s, color 0.12s; }   /* 切换时高亮的底淡出淡入，不闪；短一点，翻页时跟得上 */
 /* 加号和标签页同高、同字号，做成正圆（用户反馈没对齐：以前撑满整条栏，比标签页高、字号也不一样）。
@@ -2158,9 +2585,6 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 .tabs::-webkit-scrollbar { display: none; }
 .tab:hover, .tab-new:hover { border-color: transparent; background: var(--hover-fill); }
 .tab.on { color: var(--text); background: var(--fill-hi); }
-.tab:not(.on) .x { visibility: hidden; }
-.tab:hover .x { visibility: visible; }
-@media (hover: none) { .tab:not(.on) .x { display: none; } }   /* 手机上悬停不了，没在看的不白占这块地方 */
 /* 宽屏上全屏那两页的内容在中间限宽，不拉成一长条 */
 .side.full .side-body { max-width: 720px; margin: 0 auto; }
 .side.full .side-top { padding-inline: max(12px, calc(50% - 360px)); }
@@ -2172,7 +2596,9 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 @media (prefers-reduced-motion: reduce) { .side-in-enter-active *, .side-in-leave-active * { transition: none !important; } }
 /* 上下各让出固定那两条的高度，最上、最下的内容不会一直压在它们底下 */
 /* 只许上下滚：左右不滚（用户发现能左右滑），里面太长的会话名自己截成省略号 */
-.side-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 64px 0 84px; }
+.side-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 64px 0 84px;
+               scrollbar-width: none; }   /* 不显示滚动条，照样能滚 */
+.side-scroll::-webkit-scrollbar { display: none; }
 /* 会话那一页：顶上那块 104px（12 + 一行 40 + 8 + 新会话 36 + 8）、底下账号那一行 56px 都是实心的，列表只在两者之间露出来 */
 .side:not(.full) .side-scroll { padding: 104px 0 64px; }
 .side-top, .side-foot { position: absolute; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 8px;
@@ -2254,28 +2680,71 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 .side .dd-item.on .tag { color: var(--tag-fg); }   /* 选中那一行的字是主题色，标签药丸照旧用自己的颜色 */
 .side .dd-item span, .side .dd-item small { white-space: nowrap; }   /* 会话名太长就截，不折行（和原来的卡片一样） */
 .side-sess .side-dot { grid-area: 1 / 1; align-self: center; margin-right: 8px; }   /* 点有固定高度，不居中就贴在第一行顶上 */
-.side-sess .side-title { grid-area: 1 / 2; font-size: 13.5px; line-height: 20px; }
-/* 第二行：标签药丸在前、花费在后；标签多了截掉，花费一直看得见。花费几段用加号连，不写「分」，数和加号之间不留空 */
+.side-sess .side-title { grid-area: 1 / 2; font-size: 13.5px; line-height: 20px; transition: color 0.6s ease; }
+/* 冷了的会话（接着聊要整段重写，sessions.js 的 sideCold）：名字稍微灰一点，在正文色和次要文字色之间；冷热变化时字色淡入淡出 */
+.side-sess .side-title.cold { color: color-mix(in srgb, var(--muted) 70%, var(--bg)); }
+/* 冷了的整行一起淡：名字退到次要文字色再淡一截，第二行（分身计数、标签、花费）也淡下去；字号字重不动，行高对齐都不变 */
+.side-sess .side-meta, .side-sess .side-time { transition: opacity 0.6s ease; }
+.side-sess.cold-row .side-meta, .side-sess.cold-row .side-time { opacity: 0.55; }
+/* 第二行：分身计数、标签药丸，花费在最右边（见下面 .pts 那条），花费一直看得见。花费几段用加号连，不写「分」，数和加号之间不留空；
+   花费用等宽字体（用户要求），上下几行的数字宽度一样 */
 .side-sess .side-meta { grid-area: 2 / 2; display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 18px; color: var(--muted); }
+/* 这一格要截长内容（.dd-item small 的 overflow: hidden），分身计数那颗浅底药丸往外伸的一圈（左右 6px、上下 3px，见 .side-kids.some）
+   会被截掉左边和上下：格子本身往左、往上下撑出这么多，再用内边距把内容推回原位，排版一点不变，药丸整颗画得出来。
+   往左伸的 6px 落在前面那颗点留的 8px 空当里 */
+.side .side-sess .side-meta { margin: -3px 0 -3px -6px; padding: 3px 0 3px 6px; }
 .side-meta > :not(.side-tags) { flex: none; }
-.side-tags { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
-.side-tags .tag { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; }
+/* 标签那一块占满分身计数和花费之间的空当（宽度不跟着里面的字变，tag-fit.js 按它量）。放不下的标签不截字，缩成 6px、标签色点色
+   （--tag-dot，同菜单里标签前那颗点）的小点：
+   宽、高、内边距、圆角、底色一起过渡，字淡没，侧边栏变宽变窄、标签增减时来回变都有动画。
+   --tw 是写全时的宽度（tag-fit.js 量好写上，边框盒），max-width 要有具体的数才过渡得了 */
+.side-tags { flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.side-tags .tag { flex: none; height: 16px; max-width: var(--tw, none); overflow: hidden; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px;
+                  transition: max-width 0.24s ease, min-width 0.24s ease, height 0.24s ease, padding 0.24s ease, border-radius 0.24s ease,
+                              background-color 0.24s ease, color 0.16s ease; }
+/* 写死 6px（min-width 也给）：一两个字母的短标签内边距收没以后不到 6px 也撑圆 */
+.side .side-tags .tag.shrunk { min-width: 6px; max-width: 6px; height: 6px; padding: 0; border-radius: 3px; background: var(--tag-dot); color: transparent; }
+@media (prefers-reduced-motion: reduce) { .side-tags .tag { transition: none; } }
+.tag-ruler { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; }
+.tag-ruler .tag { max-width: none; padding: 0; }   /* 量尺只量字，内边距在 tag-fit.js 里加 */
 .side .dd-item small .pts { margin-right: 0; }
+.side-sess .side-meta .pts { font-family: var(--mono); font-size: 11.5px; }
+/* 侧边栏主会话合并了分身、子会话的花费前面那个「总」字（points.js 的 SpentPts）：次要文字色，和数隔一点 */
+.pts-total { margin-right: 2px; color: var(--muted); font-style: normal; font-size: 11px; }
+/* 花费不写「预估」、排到这一行最右边（紧挨时间那一列），各行的数右边对齐（标签夹在中间，长了先截标签） */
+.side-sess .side-meta > .pts { order: 1; margin-left: auto; }
 .side-sess .side-time { grid-area: 1 / 3 / 3 / 4; align-self: center; justify-self: end; min-width: 24px; margin-left: 8px; text-align: right;
                         color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* 菜单里的状态点（漏斗那几项，menu.js 的 stateDot）和选中那项右边的勾 */
 .menu-state { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
-.menu-state.unread, .menu-state.run { background: var(--me-strong); }
-.menu-state.run { animation: pulse 1.2s ease-in-out infinite; }
+.menu-state.unread { background: var(--me-strong); }
 .menu-state.attention { background: linear-gradient(90deg, var(--warn-o) 50%, var(--err) 50%); }   /* 停在额度上（橙）、出错（红）都算 */
 .menu-check { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--me-strong); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-/* 状态点（sessions.js 的 sideDot）：正在干活绿点一闪一闪（同标签栏的 .dot.run），停在额度上橙，出错、文件不在了红；
+/* 状态点（sessions.js 的 sideDot）：正在干活是呼吸圆环（下面「在跑的点」），停在额度上橙，出错、文件不在了红；
    闲着不画、照样占着位置，名字都对齐 */
 .side-dot.idle { background: transparent; }
-.side-dot.run { background: var(--me-strong); animation: pulse 1.2s ease-in-out infinite; }
 .side-dot.limit { background: var(--warn-o); }
 .side-dot.error { background: var(--err); }
 .side-dot.unread { background: var(--me-strong); }   /* 干完了、还有没看过的内容：不闪的绿点 */
+/* 分身、子会话的点（sessions.js 的 subsDot / famKidsDot）：侧边栏第二行开头、和上面的状态点同一列同样大，左上角分身药丸的字右边也一颗。
+   只有主题色一种：有在跑的是呼吸的实心点（下面「工作中的点」），都停了、有没看过的新内容是不动的实心点，别的不画 */
+.kid-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; transition: background-color 0.2s ease; }
+.kid-dot.unread { background: var(--me-strong); }
+/* 工作中的点，所有地方统一用这一条：标签栏、侧边栏会话行和垂直标签页、分身卡片、分身药丸、全部会话、漏斗菜单、
+   分身计数前那颗、送审看板「现在」那颗。主题色实心点、大小不变，透明度在 100% 和 30% 之间 1.6 秒一个来回呼吸 */
+:is(.dot, .menu-state, .kid-dot).run, .rb-now.run .rb-dot { background: var(--me-strong); animation: work-breathe 1.6s ease-in-out infinite; }
+@keyframes work-breathe { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { :is(.dot, .menu-state, .kid-dot).run, .rb-now.run .rb-dot { animation: none; } }
+.side-sess .kid-dot { grid-area: 2 / 1; align-self: center; margin-right: 8px; }
+/* 点后面「一分为二」的图标和一共几个（等宽，同花费）：0 是灰的，有的主题色，点它展开收起这一组（手指好点，点的范围往外扩一圈） */
+.side-kids { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+             transition: color 0.2s ease, background-color 0.15s ease; }
+/* 数字那格按两位数留宽（等宽字体的 2ch），0、5、12 后面的标签都从同一处起，上下对齐 */
+.side-kids span { flex: none; width: 2ch; }   /* 写死宽度：min-width 时「12」的字形比 2ch 宽出零点几像素，就差一点对不齐 */
+.side-kids svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.side-kids.some { color: var(--me-strong); margin: -3px -6px; padding: 3px 6px; border-radius: 999px; cursor: pointer; }
+.side-kids.open { background: var(--me); }
+@media (hover: hover) { .side-kids.some:hover { background: color-mix(in srgb, var(--me-strong) 14%, transparent); } }
 /* 「⋯」（会话菜单，同右上角那个）：圆的，没有边框，平时淡灰，指上去垫底。
    在药丸里直接定位，和药丸右端的半圆同心（用户反馈用网格凑的偏了 2px）：电脑上一行 48px、半圆圆心离右、离顶都是 24px，
    「⋯」是 32px 的圆、离右离顶各 8px；悬停这一行才出来，盖住时间。手机上一行 52px，36px 的圆、离右离顶各 8px，一直显示，时间让到它左边 */
@@ -2290,6 +2759,10 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
   .side .side-sess { height: 52px; padding-right: 48px; }
   .side-sess .side-more { top: 8px; right: 8px; width: 36px; height: 36px; visibility: visible; }
   .side-sess:hover .side-time { visibility: visible; }
+  /* 手机上时间挪到第一行行尾、只占第一行（不独占右边一列），第二行横跨到最右边，花费照旧靠右，和时间右边对齐。
+     电脑上照旧跨两行上下居中、悬停时换成「⋯」 */
+  .side-sess .side-time { grid-area: 1 / 3; }
+  .side-sess .side-meta { grid-area: 2 / 2 / 3 / 4; }
 }
 /* 往右划置顶（app.js 的 pinSwipe）：拖的时候这一行垫主题色的底，左边白字写「置顶」或「取消置顶」（data-pin），
    上面盖一颗和侧边栏同色的药丸（::after，正在看的那行是主题色浅底）跟着手指往右挪，行里的字一起挪；划过门槛白字从半透明变实，松手弹回 */
@@ -2302,20 +2775,26 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 .side .dd-item.on.pulling::after { background: var(--me); }
 .side-sess.pulling > * { z-index: 1; transform: translateX(var(--pull, 0px)); }
 .side-sess.pin-back::after, .side-sess.pin-back > * { transition: transform 0.24s cubic-bezier(0.3, 1.18, 0.5, 1); }
-/* 置顶的那几行第二行开头一颗小图钉 */
-.side-pin { flex: none; width: 12px; height: 12px; fill: none; stroke: var(--me-strong); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-/* 垂直标签页（index.html 的 .side-tabs）：标题和下面「最近」那一行的字对齐；一个标签页一行，40px 高（手机上 44px）的药丸，
-   只写点和标题，网格同「最近」的列表。右边的叉和「⋯」同一个圆，和药丸右端的半圆同心（离右、离顶各 4px），电脑上悬停才出来，手机上一直在 */
+/* 置顶的那几行标题左边一颗小图钉（用户要求，以前在第二行开头），跟着标题一行排，和字的中线对齐 */
+.side-pin { flex: none; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: var(--me-strong); stroke-width: 1.3;
+            stroke-linecap: round; stroke-linejoin: round; }
+/* 子会话单独成行时名字前面那个「一分为二」的图标：大小、位置同图钉，颜色是次要文字色，不抢名字 */
+.side-fork { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: var(--muted); stroke-width: 1.4;
+             stroke-linecap: round; stroke-linejoin: round; }
+/* 垂直标签页（index.html 的 .side-tabs）：标题和下面「最近」那一行的字对齐；一个标签页一行，只写点和标题，网格同「最近」的列表。
+   药丸和上面「新会话」「待办」那两颗对齐：一样宽（左右比列表各收 4px，和顶上那块的 12px 边距齐）、一样 36px 高（手机上也是）、
+   平时没有底色，悬停、正在看的那个同「最近」的列表；点只是个小点，不占图标那么宽的位置，后面照旧隔 8px 就是标题。
+   右边的叉和「⋯」同一个圆，28px，和药丸右端的半圆同心（离右、离顶各 4px），电脑上悬停才出来，手机上一直在 */
 .side-body > .side-tabs-head { min-height: 30px; padding: 0 10px; }
-.side .side-tabs { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; margin-bottom: 4px; }
+.side .side-tabs { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; margin: 0 4px 4px; }
 .side .side-tabs > * { grid-column: 1 / -1; }
-.side .side-sess.side-tab { grid-template-rows: auto; height: 40px; padding-right: 12px; }
-.side-tab .side-more { top: 4px; right: 4px; }
+.side .side-sess.side-tab { grid-template-rows: auto; height: 36px; padding: 0 14px 0 10px; }
+.side-tab .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
 .side-tab .side-more svg { fill: none; stroke-width: 1.4; stroke-linecap: round; }
 .side-tab:hover .side-title { padding-right: 24px; }   /* 叉出来时标题让开，不被盖住 */
 @media (hover: none) {
-  .side .side-sess.side-tab { height: 44px; padding-right: 44px; }
-  .side-tab .side-more { top: 4px; right: 4px; }
+  .side .side-sess.side-tab { height: 36px; padding-right: 36px; }
+  .side-tab .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
   .side-tab:hover .side-title { padding-right: 0; }
 }
 /* 最近的会话、设置：跟着整页一起滚，自己不另滚 */
@@ -2324,13 +2803,134 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 /* 列表底下接下一页的那一行（sessions.js 的 moreSide）：闲着时是空的，只留一点高度给观察者看；正在取、出错时写字 */
 .side-next { min-height: 1px; margin: 4px 12px; font-size: 12px; color: var(--muted); text-align: center; }
 .side-next.error { color: var(--err); cursor: pointer; }
+/* 子会话卡片（index.html「最近」里的 side-subs，只靠缩进看不出归属，照输入框上的指令卡片做）：
+   点父会话第二行开头那个数（.side-kids）展开收起，展开着那个数垫主题色浅底。展开时父会话那行（.fam-open）变成一颗白药丸，
+   底色、细边、阴影同输入框；卡片和侧边栏同一个白底，靠外投的影子勾出轮廓，一样宽，上面那截（--tuck，行高的一半）藏在白药丸后面，往下长出来，
+   两边是竖直的直线、正好和药丸两头的半圆相切，下面两个角是同药丸的圆角。长出、缩回、内容变了长高变矮的动画在 sessions.js 的 subsGrow / subsShrink。
+   卡片跟着外面的网格（subgrid）共用点、名字、时间三列，时间那一列和外面的行一样宽，花费、时间才和父会话那行对齐（自己一套网格时差了 5px）。
+   卡片左右各垫 4px，行的左右内边距相应少 4px：subgrid 里卡片和行的内边距都算进两头那列，加起来和外面的行（左 10、右 12，手机上右 48）一样，
+   两头的列不会被撑宽（以前缩进 18px 时撑宽了第一列、所有行一起往右挪）。多了或少了一个子会话、数变了都有淡入淡出 */
+/* 一行连同它的卡片包在 .side-fam 里（index.html）：跟着外面的列（subgrid），里面没有行距。卡片缩没了（高度等于藏在药丸后面那截、
+   上外边距负这么多）就占 0 高，外面的行一点不动；直接排在列表里时卡片前后各占一份行距，缩没了还多 2px，删掉那一下下面的会话往上跳。
+   药丸和卡片在同一层：药丸不加框线、自己不投影，不然它的影子落在卡片上；影子画在 .side-fam 的 ::before 上，
+   沿药丸加卡片整个轮廓（上面两角同药丸的半圆，下面同卡片的圆角），只有外投的影子没有底，不画在盒子里面，药丸和卡片上都没有影子。
+   它跟着卡片的实际高度走，不受卡片长高时截行的 clip-path 管（以前画在卡片自己身上，长高途中底下那截影子被截掉，长完一下冒出来）；
+   展开时（lit）淡入，一点收起就跟着卡片缩回去淡出 */
+.side .side-fam { position: relative; z-index: 0; display: grid; grid-template-columns: subgrid; }
+.side .side-fam > * { grid-column: 1 / -1; }
+.side .side-fam::before { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: 24px; pointer-events: none;
+                          box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.22); opacity: 0; transition: opacity 0.26s ease; }
+.side .side-fam.lit::before { opacity: 1; }
+@media (hover: none) { .side .side-fam::before { border-radius: 26px 26px 24px 24px; } }
+@media (prefers-reduced-motion: reduce) { .side .side-fam::before { transition: none; } }
+.side .side-sess.fam-open { z-index: 1; }
+.side .side-sess.fam-open:not(.on) { background: var(--panel); }
+@media (hover: hover) { .side .side-sess.fam-open:not(.on):hover { background: color-mix(in srgb, var(--text) 4%, var(--panel)); } }
+.side .side-subs { --tuck: 24px; position: relative; z-index: 0; display: grid; grid-template-columns: subgrid; row-gap: 2px; align-content: start;
+                   margin-top: calc(-1 * var(--tuck)); padding: calc(var(--tuck) + 4px) 4px 4px; border-radius: 0 0 24px 24px;
+                   background: var(--panel); }   /* 上沿正好在父会话那行的半高处；底色同侧边栏，轮廓靠 .side-fam 的影子 */
+.side .side-subs > * { grid-column: 1 / -1; }
+/* 卡片里一个子会话一行：36px 高，点、名字、它自己下面还有几个（有才画）、花费（右边和父会话的花费对齐）、时间 */
+.side .side-subs .side-child { grid-template-rows: auto; height: 36px; padding: 0 8px 0 6px; }
+.side-child .side-kid-line { grid-area: 1 / 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.side-child .side-kid-line .side-title { flex: 0 1 auto; min-width: 0; font-size: 13px; }
+.side-child .side-kid-line .side-kids { flex: none; }
+.side-child .side-kid-line .pts { flex: none; margin: 0 0 0 auto; font-family: var(--mono); font-size: 11.5px; }
+.side-child .side-time { grid-area: 1 / 3; }
+.side-child .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
+.side .side-subs .side-cold-head { margin: 2px 0 0; }
+@media (hover: none) {
+  .side .side-subs { --tuck: 26px; }   /* 手机上父会话那行 52px 高 */
+  /* 手机上「⋯」一直在、时间让到它左边：右边让出的和父会话那行一样（48px，减去卡片的 4px），时间和父会话的时间右边对齐，花费排在时间前面 */
+  .side .side-subs .side-child { padding-right: 44px; }
+  .side-child .side-more { top: 4px; right: 8px; width: 28px; height: 28px; }
+}
+.side-subs-row-enter-active, .side-subs-row-leave-active { transition: opacity 0.18s ease; }
+.side-subs-row-enter-from, .side-subs-row-leave-to { opacity: 0; }
+.side-subs-text-enter-active, .side-subs-text-leave-active { transition: opacity 0.12s ease; }
+.side-subs-text-enter-from, .side-subs-text-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .side-subs-row-enter-active, .side-subs-row-leave-active,
+  .side-subs-text-enter-active, .side-subs-text-leave-active { transition: none; }
+}
 .side-stale { margin: 0 12px 6px; font-size: 12px; text-align: left; }
+/* 分组（index.html「最近」里的 side-grp-head、side-grp-body，sessions.js 的 sideSections）：置顶的、各组、其余的「最近」三段。
+   置顶和其余的两段是 .side-plain（display: contents），行照旧排在外面的网格里；组的标题是一行 36px 的药丸（小箭头、文件夹、组名、会话数，
+   「⋯」同会话行，电脑上悬停才出来、盖住会话数），展开后的内容自己一套三列网格（理由同子会话那块），整体往里缩一截。
+   拖会话的时候（side-drag.js）指到的组垫主题色浅底（展开着连内容一起），指到「最近」里的行也垫；拖着的那一行变淡，鼠标旁边浮一颗写着会话名的药丸 */
+.side .side-plain { display: contents; }
+.side .side-plain > * { grid-column: 1 / -1; }
+.side .side-grp-head { position: relative; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px 0 8px; border: 0;
+                       border-radius: 999px; background: none; color: var(--text); font-size: 13.5px; text-align: left; cursor: pointer;
+                       transition: background-color 0.15s; }
+.side .side-grp-head:hover { background: var(--hover-fill); }
+.side-grp-arrow { flex: none; width: 12px; height: 12px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round;
+                  stroke-linejoin: round; transition: transform 0.18s ease; }
+.side-grp-head.open .side-grp-arrow { transform: rotate(90deg); }
+.side-grp-ico { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linejoin: round; }
+.side-grp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.side-grp-n { flex: none; min-width: 16px; color: var(--muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.side-grp-head .side-more { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; visibility: hidden; }
+.side-grp-head:hover .side-more { visibility: visible; }
+.side-grp-head:hover .side-grp-n { visibility: hidden; }
+@media (hover: none) {
+  .side .side-grp-head { padding-right: 36px; }
+  .side-grp-head .side-more { visibility: visible; }
+  .side-grp-head:hover .side-grp-n { visibility: visible; }
+}
+.side .side-grp-body { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; padding-left: 14px; border-radius: 18px;
+                       transition: background-color 0.15s; }
+.side .side-grp-body > * { grid-column: 1 / -1; }
+.side-grp-empty { margin: 0; padding: 4px 12px 6px 10px; color: var(--muted); font-size: 12px; }
+/* 「最近」末尾冷了的那一段上面的分界线（index.html 的 side-cold-head）：两边细线，中间小箭头和一行小字，点它折起、展开那一段 */
+.side .side-cold-head { display: flex; align-items: center; gap: 6px; height: 28px; margin: 4px 0 2px; padding: 0 10px; border: 0; border-radius: 999px;
+                        background: none; color: var(--muted); font-size: 12px; cursor: pointer; transition: color 0.15s; }
+.side .side-cold-head:hover { color: var(--text); }
+.side-cold-line { flex: 1; height: 1px; background: var(--line); }
+.side-cold-head.open .side-grp-arrow { transform: rotate(90deg); }
+.side .side-grp-head.drop-on, .side .side-sess.drop-on, .side .side-grp-head.drop-on.open + .side-grp-body { background: var(--me); }
+.side-sess.side-dragging { opacity: 0.4; }
+.side-drag-on, .side-drag-on * { cursor: grabbing !important; user-select: none; }
+.side-drag-ghost { position: fixed; left: 0; top: 0; z-index: 60; max-width: 220px; padding: 6px 12px; border-radius: 999px; pointer-events: none;
+                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--panel); color: var(--text); font-size: 13px;
+                   box-shadow: 0 4px 16px #0002, 0 0 0 1px var(--line, #e3e5e8); }
+@media (prefers-reduced-motion: reduce) {
+  .side-grp-arrow, .side .side-grp-head, .side .side-grp-body { transition: none; }
+}
 .side-body { min-width: 0; }
 .side-settings { display: flex; flex-direction: column; gap: 6px; }
 /* 账号页：名字一行，下面是一组组列表，一项一行、右边小箭头。每一项是一颗实心浅底的药丸，项和项之间留一道缝，
    组和组之间空得多一点（以前是细框线圈起来的圆角列表、项之间一道细线） */
 .side-who { display: flex; align-items: baseline; gap: 8px; padding: 4px 4px 2px; font-size: 16px; }
 .side-list { flex: none; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+/* 设备、统计、列表三块（index.html 的 .side-me-grid）：窄屏网格不占位，三块照旧从上往下排；统计和列表之间同列表里的 4px 缝 */
+.side-me-grid { display: contents; }
+.side-stats { flex: none; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.side-stats + .side-list { margin-top: -4px; }   /* side-body 的间距是 8px，收回 4px */
+.side-stats:empty { display: none; }   /* 游客、旧后端一张统计都没有 */
+/* 宽屏分两列（用户要求）：左边统计合成一张大卡片，右边设备卡片、下面列表；内容比设置页的 720px 宽，顶上返回那条跟着对齐。
+   大卡片里的几块不再各自垫底，只在指上去（能点的）时垫深一档，块和块之间一道细线 */
+@media (min-width: 960px) {
+  .side.full.me-page .side-body { max-width: 1080px; }
+  /* 设置页内容仍是 720px 一列，顶上返回和标题照账号页的位置放，两页切换时返回按钮不挪（用户要求） */
+  .side.full .side-top { padding-inline: max(12px, calc(50% - 540px)); }
+  .side-me-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: auto 1fr;
+                  grid-template-areas: "stats devs" "stats list"; gap: 12px 16px; align-items: start; margin-top: 6px; }
+  .side-me-grid.solo { grid-template-columns: minmax(0, 1fr); grid-template-areas: "devs" "list"; }
+  /* 没有设备卡片（旧后端）：列表顶到右边第一行，和左边大卡片上沿对齐，不空出一道行距 */
+  .side-me-grid:not(:has(> .side-devs)) { grid-template-rows: auto; grid-template-areas: "stats list"; }
+  .side-me-grid.solo:not(:has(> .side-devs)) { grid-template-areas: "list"; }
+  .side-me-grid > .side-devs { grid-area: devs; }
+  .side-me-grid > .side-list { grid-area: list; margin-top: 0; }
+  .side-stats { grid-area: stats; gap: 0; margin-top: 0; border-radius: 24px; background: var(--fill); }   /* 圆角同右边设备卡片 */
+  .side-stats > :is(.side-card, .side-plans, .side-row) { position: relative; background: transparent; }
+  .side-stats > .side-card { padding-inline: 14px; }   /* 标题图标离卡片左边 14px，同右边「我的设备」那一行 */
+  .side-stats > :is(button, a):hover { background: var(--fill-hi); }
+  .side-stats > * + :is(.side-card, .side-plans, .side-row)::before { content: ''; position: absolute; top: 0; left: 14px; right: 14px;
+                                                                     border-top: 1px solid var(--line); }
+  .side-stats > :is(button, a):hover::before, .side-stats > :is(button, a):hover + *::before { visibility: hidden; }   /* 指上去垫底时细线让开，不切在深色块上 */
+  .side-stats > .side-card-note { padding: 4px 16px 8px; }
+}
 .side-row { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border: none; border-radius: 999px; background: var(--fill);
             text-align: left; transition: background-color 0.15s; }
 .side-row:hover { background: var(--fill-hi); }
@@ -2387,18 +2987,22 @@ button.side-card:hover { background: var(--fill-hi); }
 .lc-read span { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lc-key { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; background: var(--me-strong); }
 .lc-key.pool { background: #a3a8b0; }
+.lc-key.est { background: repeating-linear-gradient(90deg, #a3a8b0 0 3px, transparent 3px 5px); }
 .lc-plot { position: relative; touch-action: pan-y; cursor: crosshair; }
 .lc-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .lc-grid { stroke: var(--line); stroke-width: 1; }
 .lc-zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .lc-line { fill: none; stroke: var(--me-strong); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .lc-line.pool { stroke: #a3a8b0; stroke-width: 1.5; }
+/* 屏幕时间「按发话估」的对照线：灰色虚线，和实测那条主题色的分得开 */
+.lc-line.est { stroke: #a3a8b0; stroke-width: 1.5; stroke-dasharray: 5 4; }
 .lc-area { fill: color-mix(in srgb, var(--me-strong) 15%, transparent); stroke: none; }
 .lc-area.pool { fill: color-mix(in srgb, #a3a8b0 12%, transparent); }
 .lc-cross { stroke: var(--text); stroke-opacity: 0.35; stroke-width: 1; }
 .lc-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--me-strong);
           box-shadow: 0 0 0 2px var(--panel); pointer-events: none; }
 .lc-dot.pool { background: #a3a8b0; }
+.lc-dot.est { background: #a3a8b0; }
 .lc-max, .lc-min { position: absolute; left: 2px; font-size: 11px; line-height: 1; pointer-events: none; font-variant-numeric: tabular-nums; }
 .lc-max { top: 2px; }
 .lc-min { bottom: 2px; }
@@ -2495,17 +3099,15 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 }
 .side-row.side-danger { color: var(--err); }
 .side-row.side-danger .side-ico { stroke: var(--err); }
-/* 新会话页要靠说出第一句话开始，输入框得一眼看到，但要克制（用户嫌光环、呼吸、深色影子太冲）：
-   背后不再垫东西（以前是一道很大的白色模糊阴影，把上面的账号表洗淡；用户反馈输入框上面的东西不许淡）；
-   框本身只把边调成带一点主题色的灰，外加一道贴边的细影和一层很淡、铺得很开的主题色投影，提示字是淡灰。不动画。
+/* 新会话页要靠说出第一句话开始，输入框得一眼看到，但要克制（不要光环、呼吸、深色影子）：
+   背后不再垫东西（以前是一道很大的白色模糊阴影，把上面的账号表洗淡，输入框上面的东西不该淡）；
+   框本身不描边（同普通会话的输入框），只有一道贴边的细影和一层很淡、铺得很开的主题色投影，提示字是淡灰。不动画。
    高度和字号不动：文字和按钮都是按一行 36px 对齐居中的，加高了文字贴顶、按钮贴底，就歪了。
-   宽屏上说出第一句话落到底以后（fresh-gone）就是普通会话的样子，不然会话建成那一刻边框换色闪一下；手机上照旧到会话建成为止 */
-.log:has(> .log-body > section.fresh):not(.fresh-gone) > form.composer {
-  border-color: color-mix(in srgb, var(--me-strong) 32%, var(--line));
+   宽屏上说出第一句话落到底以后（fresh-gone）就是普通会话的样子，不然会话建成那一刻投影闪一下；手机上照旧到会话建成为止 */
+.log.fresh-tab:not(.fresh-gone) > form.composer {
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 10px 30px -12px color-mix(in srgb, var(--me-strong) 32%, transparent);
 }
-.log:has(> .log-body > section.fresh):not(.fresh-gone) > form.composer:focus-within { border-color: var(--me-strong); }   /* 点进去和平时一样换主题色的边 */
-.log:has(> .log-body > section.fresh):not(.fresh-gone) > form.composer textarea::placeholder {
+.log.fresh-tab:not(.fresh-gone) > form.composer textarea::placeholder {
   color: color-mix(in srgb, var(--muted) 70%, var(--panel));   /* 淡灰，不带主题色 */
 }
 /* 宽屏的新会话页（app.js 的 freshPage；手机上照旧，没有 fresh-page）：输入框停在对话区正中间，颜文字在它上面、贴着它；
@@ -2531,7 +3133,7 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 .log.fresh-page > .tools-slot::after { display: none; }
 /* 手机上的新会话页也不要这层淡出：它是十成的页面底色，会把从屏幕底下晕上来的云（.fresh-clouds）整条盖住。
    代价是选项多到能滚、往上翻时，选项会从小标签那排字后面直接走过去，不再淡掉 */
-.log:has(> .log-body > section.fresh) > .tools-slot::after { display: none; }
+.log.fresh-tab > .tools-slot::after { display: none; }
 /* 选项区：上下两头淡入淡出（同正文），底下让出标签页栏。
    第一行（工作区）离小标签那排和小标签离输入框一样近：小标签 32 高、在 48 高的槽里上下各空 8，
    选项区往上提 16 叠进槽底，顶上 16 的内边距（也就是淡入那一段）正好抵掉，第一行离小标签底边 8。叠着的那段在小标签底下，不挡点击 */
@@ -2579,6 +3181,9 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
    图片的圆角是药丸圆角减去框线和内边距（9px），四个角和药丸外框同心 */
 .bubble.me:has(> .fold-body > img:only-child) { padding: 8px !important; }
 .bubble.me:has(> .fold-body > img:only-child) .fold-body > img { border-radius: calc(var(--lh) * 0.5em); }
+/* 发送中那颗只有图片时也一样（没有 .fold-body，图直接在气泡里），发出去换成正式气泡时四边和圆角不跳 */
+.row.sending > .bubble.me:has(> img):not(:has(> .plain)) { padding: 8px !important; }
+.row.sending > .bubble.me:has(> img):not(:has(> .plain)) > img { border-radius: calc(var(--lh) * 0.5em); }
 /* 用户气泡顶上那行（称呼 · 时间）一直藏着，时间改写在气泡外面左边、和最后一行字对齐的灰色小字：
    最新一条用户消息（后面再没有用户的行）一直写着，别的悬停那一行才出来；手机上悬停不了，只有最新一条有。
    绝对定位不占地方，气泡的位置、大小都不变；行高按气泡正文 14px 的一行算，底边留出框线加内边距（9px），和最后一行字同一条基线附近 */
@@ -2606,17 +3211,23 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
   @supports (text-box: trim-both cap alphabetic) { .bubble.me > small.me-time { gap: 6px; } }   /* 裁掉行距以后摞起来的几行要自己隔开 */
   .me-time > .mt-q + span::before { content: none; }
 }
-.log-body > .row.k-user:not(:has(~ .row.k-user)) > .bubble.me > small.me-time { visibility: visible; opacity: 1; }
+/* 「最后一条用户消息」由 tabs.js 的 lastUser 算好、加 last-user 类，新会话页（fresh-tab）、翻页（sliding）也是模板里加的类：
+   以前写成 :has(~ .row.k-user)、.log:has(> .log-body > section.fresh)、.logwrap:has(> .log.slide-in)，锚在整段正文的祖先上，
+   输入框里一有变动（粘贴、长高、卡片弹出）浏览器就把整个对话区判成失效、全部重算样式，长会话一次几百毫秒、一次粘贴要来六七回
+   （粘贴多行时动画会卡顿）。正文的祖先上不要再挂 :has() */
+.log-body > .row.k-user.last-user > .bubble.me > small.me-time { visibility: visible; opacity: 1; }
 /* 排队插进去的话（item.queued）多写「插话」，一直露着：这是区分它的唯一标记（以前写在气泡顶上那行）。
    时间照上面的规矩：最新一条、悬停时才写，历史上的插话平时只写「插话」 */
 .bubble.me > small.me-time.queued { visibility: visible; opacity: 1; }
 .bubble.me > small.me-time.queued > :not(.mt-q) { transition: opacity 0.18s, display 0.18s allow-discrete; }
 @starting-style { .bubble.me > small.me-time.queued > :not(.mt-q) { opacity: 0; } }
-.log-body > .row.k-user:has(~ .row.k-user):not(:hover) > .bubble.me > small.me-time.queued:not(.shown) > :not(.mt-q) { display: none; opacity: 0; }
+.log-body > .row.k-user:not(.last-user):not(:hover) > .bubble.me > small.me-time.queued:not(.shown) > :not(.mt-q) { display: none; opacity: 0; }
 /* 点一下气泡（手机上没有悬停）也把时间露出来，点到别处收起（item-row.js 的 showUse） */
 .bubble.me > small.me-time.shown { visibility: visible; opacity: 1; }
-/* 后台的标签页整块 visibility: hidden（.log.off），子元素自己写 visible 会漏出来：后台的一律藏住（用户反馈切过来还带着别的标签页的时间） */
-.logwrap .log.off .me-time { visibility: hidden !important; }
+/* 后台的标签页整块 visibility: hidden（.log.off），子元素自己写 visible 会漏出来：后台的一律藏住（不然切过来还带着别的标签页的时间）。
+   过渡也要关掉：.me-time 带着 0.18s 的 visibility 过渡，过渡比 !important 优先，切走后它还露 0.18 秒；
+   跟手翻页停稳时撤掉位移，这页回到原处，最后一条用户消息的时间就在新页面上闪一下 */
+.logwrap .log.off .me-time { visibility: hidden !important; transition: none; }
 @media (hover: hover) { .row.k-user:hover > .bubble.me > small.me-time { visibility: visible; opacity: 1; } }
 /* 发出前那颗半透明的「发送中」气泡（index.html 里 .row.sending）顶上那行「称呼 · 发送中…」也藏起来：发出后的气泡平时不写这一行，
    不藏的话记录一到就少一行、气泡跳一下 */
@@ -2636,7 +3247,8 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
    以前会先被挤成 0 高、再跟着气泡长回来，正文先往上跳再落回去 */
 .bubble.ai > small.ai-head { display: block; flex: none; }
 .bubble.ai > small.ai-head:not(.shown) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (hover: hover) {
+/* 窄窗口和手机一样不摊开细项，细项都在花费的分项卡片里 */
+@media (hover: hover) and (min-width: 761px) {
   .bubble.ai.hov-out > small.ai-head :is(.use, .pts-note) { display: inline; }   /* 鼠标刚移出：留着淡出，见上面 .fading */
   .bubble.ai:hover > small.ai-head :is(.use, .pts-note) { display: inline; opacity: 1; }
   @starting-style { .bubble.ai:hover > small.ai-head :is(.use, .pts-note) { opacity: 0; } }
@@ -2680,6 +3292,10 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 .pts-right { float: right; margin: 0 4px 0 10px; }
 .pts-right .pts { margin-right: 0; }
 .step-pts .pts { margin-right: 0; }
+/* 工作过程右边那一列花费（每一步的、展开后气泡头上的、标题栏的总价）用等宽字体，上下各行的数字一位对一位（用户要求，同侧边栏的花费） */
+:is(.step-pts, .pts-right) .pts, .th-meta b.th-price { font-family: var(--mono); }
+/* 数前面的「0.0」画成灰的（item-row.js 的 zeroLead），有效数字一眼就出来；不加粗、不斜体 */
+.pts-zero { font-style: normal; font-weight: normal; color: var(--muted); opacity: 0.7; }
 /* 次数是图标右上角的角标：绝对定位不占宽度，离图标 1px、往上 3px（5px 用户嫌高），落在图标之间的空隙里；
    空隙放宽到 13px，两位数也碰不到下一个图标（最后一个图标的角标落在后面那段话之前的 13px 里）。
    再往上挪，第一行的角标会被 .step-body 做两行截断的 overflow 裁掉顶 */
@@ -2704,20 +3320,36 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 .bubble.thead .th-meta { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 放不下时：右边的总价不缩（上面那条也管到了它，以前会被截成省略号）；左边那句只截前面的模型和强度，
    用时和次数一直完整（用户反馈手机上两段模型把次数和花费挤没了）。th-rest 开头的「 · 」靠 pre 留住空格 */
-.bubble.thead .th-meta.th-cost { flex: none; padding-left: 10px; }
+.bubble.thead .th-meta.th-cost { flex: none; padding-left: 10px; font-family: var(--mono); }   /* 外层也用等宽：总价是等宽字，外层留着正文字体时两种字混排会把行框撑高，和左边的增量「+NK」基线错开（见 .th-grow-slot） */
 .bubble.thead .th-line { display: flex; }
 .th-line > .th-rest { flex: none; white-space: pre; }
 /* 次数单独一格：接在用时后面，补一个「· 」，左边让回 4px（标题栏各格隔 8px，比空格宽）；不缩、不截。手机上也是一行（用户反馈改回一行） */
 .th-calls { flex: none; white-space: nowrap; }
+.th-meta b.th-n { color: var(--me-strong); }   /* 工具调用、API 调用的次数染主题色（用户要求），说明字照旧灰 */
 .th-calls.sep { margin-left: -4px; }
 .th-calls.sep::before { content: '· '; }
 .bubble.thead .th-meta.th-calls { flex: none; }
+/* 这段过程让上下文涨了多少（item-row.js 的 head.grow）：写在总价左边，和用时、次数同一个灰、不加粗，和总价隔 8px。
+   这一格只用行里剩下的空白：放不下时增量折到第二行被裁掉，整个不显示，不挤用时、次数和总价（手机上次数和花费会被挤没），也不会截成半截的数。
+   左边的负外边距抵掉这一格多出来的间隔，原来的几格位置一点不变；总价左边有 10px 内边距，增量往右挪 10px 贴近总价，所以左右方向不裁。
+   高度正好一行字（行高 × 字号），和总价那格一样高、同是等宽字，两格都上下居中，基线就落在同一条线上，换了字体也不错开
+   （以前写死 20px、比一行矮 0.8px，增量贴着格子顶，手机的等宽字体下和总价差 1.4px） */
+.th-grow-slot { flex: 1 1 0; min-width: 0; height: calc(var(--lh) * 1em); margin-left: -8px; overflow: hidden; overflow: visible clip; display: flex; flex-wrap: wrap;
+  align-content: flex-start; align-items: center; justify-content: flex-end; font-size: 13px; color: var(--muted); }
+.th-grow-slot::before { content: ''; height: 100%; }
+.th-grow { position: relative; left: 10px; flex: none; white-space: nowrap; font-family: var(--mono); }   /* 和右边总价同一个等宽字体（用户要求） */
+.th-grow-slot:last-child { margin-right: 4px; }
+.th-grow-slot:last-child .th-grow { left: 0; }
+.th-grow-enter-active, .th-grow-leave-active { transition: opacity 0.12s; }
+.th-grow-enter-from, .th-grow-leave-to { opacity: 0; }
 /* 展开着时浅灰底从标题栏一直铺到末尾的「收起工作过程」，连成一块，上两角、下两角各 14px（标题栏高的一半）圆角。
    行在屏幕外会跳过渲染、画到行外面的会被裁掉（.cv），底色只能画在各行自己身上：过程里的行左右往外伸 --proc-x、再用内边距把内容挪回原处
    （和标题栏一样伸 --proc-x，见上面标题栏那段），行和行之间的空隙从外边距改成内边距，底色才连得上；本来连成一串的回复行（call、text）中间不留空，照旧。
    面板里一步一行的悬停底色深一档（见上面标题栏那条），不然和面板一个颜色看不出来 */
 .log-body > .row.k-thead.open { margin-bottom: 0 !important; }
-.bubble.thead:not(.shut) { border-radius: 14px 14px 0 0 !important; }
+/* 下两角由 growProc 跟着帘子变（--th-r）：直接动 border-radius 压不过 !important，一展开就会闪成直角 */
+@property --th-r { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.bubble.thead:not(.shut) { border-radius: 14px 14px var(--th-r) var(--th-r) !important; }
 .log-body > .row.proc { margin: 0 calc(-1 * var(--proc-x)) !important; padding: 3px var(--proc-x); background: var(--code); }
 .log-body > .row.proc:is(.k-call, .k-text) { padding-block: 0; }
 .log-body > .row.proc.side { padding-left: calc(var(--proc-x) + 24px); }
@@ -2787,8 +3419,7 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 .acct-name > small > .marks-up { display: contents; }
 .acct-name > small .paid-mark { align-self: start; transform: translateY(-4px); margin: 0; height: auto; padding: 1px 4px; font-size: 8.5px; line-height: 9px;
                                 border-radius: 6px; white-space: nowrap; text-box: none; background: var(--panel); }
-.acct-name > small .paid-mark.promo-mark { background: #e0620d; }
-/* 只有回环：在下面那格，底边贴着号名这一行的底 */
+.acct-name > small .paid-mark.promo-mark { background: #e0620d; }/* 只有回环：在下面那格，底边贴着号名这一行的底 */
 .acct-name > small > .loop-mark { align-self: end; transform: none; }
 /* 挂了两个及以上（两个上角标，或者上角标加回环）：竖着排在同一列，彼此隔开 3px，整摞以号名这一行的中线居中，
    伸进上下两行的地方也不要紧（一个贴顶一个贴底时，矮的行里两个粘在一起，难看）。
@@ -2833,8 +3464,165 @@ button.us-hrow:hover, button.us-hrow.on { background: var(--fill); }
 :is(.picker, .overview, .side-settings, .fresh) button:not([class]):not(:disabled):hover,
 :is(.mini, .dev-add, .rv-pay):not(:disabled):hover { background: var(--fill-hi); border-color: transparent; }
 button.danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); border-color: transparent; }
+/* 确认、取消、刷新统一成圆按钮，直径跟旁边的药丸一样高（药丸是一行字高 + 上下各 5px 内边距 + 1px 透明边，所以用 1lh 算，字号跟着所在的地方走），长相照申请卡的圈叉（.ask-btns）和输入框的语音、发送按钮：淡灰底、不描边，指上去底色和图标都深一档。
+   圈是确认（淡红）、叉是取消（淡蓝），都是伪元素画的；字写在 aria-label 里。排列都是圈在左、叉在右，整组靠右。
+   正在提交（.busy）圈转起来，刷新在取数（:disabled）箭头转起来，这时不跟别的禁用一样淡掉 */
+button.ico-btn { position: relative; flex: none; align-self: center; width: 34.4px; height: 34.4px; width: calc(1lh + 12px); height: calc(1lh + 12px); padding: 0; border: none; border-radius: 50%;
+                 background: var(--fill); cursor: pointer; transition: opacity 0.2s ease, background-color 0.2s ease; }
+button.ico-btn:not(:disabled):hover { background: var(--fill-hi); }
+button.ico-btn:disabled { opacity: 0.45; cursor: default; }
+button.ico-btn.busy:disabled, button.ico-re:disabled { opacity: 1; }
+.ico-ok { --c: #cd8a8a; }
+.ico-no { --c: #8fa6c6; }
+.ico-re { --c: var(--muted); }
+.ico-ok:not(:disabled):hover { --c: #b87272; }
+.ico-no:not(:disabled):hover { --c: #7890b5; }
+.ico-re:not(:disabled):hover { --c: var(--text); }
+.ico-ok::before { content: ""; position: absolute; inset: 27%; border: 2.6px solid var(--c); border-radius: 50%; transition: border-color 0.2s ease; }
+.ico-no::before, .ico-no::after { content: ""; position: absolute; left: 50%; top: 50%; width: 53%; height: 2.6px; border-radius: 2px;
+                                  background: var(--c); transform: translate(-50%, -50%) rotate(45deg); transition: background-color 0.2s ease; }
+.ico-no::after { transform: translate(-50%, -50%) rotate(-45deg); }
+.ico-re::before { content: ""; position: absolute; inset: 23%; background: var(--c); transition: background-color 0.2s ease;
+                  --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E");
+                  -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.ico-ok.busy::before { border-top-color: transparent; animation: ico-spin 0.8s linear infinite; }
+.ico-re:disabled::before { animation: ico-spin 0.8s linear infinite; }
+@keyframes ico-spin { to { transform: rotate(360deg); } }
+.ico-foot { justify-content: flex-end; gap: 8px; }
+/* 待办多选条里的叉和旁边「发送到新会话」一样高（13.5px 字、上下各 8px，没有边） */
+.todo-bar button.ico-btn { font-size: 13.5px; width: calc(1lh + 16px); height: calc(1lh + 16px); }
+/* 账号卡片底栏的「刷新额度」和旁边的小药丸一样高（12px 字、上下各 2px + 1px 边）；浮在表格上，底色同它们用不透明的 */
+html .dd-panel.acct-panel .acct-foot-btns > .ico-btn { font-size: 12px; width: calc(1lh + 6px); height: calc(1lh + 6px); pointer-events: auto; background: color-mix(in srgb, var(--text) 5.5%, var(--panel)); }
+html .dd-panel.acct-panel .acct-foot-btns > .ico-btn:not(:disabled):hover { background: color-mix(in srgb, var(--text) 9.5%, var(--panel)); }
+/* 人设卡弹窗头部：加号、刷新、关闭三颗同一个中性色，线粗同刷新箭头（.ico-plain 把叉去掉彩色）。按钮按列表、编辑两种状态互换，包一层才能淡入淡出 */
+.pc-head-sw { display: flex; align-items: center; align-self: center; gap: 10px; }
+.personas .info-head { align-items: center; }   /* 头部全是圆按钮时没有字可对基线，标题和说明按中线对齐 */
+button.ico-plain, button.ico-add { --c: var(--muted); }
+button.ico-plain:not(:disabled):hover, button.ico-add:not(:disabled):hover { --c: var(--text); }
+.ico-plain::before, .ico-plain::after { height: 2px; }
+.ico-add::before, .ico-add::after { content: ""; position: absolute; left: 50%; top: 50%; width: 46%; height: 2px; border-radius: 2px;
+                                    background: var(--c); transform: translate(-50%, -50%); transition: background-color 0.2s ease; }
+.ico-add::after { transform: translate(-50%, -50%) rotate(90deg); }
+@media (max-width: 760px) { .pc-head-sw { gap: 8px; } }
+@media (prefers-reduced-motion: reduce) { button.ico-btn, .arch-body-enter-active, .arch-body-leave-active, .ov-card-move { transition: none; } }
+/* 全部会话头部的图标按钮（分组、排序、更多，归档卡片上的取消归档）：同刷新箭头，遮罩画图标、中性色 */
+button.ico-mask { --c: var(--muted); }
+button.ico-mask:not(:disabled):hover { --c: var(--text); }
+.ico-mask::before { content: ""; position: absolute; inset: 23%; background: var(--c); transition: background-color 0.2s ease;
+                    -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.ico-group::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z'/%3E%3C/svg%3E"); }
+.ico-sort::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16'/%3E%3C/svg%3E"); }
+.ico-more::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath stroke-width='4' d='M12 5h.01M12 12h.01M12 19h.01'/%3E%3C/svg%3E"); }
+.ico-undo::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3C/svg%3E"); }
+button.ico-undo:disabled { opacity: 1; }
+.ico-undo:disabled::before { animation: ico-spin 0.8s linear infinite reverse; }
+.ov-more-wrap { position: relative; display: inline-flex; }
+.ov-more { transform-origin: top right; position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; flex-direction: column; align-items: flex-start; flex-wrap: nowrap; gap: 10px;
+           width: max-content; max-width: 70vw; padding: 12px 14px; border-radius: 16px; background: var(--panel); box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); }
+.ov-more .switch { align-self: flex-start; }
+.ov-more small { color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+/* 卡片上的金额：同侧边栏那一列（等宽、前面的零灰、「¥」在后面），固定在标题右上角 */
+:is(.card-cost, .card-recent, .group-recent) .pts { margin-right: 0; font-family: var(--mono); font-size: 11.5px; }
+.card-recent { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.recent-short { display: none; }
+/* 列表上方的合计：字靠左、数靠右，右边和卡片里的金额对齐（13px 是电脑卡片的内边距加边框，手机上见「手机上一行一个会话」） */
+.group h3 .group-recent { flex: 1 0 auto; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-right: 13px; }
+/* 别人的私有会话：标题前的红色小锁，提醒查看器账号非必要不看 */
+.card-lock { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; fill: none; stroke: var(--err); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* 卡片墙上标题、标签、下面的两行照旧竖着排，标题底下的空挤在标题后面，别的贴底（手机上的一行两行见「手机上一行一个会话」） */
+.card-top { display: contents; }
+.overview .card > :nth-child(2) { margin-top: 0; }
+.overview .card-top > .card-title { margin-bottom: auto; }
+.card-sub { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); }
+.card-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-gone > span { flex: 1; min-width: 0; }
+/* 已归档默认收成一行 */
+/* 已归档、他人的会话那两行紧贴上面的「展开其余」，下面的卡片隔开一点 */
+.group:is(.archived, .others) h3 { margin: 2px 0 0; }
+.group:is(.archived, .others) h3 .group-more { margin-top: 0; }
+.arch-inner, .others .cards { padding-top: 6px; }
+.arch-note { margin: 0 2px 8px; color: var(--muted); font-size: 12px; text-align: center; }
+/* 展开、收起：高度跟着内容长（同申请卡的按钮那样用网格的 0fr、1fr），不会一下子顶开 */
+.arch-body { display: grid; grid-template-rows: 1fr; }
+.arch-inner { min-height: 0; overflow: hidden; }
+.arch-body-enter-active, .arch-body-leave-active { transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.arch-body-enter-from, .arch-body-leave-to { grid-template-rows: 0fr; opacity: 0; }
+/* 筛选、取消归档时：走的钉在原位淡出（sessions.js 的 pinLeave），剩下的滑过去补位，不是等它走完才跳 */
+.overview .cards { position: relative; }
+.ov-card-move { transition: transform 0.25s cubic-bezier(0.3, 1.18, 0.5, 1); }
+.tag-side .tag-item { transition: background-color 0.15s ease, color 0.15s ease; }
+.card-lock { transition: opacity 0.15s ease; }
+/* 标签的外层：电脑上不占位（左边竖着一列），手机上是能横滑的两行（宽度由 sessions.js 的 fitTagRows 算） */
+.tag-rows { display: contents; }
+@media (max-width: 760px) {
+  /* 手机上一行一个会话：不要卡片框，也不要分割线，靠间距和圆角的底色分开 */
+  .overview .cards { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .overview .cards > .card, .overview .archived .cards > .card { min-height: 0; padding: 8px; gap: 3px; border: none; border-radius: 12px; background: none; }
+  /* 压成两行。第一行：小锁、标题（一行放不下省略）、标签、金额；第二行：所有者、谁能看、工作区（省略），时间和大小不换行，和金额右对齐 */
+  .overview .card-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .overview .card-top > .card-title { display: contents; }
+  .overview .card-lock { flex: none; align-self: center; margin-right: 0; }
+  .overview .card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .card-top > .tags { order: 1; flex: 0 1 auto; max-width: 38%; flex-wrap: nowrap; overflow: hidden; }
+  .overview .card-top > .tags > .tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .card-cost { order: 2; flex: none; float: none; margin-left: 0; }
+  .overview .card-sub { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .overview .card-who { flex: 1; min-width: 0; }
+  .overview .card-when { flex: none; white-space: nowrap; }
+  .overview .card-recent { flex: none; gap: 0; }
+  .overview .recent-label { display: none; }
+  .overview .recent-short { display: inline; }
+  .group h3 .group-recent { flex: 1 0 auto; padding: 0 8px; }
+  /* 已归档：归档人和时间优先留全，放不下先省略前面的所有者 */
+  .overview .card-gone > span { display: flex; gap: 0.35em; overflow: hidden; }
+  .overview .gone-owner { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .gone-by { flex: none; white-space: nowrap; }
+  .overview .cards > .card.on { background: var(--fill); }
+  .overview .cards > button.card:hover { background: var(--fill); }
+  .groups { padding-right: 0; scrollbar-width: none; }
+  .groups::-webkit-scrollbar { display: none; }
+  /* 标签：两行药丸一起横滑。每行按药丸自己的宽度等间距排，上下不对齐；选中的不加粗，免得变宽挤出第三行 */
+  .tag-side { display: block; flex: none; width: auto; overflow: auto hidden; padding: 0; border: none; scrollbar-width: none; }
+  .tag-side::-webkit-scrollbar { display: none; }
+  .tag-rows { display: flex; flex-wrap: wrap; gap: 6px; width: max-content; }
+  .tag-side .tag-item { flex: none; gap: 6px; padding: 5px 12px; border: none; border-radius: 999px; font-size: 13px; }
+  .tag-side .tag-item:not(.on) { background: var(--fill); }
+  .tag-side .tag-item.on { font-weight: normal; }
+  .tag-side .tag-item > span { display: inline-flex; align-items: center; gap: 6px; }
+  .tag-side .menu-dot { flex: none; margin: 0; }
+}
 /* 弹窗（账本、预定、设备、重命名这些）：压暗的底慢慢浮现，卡片由小变大弹出来；里面列表的一项圆角也放大 */
 .mask > :is(.picker, .overview) { animation: pop-in 0.42s cubic-bezier(0.3, 1.45, 0.55, 1); transform-origin: 50% 60%; }
+/* 关掉时（外面包了 <transition name="card-mask"> 的：全部会话、人设卡）：底淡出，卡片缩一点往下沉着淡掉 */
+.card-mask-leave-active { transition: opacity 0.2s ease; }
+.card-mask-leave-active > * { transition: transform 0.2s ease; }
+.card-mask-leave-to { opacity: 0; }
+.card-mask-leave-to > * { transform: scale(0.95) translateY(10px); }
+/* 多行文字框不是药丸：999px 的圆角在几行高的框上成了一个大椭圆，四角的字全被挡住；
+   :not([type]) 只为把具体度抬到和上面那条一样（文字框没有 type），写在后面才盖得住 */
+:is(.picker, .overview, .side-settings, .fresh-form, .dd-panel, .tag-panel) textarea:not([type]) { border-radius: 14px; padding: 10px 14px; line-height: 1.6; }
+/* 全部会话：最近 N 分钟的数字框也是药丸，内边距收一点，五位数加上下箭头放得下（以前 300 被截成「30」） */
+.overview .ov-ctrl input { padding: 4px 10px; width: calc(5ch + 56px); }
+/* 卡片墙：会话卡片圆角放大到和弹窗里其他块一样；一张张进出（换筛选、展开收起、刷新）缩放淡入淡出 */
+.overview .card { border-radius: 16px; transition: background-color 0.15s, border-color 0.15s; }
+.ov-card-enter-active, .ov-card-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.ov-card-enter-from, .ov-card-leave-to { opacity: 0; transform: scale(0.96); }
+/* 人设卡：每张卡圆角放大、内边距放宽；展开时细节从 0 高长出来（不支持 interpolate-size 的浏览器只淡入）；
+   列表和编辑框互换时左右错开着淡入淡出；文件列表空着时不占位（transition-group 一直在） */
+.personas .dev-row { border-radius: 18px; transition: border-color 0.2s; }
+.personas .dev-line { padding: 10px 14px; }
+.personas .dev-detail.pc-detail { padding: 0 14px 14px; }
+.pc-files ul:empty { display: none; }
+.pc-open-enter-active, .pc-open-leave-active { interpolate-size: allow-keywords; overflow: hidden;
+  transition: height 0.24s ease, opacity 0.2s ease, padding-bottom 0.24s ease; }
+.pc-open-enter-from, .pc-open-leave-to { height: 0; opacity: 0; padding-bottom: 0; }
+.pc-swap-enter-active, .pc-swap-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.pc-swap-enter-from { opacity: 0; transform: translateX(14px); }
+.pc-swap-leave-to { opacity: 0; transform: translateX(-14px); }
+@media (prefers-reduced-motion: reduce) {
+  .card-mask-leave-active, .card-mask-leave-active > *, .ov-card-enter-active, .ov-card-leave-active,
+  .pc-open-enter-active, .pc-open-leave-active, .pc-swap-enter-active, .pc-swap-leave-active { transition: none; }
+}
 .picker .entries li { border-radius: 14px; }
 /* 侧边栏里的设置页：大标题分组，每个开关一行一颗浅底药丸（字在左、开关在右），下拉框撑满一行 */
 .side-settings > .dd-group { margin-top: 16px; padding: 0 8px; border-top: none; font-size: 15px; }
@@ -2868,8 +3656,41 @@ button.danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent
 /* 代码块只留一层：代码上色的主题给 code 另垫了白底和内边距，套在 pre 的浅底里像两层框（这条写在主题的样式表后面，同样具体也压得过） */
 pre code.hljs { background: transparent; padding: 0; }
 .md pre { padding: 12px 14px; border-radius: 12px; }
-/* 引用的服务器图片：圆角和示意图卡片一样，不加框不垫底 */
-.md img[data-path] { border-radius: 16px; }
+/* 引用的服务器图片：圆角和示意图卡片一样，不加框不垫底。
+   宽不过 min(100%, 420px)、高不过 min(70vh, 640px)，等比缩，想看全图点开看大图（img-view.js）：
+   不限的话竖着的手机截图撑满气泡宽、在电脑上一张就比整个屏幕还高 */
+.md img[data-path] { display: block; max-width: min(100%, 420px); max-height: min(70vh, 640px); width: auto; height: auto; border-radius: 16px; }
+/* 看大图（img-view.js）：正文里能点开的图指上去是放大镜；点开后底下铺一层页面底色的磨砂（不压黑，和浅色界面一致），
+   关闭键在右上角、缩小 / 放大 / 适应窗口 / 保存一排在底下正中，都是只有图标的圆按钮，白底浮着，样子同侧边栏里那几颗（悬停垫 --hover-fill）。
+   层级压过弹窗（.mask 50、51），在右键菜单和底下的提示条（60、61）下面：保存时的「开始下载」要看得见 */
+.log :is(.md, .fold-body, .shot, .viz-view) img, .log .row.sending .bubble img, .log .viz-view > svg { cursor: zoom-in; }
+.log .bubble.folded .fold-body > img { cursor: inherit; }
+.img-view { position: fixed; inset: 0; z-index: 55; touch-action: none; user-select: none; -webkit-user-select: none; overflow: hidden; }
+.iv-shade { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
+            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.iv-pic { position: absolute; left: 0; top: 0; max-width: none; max-height: none; transform-origin: 0 0; border-radius: 8px;
+          box-shadow: 0 8px 32px rgb(0 0 0 / 0.14); -webkit-user-drag: none; will-change: transform; }
+.img-view.zoomed .iv-pic { cursor: grab; }
+.img-view.grabbing .iv-pic { cursor: grabbing; }
+.iv-pic.ease { transition: width 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), height 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.iv-bar { position: absolute; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); translate: -50% 0; display: flex; gap: 2px; padding: 4px;
+          border-radius: 999px; background: var(--panel); box-shadow: 0 2px 16px rgb(0 0 0 / 0.12), inset 0 0 0 var(--hair-w) var(--hairline); }
+.iv-btn { width: 40px; height: 40px; padding: 0; border: none; border-radius: 50%; display: grid; place-items: center; background: transparent;
+          color: var(--text); cursor: pointer; transition: background-color 0.15s, opacity 0.15s; }
+@media (hover: hover) { .iv-btn:hover:not(:disabled) { background: var(--hover-fill); } }
+.iv-btn:disabled { opacity: 0.3; cursor: default; }
+.iv-btn.busy { opacity: 0.45; cursor: progress; }
+.iv-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.iv-btn.iv-close { position: absolute; top: calc(12px + env(safe-area-inset-top)); right: 12px; background: var(--panel);
+                   box-shadow: 0 2px 16px rgb(0 0 0 / 0.12), inset 0 0 0 var(--hair-w) var(--hairline); }
+@media (hover: hover) { .iv-btn.iv-close:hover { background: color-mix(in srgb, var(--text) 8%, var(--panel)); } }
+@media (prefers-reduced-motion: reduce) { .iv-pic.ease, .iv-btn { transition: none; } }
+/* 看大图开着、飞回去的路上（html.iv-ui-out，img-view.js 挂）：页面上下那些盖在正文上的界面（输入框、小标签那排、标签页栏、顶上圆按钮、上下渐隐、
+   回到顶部 / 底部、刻度盘、沉浸开关）先淡掉，图落回原位、层收掉才撤类名、照它们自己的过渡淡回来。
+   不然飞着的图在最上层，一落地换回正文里那张，压在它上面的输入框、渐隐一下冒出来（要等图片就位后再淡入）。
+   只动透明度，不像 ui-hide 那样让出位置：让位置要重排正文，图落的地方就不对了 */
+html.iv-ui-out .logwrap::before,
+html.iv-ui-out :is(.log > form.composer, .log > p.composer-off, .tools-slot, .tabbar, .bar-head, .to-jump, .mm, .immerse-btn) { opacity: 0; }
 /* 引用块：浅底圆角，左边一道两头圆的主题色竖条，字用次要的灰 */
 .md blockquote { position: relative; margin: 0.6em 0; padding: 10px 16px 10px 20px; border-radius: 12px;
                  background: var(--fill); color: var(--muted); }
@@ -2952,22 +3773,57 @@ html .dd-panel.acct-panel .acct-foot-btns > .mini:not(:disabled):hover { backgro
   .tip-pop-enter-active, .tip-pop-leave-active { transition: none; }
 }
 
-/* 底下那一截跟着手指走：输入框、小标签那一排、底部标签页栏、回到顶部 / 底部的位置由 app.js 直接写各自的 translate
-   （「底下那一截跟着手指走」那段），拖的时候一帧跟一帧，松手后落定的那一下用 Web Animations 放，这里不写过渡。
-   用单独的 translate 属性，不和输入法上推（kb-lift）、新会话页落定的动画写的 transform 打架 */
 /* 标签页栏没有自己的底色，和小标签那一排的渐隐连成一片：那一排本来就从输入框底边铺到窗口底边、把标签页栏垫在里面，
    渐隐从上往下一路加深，到窗口最底下才是十成底色。新会话页上那一排没有渐隐，照旧（手机上本来就透明，见 .tabbar.clear） */
 .tabbar.see-through { background-color: transparent; }
-/* 输入框里一个字都没有（也没附图、没传文件）时白底留一点透（取九成），
-   底下滚过的正文隐约看得到；打了字马上变回实心，字不和底下的正文叠在一起。白底画在 ::before 那层（见「对话框」那段），输入框自己的底也要跟着透，
-   不然两层叠起来还是实的。占位提示一直有字（chat.js 的 composerHint），所以 :placeholder-shown 就是框里空着；输入法正在拼的字也算有字。新会话页的输入框照旧 */
-.log > form.composer { transition: padding-bottom 0.18s ease, background-color 0.2s; }
-.log > form.composer::before { transition: background-color 0.2s; }
-.log:not(:has(> .log-body > section.fresh)) > form.composer:has(textarea:placeholder-shown):not(:has(.attachs, .upfiles)) { background-color: transparent; }
-.log:not(:has(> .log-body > section.fresh)) > form.composer:has(textarea:placeholder-shown):not(:has(.attachs, .upfiles))::before {
-  background-color: color-mix(in srgb, var(--panel) 90%, transparent); }
 @media (prefers-reduced-motion: reduce) {
-  .log > form.composer, .log > form.composer::before { transition: none; }
+  .log > form.composer { transition: none; }
+}
+/* 收起全部界面（html.ui-hide，app.js 里「点一下会话区收起全部界面」那段挂；手机上点一下会话区，电脑上点沉浸阅读开关）：输入框、小标签那一排、标签页栏、顶上的圆按钮、
+   回到顶部 / 底部和右边的刻度盘（.mm）原地淡出，正文顶上那段渐隐（.logwrap::before）也撤掉，底下那段画在小标签那一排上、跟着一起没了，正文铺到屏幕上下边；
+   淡掉的点不到（子元素也不接，顶上那排的按钮自己写了 pointer-events: auto）。
+   回到顶部 / 底部在手机上是实心的页面底色圆底（电脑上照旧半透明，见 .to-jump 那段） */
+@media (max-width: 760px) { .to-jump { background: var(--bg); } }
+.log > form.composer { transition: padding-bottom 0.18s ease, opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.log > p.composer-off, .tools-slot, .logwrap::before, .mm { transition: opacity 0.22s ease; }
+.log > p.composer-off { transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }   /* 跟着标签页栏降下去（html.tab-tuck） */
+.tools-slot > .bar-tools { transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.tabbar { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), background-color 0.4s linear, opacity 0.22s ease; }
+.bar-head { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.22s ease; }
+/* 收起时正文连位置也让出来（不然淡掉以后上下还空着界面那么高）：顶上给圆按钮留的 64px 收成和底下一样的 16px，
+   正文底下给输入框和小标签那排让的位置（输入框上面 10px + 输入框 + 那一排 − 伸出去的 16px）用负的下外边距收回去，最小高度同步补上，
+   不然短会话的输入框会在淡出的半路跟着往上跑。这几项一步到位、不做过渡（过渡的话每帧都要把整段正文重新排版，长会话卡），
+   看到的平滑是 app.js 的 fill 做的：排版一次、定好滚动位置，再让正文从原来的位置平移过去（只挪画面）；滚在顶上、底上时正文跟着铺过去，滚在中间时原地不动 */
+/* 留白放不下刻度盘（正文区不到 1112px，见 .mm 前面）就淡出藏起来，放得下再淡回来；回到顶部/底部跟着挪到右边 16px（.to-jump） */
+html:not(.mm-room) .mm { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.22s ease, visibility 0s 0.22s; }
+html.ui-hide .logwrap .log { padding-top: 16px; }
+html.ui-hide .log > .log-body { margin-bottom: calc(6px - var(--composer-h, 56px) - var(--tools-slot-h)); min-height: 100%; }
+html.ui-hide .logwrap::before,
+html.ui-hide :is(.log > form.composer, .log > p.composer-off, .tools-slot, .tabbar, .bar-head, .to-jump, .mm) { opacity: 0; }
+/* pointer-events 会往下传，只有顶上那排的按钮自己写了 auto，单独压回去。不写成「这几块 *」：最右边是通配的选择器，
+   html 一挂类名浏览器就把整页每个元素的样式都重算一遍（长会话几千行，手机上卡一下） */
+html.ui-hide :is(.log > form.composer, .log > p.composer-off, .tools-slot, .tabbar, .bar-head, .to-jump, .mm),
+html.ui-hide .bar-head > :is(div, button, nav, a) { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .log > form.composer, .log > p.composer-off, .tools-slot, .tools-slot > .bar-tools, .logwrap::before, .tabbar, .bar-head, .mm { transition: none; }
+}
+/* 沉浸阅读开关：收起时也留着，好点回来。和顶上那几颗一样，压到正文那一栏时才垫页面同色的圆底（html.bar-over），滑下去了淡入一圈细边 */
+.immerse-btn { position: fixed; top: 12px; z-index: 20; box-shadow: inset 0 0 0 var(--hair-w) transparent;
+               transition: background-color 0.15s, box-shadow 0.2s, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.3s ease; }
+html.bar-over .immerse-btn { background: var(--bg); }
+html.bar-over .immerse-btn:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+html.bar-over.log-away-top .immerse-btn { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.immerse-btn.on { color: var(--text); transform: translateX(var(--immerse-shift, 0px)); }
+/* 淡掉以后照样接鼠标和点按，扫过由 app.js 的 immerseWake 叫回来；键盘切到它时也要看得见 */
+.immerse-btn.idle:not(:focus-visible) { opacity: 0; }
+.immerse-btn path { transform-box: fill-box; transform-origin: center; transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* 尖朝外以后整个图标会比尖朝内时小一圈，转半圈的同时各往外挪一点，看着差不多大 */
+.immerse-btn.on .immerse-l { transform: translateX(-2.5px) rotate(180deg); }
+.immerse-btn.on .immerse-r { transform: translateX(2.5px) rotate(-180deg); }
+.immerse-btn-enter-active, .immerse-btn-leave-active { transition: opacity 0.18s ease; }
+.immerse-btn-enter-from, .immerse-btn-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .immerse-btn, .immerse-btn path, .immerse-btn-enter-active, .immerse-btn-leave-active { transition: none; }
 }
 
 /* 上下文、花费各一颗小标签（原来花费在上下文那颗的卡片里切换）。底下那排放不下时 app.js 的 fitTools 按先后让地方：
@@ -3178,79 +4034,165 @@ html .dd-panel.acct-panel .acct-foot-btns > .mini:not(:disabled):hover { backgro
 html.side-docked .todo-bar { left: calc(50% + var(--side-w) / 2); }
 .todo-bar.on { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
 .todo-bar > span { margin-right: auto; font-size: 13.5px; }
-.todo-cancel { padding: 6px 10px; border: none; border-radius: 999px; background: none; color: var(--muted); font-size: 13px; }
 .todo-send { padding: 8px 16px; border: none; border-radius: 999px; background: var(--me-strong); color: #fff; font-size: 13.5px; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .todo-bar { transition: none; } }
 
-/* ---------- 审稿看板（review-board.js）：整页的大卡片，自己滚；颜色只用主题色、赢绿输红、待判黄和灰阶 ---------- */
+/* ---------- 审稿看板（review-board.js）：整页的大卡片，自己滚；颜色只用主题色、赢绿输红、待判黄和灰阶。
+   上面是常看的（各工作区总览、现在和通关进度、通关历程），细节（送审版本、时间线、运行日志、AI 说的话、AI 的记录）默认折成一行 ---------- */
 .rb-page { width: min(1040px, 96vw); height: 90vh; max-height: 90vh; gap: 10px; }
 .rb-head { display: flex; align-items: center; gap: 10px; }
 .rb-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
 .rb-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .rb-head .head-btns { display: flex; gap: 8px; align-items: center; }
 .rb-ws { max-width: 260px; }
-.rb-nav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; flex: none; }
-.rb-chip { flex: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: none; font-size: 12.5px; color: var(--muted); }
-.rb-chip:hover { color: var(--text); border-color: var(--me-strong); }
 .rb-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
-.rb-sec { padding: 14px 0; border-top: 1px solid var(--line); scroll-margin-top: 4px; }
-.rb-sec:first-of-type { border-top: none; padding-top: 4px; }
+.rb-body { transition: opacity 0.2s ease; }
+.rb-body.rb-busy { opacity: 0.45; }   /* 点了别的工作区、还没取回来 */
+.rb-sec { padding: 14px 0; border-top: 1px solid var(--line); }
+.rb-scroll > .rb-sec:first-of-type, .rb-body > .rb-sec:first-child { border-top: none; padding-top: 4px; }
+.rb-ov-sec + .rb-body > .rb-sec:first-child { border-top: 1px solid var(--line); padding-top: 14px; }
 .rb-sec h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .rb-sec h3 small, .rb-hint { font-weight: normal; font-size: 12px; color: var(--muted); }
-.rb-sec h4 { margin: 10px 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .rb-hint { margin: 8px 0 0; line-height: 1.6; }
-.rb-link { padding: 0; border: none; background: none; color: var(--me-strong); font-size: 13px; cursor: pointer; }
+.rb-hint-top { margin: 0 0 8px; }
+.rb-foot { margin: 6px 0 4px; overflow-wrap: anywhere; }
+.rb-link { padding: 0; border: none; background: none; color: var(--me-strong); font-size: inherit; cursor: pointer; }
 .rb-link:disabled { color: var(--muted); }
 
-/* 现在在干什么：左边一个点，在审稿时呼吸 */
-.rb-now { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--bg); }
+/* 各工作区总览：一个工作区一张小卡片，选中的描主题色；卡片里一排小方块是各关现在的状态 */
+.rb-ov { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.rb-ov-card { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+              background: var(--panel); color: var(--text); text-align: left; font-size: 13px; cursor: pointer;
+              transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease; }
+.rb-ov-card:hover { border-color: color-mix(in srgb, var(--me-strong) 45%, var(--line)); }
+.rb-ov-card.on { border-color: var(--me-strong); box-shadow: inset 0 0 0 1px var(--me-strong); background: color-mix(in srgb, var(--me-strong) 5%, var(--panel)); }
+.rb-ov-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rb-ov-top b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.rb-set { flex: none; padding: 0 7px; border-radius: 999px; background: var(--bg); color: var(--muted); font-style: normal; font-size: 11.5px; line-height: 18px; }
+.rb-set.test { color: var(--me-strong); background: color-mix(in srgb, var(--me-strong) 10%, var(--panel)); }
+.rb-ov-who, .rb-ov-meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-ov-cells { display: flex; flex-wrap: wrap; gap: 2px; padding: 1px 0; }
+.rb-ov-cells i { width: 8px; height: 8px; border-radius: 2px; background: var(--line); }
+.rb-ov-cells i.pass { background: var(--ok); }
+.rb-ov-cells i.run { background: color-mix(in srgb, var(--ok) 40%, var(--panel)); }
+.rb-ov-cells i.fail { background: color-mix(in srgb, var(--err) 50%, var(--panel)); }
+.rb-ov-cells i.fail.cleared { background: color-mix(in srgb, var(--err) 50%, var(--panel)); box-shadow: inset 0 0 0 1.5px var(--ok); }
+/* 状态点：在审呼吸，AI 在干活实心主题色，可能中断黄，停着灰 */
+.rb-sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.rb-sdot.run, .rb-sdot.busy { background: var(--me-strong); }
+.rb-sdot.run { animation: work-breathe 1.6s ease-in-out infinite; }
+.rb-sdot.warn { background: var(--wait); }
+
+/* 现在在干什么 + 通关进度：宽屏一行，窄屏折下去 */
+.rb-top { display: flex; flex-wrap: wrap; gap: 10px; }
+.rb-now { flex: 2 1 340px; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--bg); }
 .rb-now p { margin: 0; line-height: 1.7; font-size: 14px; }
+.rb-now p.dim { font-size: 13px; }
 .rb-dot { flex: none; width: 9px; height: 9px; margin-top: 8px; border-radius: 50%; background: var(--muted); }
-.rb-now.run .rb-dot { background: var(--me-strong); animation: rb-breathe 1.6s ease-in-out infinite; }
 .rb-now.warn .rb-dot { background: var(--wait); }
-@keyframes rb-breathe { 50% { opacity: 0.3; transform: scale(0.75); } }
-@media (prefers-reduced-motion: reduce) { .rb-now.run .rb-dot { animation: none; } }
-.rb-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
-.rb-total { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; }
+.rb-total { flex: 1 1 230px; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; }
 .rb-total small { color: var(--muted); font-size: 12px; }
 .rb-total b { font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .rb-total b span { font-size: 15px; color: var(--muted); font-weight: normal; }
 .rb-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .rb-bar i { display: block; height: 100%; background: var(--me-strong); border-radius: 3px; transition: width 0.4s; }
 
-/* 各关：一关一格，底色是现在的状态，格子底下一排点是最近几次的结果 */
-.rb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; }
-.rb-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px 7px; border: 1px solid var(--line);
-           border-radius: 10px; background: var(--panel); color: var(--text); font-variant-numeric: tabular-nums; }
-.rb-cell b { font-size: 14px; }
-.rb-cell.pass { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 45%, var(--panel)); }
-.rb-cell.fail { background: color-mix(in srgb, var(--err) 9%, var(--panel)); border-color: color-mix(in srgb, var(--err) 30%, var(--panel)); }
-.rb-cell.run { background: color-mix(in srgb, var(--ok) 7%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 30%, var(--panel)); }
-.rb-cell.cleared { border-style: dashed; border-color: var(--ok); }   /* 通关过、后来又输了：进度还算 1 */
+/* 这个工作区的开销：和通关进度同样的卡片，组成条一段一块（审稿各家主题色深浅、会话本身灰），点它展开底下的开销明细 */
+.rb-cost { align-items: stretch; background: none; color: var(--text); text-align: left; font: inherit; cursor: pointer; transition: border-color 0.2s ease; }
+.rb-cost:hover { border-color: color-mix(in srgb, var(--me-strong) 45%, var(--line)); }
+.rb-stack { display: flex; gap: 2px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rb-stack i { flex: 0 1 0; min-width: 0; transition: flex-grow 0.4s ease; }
+.rb-cost-parts { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.rb-cost-parts span { white-space: nowrap; }
+.rb-cost-parts i, .rb-cost-row i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; vertical-align: 0; }
+.rb-cost-rows { display: flex; flex-direction: column; gap: 4px; max-width: 520px; font-size: 13.5px; }
+.rb-cost-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 90px; align-items: baseline; gap: 8px; }
+.rb-cost-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-cost-row small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rb-cost-row b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.rb-cost-row.sum { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* 图例：方块是格子的底色，圆点是一次结果，短竖线是连胜，空心圈是通关，虚线是停了很久 */
+.rb-legend { display: flex; flex-wrap: wrap; column-gap: 12px; margin: -4px 0 10px; font-size: 12px; color: var(--muted); line-height: 2; }
+.rb-legend > span { white-space: nowrap; }
+.rb-legend i { display: inline-block; margin-right: 4px; vertical-align: -1px; }
+.rb-legend i.sq { width: 11px; height: 11px; border-radius: 3px; border: 1px solid var(--line); background: var(--panel); vertical-align: -2px; }
+.rb-legend i.pt { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.rb-legend i.pt.win { background: var(--ok); } .rb-legend i.pt.lose { background: var(--err); } .rb-legend i.pt.pend { background: var(--wait); }
+.rb-legend i.pt.wait { background: var(--panel); box-shadow: inset 0 0 0 1.5px var(--me-strong); }
+.rb-legend i.pt.ring { width: 12px; height: 12px; background: none; box-shadow: inset 0 0 0 1.5px var(--ok); vertical-align: -2px; }
+.rb-legend i.ln { width: 3px; height: 13px; border-radius: 2px; background: var(--ok); vertical-align: -2px; }
+.rb-legend i.br { width: 18px; height: 0; border-top: 1px dashed var(--muted); vertical-align: 3px; }
+.rb-legend b.tg { margin-right: 3px; font-size: 11px; color: var(--text); }
+/* 格子的底色（顶上那排、图例共用） */
+:is(.rb-cell, .rb-legend i.sq).pass { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 45%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).fail { background: color-mix(in srgb, var(--err) 9%, var(--panel)); border-color: color-mix(in srgb, var(--err) 30%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).run { background: color-mix(in srgb, var(--ok) 7%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 30%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).cleared { border-style: dashed; border-color: var(--ok); }   /* 通关过、后来又输了：进度还算 1 */
 .rb-cell.pend { box-shadow: inset 0 0 0 1.5px var(--wait); }
-/* 图例：和格子同样的底色、边框画成小方块 */
-.rb-legend { margin: -4px 0 8px; font-size: 12px; color: var(--muted); line-height: 2; }
-.rb-legend i { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px; vertical-align: -2px; border-radius: 3px; border: 1px solid var(--line); background: var(--panel); }
-.rb-legend i:first-child { margin-left: 0; }
-.rb-legend i.pass { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 45%, var(--panel)); }
-.rb-legend i.run { background: color-mix(in srgb, var(--ok) 7%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 30%, var(--panel)); }
-.rb-legend i.fail { background: color-mix(in srgb, var(--err) 9%, var(--panel)); border-color: color-mix(in srgb, var(--err) 30%, var(--panel)); }
-.rb-legend i.cleared { border-style: dashed; border-color: var(--ok); }
-.rb-legend i.pend { box-shadow: inset 0 0 0 1.5px var(--wait); }
-.rb-cell.pick { outline: 2px solid var(--me-strong); outline-offset: 1px; }
-.rb-dots { display: flex; gap: 2px; height: 6px; }
-.rb-dots i, .rb-res i, .rb-events i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
-:is(.rb-dots, .rb-res, .rb-events) i.win { background: var(--ok); }
-:is(.rb-dots, .rb-res, .rb-events) i.lose { background: var(--err); }
-:is(.rb-dots, .rb-res, .rb-events) i.pend { background: var(--wait); }
-.rb-cp { margin-top: 8px; padding: 10px 14px; border-radius: 12px; background: var(--bg); font-size: 13.5px; }
+
+/* 通关历程：左边一列是每次送审的时刻和版本，右边一关一列；顶上那排格子和下面的点按同样的等宽列对齐 */
+.rb-track { overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 2px; }
+.rb-track-in { --gut: 64px; display: grid; grid-template-columns: var(--gut) minmax(0, 1fr); min-width: calc(var(--gut) + var(--n) * 28px); }
+.rb-heads { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+.rb-cell { display: flex; flex-direction: column; align-items: center; gap: 1px; margin: 0 2px; padding: 5px 0 4px; min-width: 0; border: 1px solid var(--line);
+           border-radius: 8px; background: var(--panel); color: var(--text); font-variant-numeric: tabular-nums; cursor: pointer;
+           transition: background-color 0.3s ease, border-color 0.3s ease, outline-color 0.2s ease; outline: 2px solid transparent; outline-offset: 1px; }
+.rb-cell b { font-size: 12.5px; line-height: 1.2; }
+.rb-cell small { font-size: 9.5px; line-height: 1.2; color: var(--muted); }
+.rb-cell.pick { outline-color: var(--me-strong); }
+.rb-gut, .rb-plot { position: relative; transition: height 0.3s ease; }
+.rb-row-lab { position: absolute; left: 0; right: 8px; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
+              padding: 0; border: none; background: none; color: var(--text); line-height: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
+              transition: top 0.3s ease; }
+.rb-row-lab b { font-size: 11.5px; font-weight: 600; }
+.rb-row-lab small { font-size: 10px; color: var(--muted); white-space: nowrap; transition: color 0.15s ease; }
+.rb-row-lab:hover small { color: var(--me-strong); }
+.rb-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.rb-col-hl { fill: color-mix(in srgb, var(--me-strong) 9%, transparent); }
+.rb-ln { stroke: var(--line); stroke-width: 1.5; }
+.rb-ln.win { stroke: color-mix(in srgb, var(--ok) 70%, var(--panel)); stroke-width: 3; stroke-linecap: round; }
+.rb-pt { cursor: pointer; transform-box: fill-box; transform-origin: center; }
+.rb-pt-dot { fill: var(--muted); stroke: var(--panel); stroke-width: 1.5; transition: fill 0.3s ease; }
+.rb-pt-dot.win { fill: var(--ok); } .rb-pt-dot.lose { fill: var(--err); } .rb-pt-dot.pend { fill: var(--wait); }
+.rb-pt-dot.wait { fill: var(--panel); stroke: var(--me-strong); stroke-width: 1.8; animation: work-breathe 1.6s ease-in-out infinite; }
+.rb-pt-dot.miss { fill: var(--panel); stroke: var(--muted); stroke-dasharray: 2 2; }   /* 送了但没回来（被中断） */
+.rb-ring { fill: none; stroke: var(--ok); stroke-width: 1.6; }
+.rb-break { position: absolute; left: calc(-1 * var(--gut)); right: 0; height: 0; border-top: 1px dashed color-mix(in srgb, var(--muted) 55%, transparent); transition: top 0.3s ease; }
+.rb-break span { position: absolute; left: calc(var(--gut) + 50%); top: 0; transform: translate(-50%, -50%); padding: 0 8px; border-radius: 999px;
+                 background: var(--panel); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.rb-track-empty { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; }
+.rb-pop-enter-active { transition: opacity 0.25s ease, transform 0.4s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.rb-pop-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.rb-pop-enter-from, .rb-pop-leave-to { opacity: 0; transform: scale(0.3); }
+.rb-fade-enter-active, .rb-fade-leave-active { transition: opacity 0.3s ease; }
+.rb-fade-enter-from, .rb-fade-leave-to { opacity: 0; }
+
+/* 点开一关的详情、折着的几块：高度从 0 展开（grid 0fr → 1fr），收起时同样收回去 */
+.rb-roll { display: grid; grid-template-rows: 1fr; }
+.rb-roll > * { min-height: 0; overflow: hidden; }
+.rb-roll-enter-active, .rb-roll-leave-active { transition: grid-template-rows 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.rb-roll-enter-from, .rb-roll-leave-to { grid-template-rows: 0fr; opacity: 0; }
+.rb-cp { margin-top: 10px; padding: 10px 14px; border-radius: 12px; background: var(--bg); font-size: 13.5px; }
 .rb-cp p { margin: 0 0 4px; line-height: 1.6; }
 .rb-res { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
 .rb-res li { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
-.rb-res i { position: relative; top: -1px; }
+.rb-res i, .rb-events i { position: relative; top: -1px; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+:is(.rb-res, .rb-events) i.win { background: var(--ok); }
+:is(.rb-res, .rb-events) i.lose { background: var(--err); }
+:is(.rb-res, .rb-events) i.pend { background: var(--wait); }
+.rb-fold { border-top: 1px solid var(--line); }
+.rb-fold-head { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 2px; border: none; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.rb-fold-head b { flex: none; font-size: 14.5px; }
+.rb-fold-head small { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-chev { flex: none; width: 7px; height: 7px; margin-right: 4px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+           transform: translateY(-2px) rotate(45deg); transition: transform 0.26s ease; }
+.rb-fold.open .rb-chev { transform: translateY(2px) rotate(225deg); }
+.rb-fold-head:hover .rb-chev { border-color: var(--text); }
+.rb-fold-body { padding: 0 0 14px; }
 
 /* 送审版本：一版一行，点开看和上一版的差异 */
-.rb-ver { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; overflow: hidden; }
+.rb-ver { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; overflow: hidden; scroll-margin-top: 8px; transition: border-color 0.2s ease; }
 .rb-ver.open { border-color: var(--me-strong); }
 .rb-ver-row { width: 100%; display: grid; grid-template-columns: auto auto 1fr 110px auto auto; align-items: center; gap: 10px;
               padding: 9px 12px 2px; border: none; background: none; text-align: left; color: var(--text); font-size: 13.5px; }
@@ -3269,7 +4211,7 @@ html.side-docked .todo-bar { left: calc(50% + var(--side-w) / 2); }
 .rb-diff ins { background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration: none; }
 .rb-gap { display: block; margin: 4px 0; color: var(--muted); font-style: normal; font-size: 12px; text-align: center; }
 
-/* AI 说的话、AI 的记录、时间线、运行日志 */
+/* 时间线、运行日志、AI 说的话、AI 的记录 */
 .rb-said { padding: 8px 12px; border-left: 3px solid var(--line); margin-bottom: 8px; font-size: 13.5px; }
 .rb-said small { display: block; margin-bottom: 2px; }
 .rb-notes { font-size: 13.5px; padding: 10px 14px; border-radius: 12px; background: var(--bg); max-height: 70vh; overflow-y: auto; }
@@ -3277,12 +4219,91 @@ html.side-docked .todo-bar { left: calc(50% + var(--side-w) / 2); }
 .rb-events li { display: flex; align-items: baseline; gap: 8px; }
 .rb-events .rb-t { flex: none; font-variant-numeric: tabular-nums; min-width: 64px; }
 .rb-events li.k-提交 { font-weight: 600; }
-.rb-log { margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-family: var(--mono); font-size: 12px;
+.rb-log { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-family: var(--mono); font-size: 12px;
           white-space: pre-wrap; word-break: break-all; max-height: 50vh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .rb-pop-enter-active, .rb-pop-leave-active, .rb-fade-enter-active, .rb-fade-leave-active, .rb-roll-enter-active, .rb-roll-leave-active,
+  .rb-gut, .rb-plot, .rb-row-lab, .rb-break, .rb-chev { transition: none; }
+  .rb-sdot.run, .rb-pt-dot.wait { animation: none; }
+}
 @media (max-width: 760px) {
   .rb-page { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
   .rb-head { flex-wrap: wrap; }
+  .rb-ov { grid-template-columns: 1fr; }
+  .rb-track-in { --gut: 50px; }
   .rb-ver-row { grid-template-columns: auto 1fr auto; row-gap: 4px; }
   .rb-ver-row > .dim:nth-child(2) { grid-column: 2 / 4; }
   .rb-change { grid-column: 1 / 3; }
 }
+
+/* 群聊会话插进来的气泡（qun.js、item-row.js 的 kind 'qun'）：别的成员说的紧贴左边，样式学用户气泡（同样的圆角、内边距、没有框线），
+   底色是这个成员的那套主题色（六套循环，跳过用户当前的主题，qunTone）；头上一行是彩色小圆圈号码、名字、时间，在气泡上面，不影响气泡贴边。
+   用户在别的页面上说的照用户气泡画（.bubble.me），没有头像 */
+.qc-green  { --qme: #d9f2e3; --qstrong: #3b915d; }
+.qc-blue   { --qme: #d9e8f7; --qstrong: #2f7bc4; }
+.qc-purple { --qme: #e6ddf7; --qstrong: #7a55c9; }
+.qc-pink   { --qme: #f9dde8; --qstrong: #c2497f; }
+.qc-teal   { --qme: #d5f0ef; --qstrong: #22857f; }
+.qc-amber  { --qme: #fae4d3; --qstrong: #b8672c; }
+@media (prefers-color-scheme: dark) {
+  .qc-green  { --qme: #24473a; --qstrong: #6bbd89; }
+  .qc-blue   { --qme: #1e3a52; --qstrong: #6bb0e8; }
+  .qc-purple { --qme: #33294d; --qstrong: #a98ae8; }
+  .qc-pink   { --qme: #4a2233; --qstrong: #e88ab5; }
+  .qc-teal   { --qme: #1d3d3c; --qstrong: #5fc8c2; }
+  .qc-amber  { --qme: #4a2f1e; --qstrong: #e79a63; }
+}
+.log-body > .row.k-qun { animation: qun-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes qun-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .log-body > .row.k-qun { animation: none; } }
+.qun-ai { display: flex; flex-direction: column; align-items: flex-start; max-width: 85%; margin-right: auto; min-width: 0; }
+.qun-head { display: flex; align-items: center; gap: 6px; margin: 0 0 4px 2px; font-size: 12px; color: var(--muted); }
+.qun-ava { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--qstrong); color: #fff;
+           font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums;
+           cursor: context-menu; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.qun-name { font-weight: 600; color: var(--qstrong); }
+.bubble.qun-b.long { cursor: pointer; }   /* 过长的才能收起、点开（短的点了没反应，不装成能点） */
+.qun-ai > .bubble.qun-b { max-width: 100%; background: var(--qme); border-color: transparent;
+                          border-radius: calc(var(--lh) * 0.5em + 9px); padding: 8px 16px; }
+.bubble.qun-b .plain { white-space: pre-wrap; word-break: break-word; }
+
+/* 余额看板：选了屏幕时间排法时每行多出的「屏幕时间」和下面的提示，出现、消失都淡入淡出 */
+.board-fade-enter-active, .board-fade-leave-active { transition: opacity 0.15s ease; }
+.board-fade-enter-from, .board-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .board-fade-enter-active, .board-fade-leave-active { transition: none; } }
+
+/* 上下文管理面板（ctx-manage.js）：和会话信息一样的白卡片，上面说明和待生效那块，中间筛选和从大到小的列表，底下一行是条数、大小和「隐藏」。
+   出现、消失都有动画：弹窗进场沿用 .mask 的淡入和 pop-in、退场淡出；待生效那块折叠展开；列表的行淡入淡出 */
+.picker.ctxm { width: min(640px, 94vw); max-height: min(86vh, 860px); }
+.ctxm-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ctxm-note { margin: 0; color: var(--muted); font-size: 13px; line-height: var(--lh); }
+.ctxm-pending { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--tint-wait); }
+.ctxm-pending p { flex: 1; margin: 0; font-size: 13px; line-height: var(--lh); }
+.ctxm-pending .mini { flex: none; }
+.ctxm-done { margin: 0; font-size: 12px; color: var(--muted); }
+.ctxm-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
+.ctxm-filters label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.ctxm-filters input[type=number] { width: 4.5em; }
+.ctxm-kinds { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.ctxm-kind { display: inline-flex; align-items: center; gap: 6px; opacity: 0.5; transition: opacity 0.2s, box-shadow 0.2s; }
+.ctxm-kind.on { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--k); }
+.ctxm-kind i { width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
+.ctxm-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.ctxm-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 10px;
+            padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 13px; transition: background 0.15s; }
+.ctxm-row.go { cursor: pointer; }
+.ctxm-row.go:hover { background: var(--fill); }
+.ctxm-row i { width: 8px; height: 8px; border-radius: 50%; }
+.ctxm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctxm-at, .ctxm-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ctxm-more { margin: 0; font-size: 12px; color: var(--muted); }
+.ctxm-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+.ctxm-foot button { background: var(--me-strong); color: #fff; border-color: transparent; }
+.ctxm-foot button:disabled { opacity: 0.6; }
+.ctxm-leave-active { transition: opacity 0.18s ease-in; }
+.ctxm-leave-to { opacity: 0; }
+.ctxm-fold-enter-active, .ctxm-fold-leave-active { transition: opacity 0.22s, transform 0.22s, max-height 0.22s; overflow: hidden; max-height: 200px; }
+.ctxm-fold-enter-from, .ctxm-fold-leave-to { opacity: 0; transform: translateY(-4px); max-height: 0; }
+.ctxm-row-enter-active, .ctxm-row-leave-active { transition: opacity 0.18s; }
+.ctxm-row-enter-from, .ctxm-row-leave-to { opacity: 0; }
+@media (max-width: 600px) { .ctxm-row { grid-template-columns: 8px minmax(0, 1fr) auto; } .ctxm-at { display: none; } }

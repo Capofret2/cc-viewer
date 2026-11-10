@@ -1,5 +1,5 @@
 // 把会话导出成一份 Markdown 存到本地
-import { api, clock, fileName, who } from './util.js';
+import { api, clock, fileName, who, isAuto } from './util.js';
 
 const RESULT_LINES = 200;   // 工具结果太长就截一截，不然导出的文件会大得没法看
 
@@ -38,7 +38,7 @@ function toMarkdown(tab, items) {
            `- 共 ${items.length} 条记录`, '', '---', '');
   for (const it of items) {
     const t = (it.text || '').trim();
-    if (it.kind === 'user') out.push(`### ${it.queued ? '插话' : who.me} · ${clock(it.ts)}`, '',
+    if (it.kind === 'user') out.push(`### ${isAuto(it) ? '自动消息' : it.queued ? '插话' : who.me} · ${clock(it.ts)}`, '',
                                      t || (it.image ? '（图片）' : ''), '');
     else if (it.kind === 'text') out.push(`### Claude · ${clock(it.ts)}${it.sidechain ? '（子代理）' : ''}`, '', t, '');
     else if (it.kind === 'thinking') out.push('<details><summary>思考</summary>', '', t, '', '</details>', '');
