@@ -77,7 +77,13 @@ function calls(tab, visible, hiddenKey) {
   const flush = () => {
     if (!cur) return;
     const all = cur, first = all[0], last = all[all.length - 1];
-    const parts = all.filter(i => visible(i) && !(i.kind === 'thinking' && !i.text?.trim()));
+    const parts = [];
+    for (const item of all.filter(i => visible(i) && !(i.kind === 'thinking' && !i.text?.trim()))) {
+      const prev = parts[parts.length - 1];
+      if (item.nativeChunk && prev?.nativeChunk && item.kind === prev.kind && item.mid === prev.mid)
+        parts[parts.length - 1] = { ...prev, text: prev.text + item.text };
+      else parts.push(item);
+    }
     const done = parts.filter(i => i.kind === 'tool' && tab.results[i.id]).length;
     // 每次推送带来的都是新数组，按内容比
     const think = tab.think?.[first.mid] || null, thinkKey = think ? think.join() : '';
@@ -93,7 +99,7 @@ function calls(tab, visible, hiddenKey) {
         parts, think, thinkKey, cont, all, done, hiddenKey,
         // DeepSeek 的思考是明文，服务器给每块估了多少 token（session.py），气泡头部写「思考 3.2k」代替思考跳数
         thinkTok: all.reduce((s, i) => s + (i.kind === 'thinking' && i.tokens || 0), 0),
-        text: all.filter(i => i.kind === 'text').map(i => i.text).join('\n\n'),   // 复制正文、刻度尺预览用
+        text: parts.filter(i => i.kind === 'text').map(i => i.text).join('\n\n'),   // 原生增量先拼回正文，再用于复制和预览
       });
     next.set(row.seq, row);
     out.push(row);

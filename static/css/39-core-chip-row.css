@@ -1,0 +1,77 @@
+/* 【样式分册】输入框底下的小标签那一排和它弹出的卡片（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 小标签那一排：不在任何容器里，就是几个灰字（账号后面照旧一根 5 小时小血条），分三段：模型和强度靠左，权限和上下文在整行正中，账号靠右（grp-l、grp-r 是页面里的先后，镜像后左右正好反过来）；
+   指上去、开着卡片时垫一颗实心的浅灰药丸。放不下时权限、模型的字截成省略号，上下文的数字不截。
+   平时压在输入框底下（z-index 6，输入框是 7），输入框的阴影才盖得到它；指着它、开着卡片时抬到输入框上面，卡片要盖住输入框 */
+.tools-slot { position: sticky; bottom: -16px; z-index: 6; height: var(--tools-slot-h); margin-bottom: -16px;
+              padding-bottom: var(--tabbar-h, 0px); display: flex; align-items: center; }
+.tools-slot:is(:hover, :focus-within, :has(.dd.on)) { z-index: 9; }
+/* 淡出就在这一排：顶上透明（紧挨着输入框底边的正文还看得见），往下 12px（没开底部标签页时正好是这一排的 25%）已经是八成八的页面底色，再晚变浓，
+   滑进来的正文会和小标签的字叠在一起看不清；往下接着加深，贴窗口底边那头是十成底色、正文完全淡没（以前到底是九成五）。
+   开着底部标签页时这一排连标签页栏那截一起铺到窗口底边，标签页栏自己不垫底色，两段算一整片渐隐，最浓的在真正的最底下
+   （见文件最后 .tabbar.see-through）；八成八那一档按 px 定，小标签那里的浓淡和没开时一样 */
+/* 淡出单独一层（index.html 里紧跟在槽后面的 .tools-fade），和槽一样高、一样贴底，层级 5，永远在小标签（6）和输入框（7）底下：
+   以前它是槽的 ::after，悬停时跟着槽抬到 9、盖住输入框底下那截，只好悬停时用遮罩剪掉一段，剪口下面 20px 的淡出一下子变薄、移开又变回去，看着在跳。
+   负的上外边距和槽的 -16px 下外边距合并、取最负的那个，正好叠回槽的位置；下外边距 -16px 和槽一样伸进对话区的内边距，能滚的高度不变 */
+.tools-fade { position: sticky; bottom: -16px; z-index: 5; height: var(--tools-slot-h); margin: calc(-1 * var(--tools-slot-h)) -36px -16px; pointer-events: none;
+                     background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent),
+                                                 color-mix(in srgb, var(--bg) 88%, transparent) 12px, var(--bg)); }
+.bar-tools { flex: 1; min-width: 0; height: 100%; padding: 0 6px; gap: 2px; }
+.bar-tools .chips { flex: 1 1 auto; min-width: 0; gap: 2px; margin: 0; }
+/* 左右两段都从 0 宽起分剩下的地方，分到的一样宽，中间那段就落在整行正中；
+   左段最窄缩到账号那格的宽度为止（账号不截），再挤就由中间的权限、右边的模型截成省略号，上下文的数字不截 */
+.bar-tools .chip-grp { gap: 2px; }
+/* 整排左右镜像：模型在最左，账号在最右，中间那段也反过来排（工作设备、权限、上下文）。
+   页面里的先后照旧是账号、上下文、权限、模型，只是倒着摆；grp-r 的 flex-end 在倒排里就是贴左边 */
+.bar-tools .chips, .bar-tools .chip-grp { flex-direction: row-reverse; }
+.bar-tools .grp-l, .bar-tools .grp-r { flex: 1 1 0; }
+.bar-tools .grp-l { min-width: max-content; }
+.bar-tools .grp-r { justify-content: flex-end; min-width: 0; }
+.bar-tools .grp-c { flex: 0 1 auto; min-width: 0; }
+/* .dd 也得是 flex：不然里头的小标签不跟着外层一起缩，会溢出来压到旁边；卡片按 --hang-left 相对这一格摆 */
+.bar-tools .chip-grp > .dd { position: relative; min-width: 0; display: flex; }
+.bar-tools .chip-grp > .ctx-dd, .bar-tools .ctx-chip { flex: none; }
+.bar-tools .chip { min-width: 0; max-width: 100%; height: 32px; min-height: 32px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border: none; border-radius: 999px; background: none; box-shadow: none;
+  font-size: 13px; color: var(--muted); transition: background-color 0.15s, color 0.15s; }
+/* 省略号打在里面那层文字上：Safari 对按钮本身的 text-overflow 不一定认，截了也不出省略号 */
+.bar-tools .chip-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 指上去的浅灰和左上角那几颗圆按钮悬停时同一个灰度（--hover-fill，用户反馈的；以前是 --code） */
+.bar-tools .chip:hover, .bar-tools .dd.on > .chip { background: var(--hover-fill); color: var(--text); border: none; }
+@media (max-width: 760px) {
+  .bar-tools .chip { padding: 0 9px; font-size: 12.5px; }
+  /* 账号名本来就短，不截，省下地方给模型和权限 */
+  .bar-tools .chip-grp > .dd:has(> .acct-chip), .bar-tools .acct-chip { flex: none; max-width: none; }
+  /* 手机上宽度不够，中间那段不居中。三段拆开，每颗小标签直接排在这一行里，剩下的地方平均分在每两颗之间
+     （不然空地全挤在模型和设备之间）；先后不变，照旧是模型在最左、账号在最右 */
+  .bar-tools .chip-grp { display: contents; }
+  .bar-tools .chips { justify-content: space-between; }
+  /* 账号小标签不写剩多少，只有名字和底边里的一根细血条：贴在小标签底边里面、离底 4px，
+     浮着不占排版，名字照样在小标签正中间；左右让开 9px，不压进圆角 */
+  .bar-tools .acct-chip { position: relative; }
+  .bar-tools .acct-chip .chip-bar { --r: 1px; position: absolute; left: 9px; right: 9px; bottom: 4px;
+                                    margin-left: 0; width: auto; height: 2px; }
+  .bar-tools .acct-pct { display: none; }
+}
+/* 小标签弹出的卡片：单独一张大圆角卡片，浮在小标签上面，左边和小标签对齐、左右不出输入框（app.js 的 place 给 --hang-left）。
+   动画：从小标签那里（--hang-origin）由小变大长出来，末尾稍微冲过头一点再收回，快而不拖；收起时干脆地缩回去。
+   移开后留 0.08 秒宽限，鼠标从小标签挪到卡片上不会中途收起（中间那段空隙由 .dd::after 连上，卡片自己那段连接区用不着） */
+.bar-tools .dd::after { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; }
+.bar-tools .dd-panel {
+  top: auto; right: auto; bottom: calc(100% + 10px); left: var(--hang-left, 0px);
+  padding: 12px; gap: 6px; border: none; border-radius: 24px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+  opacity: 0; visibility: hidden; transform: translateY(8px) scale(0.86);
+  transform-origin: var(--hang-origin, 24px) calc(100% + 10px);
+  transition: opacity 0.12s ease-in 0.08s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0.08s, visibility 0s 0.24s;
+}
+.bar-tools .dd-panel::before { display: none; }
+.bar-tools .dd.on > .dd-panel, .bar-tools .dd:has(:focus-visible) > .dd-panel {
+  opacity: 1; visibility: visible; transform: none;
+  transition: opacity 0.14s ease-out, transform 0.42s cubic-bezier(0.3, 1.45, 0.55, 1), visibility 0s;
+}
+@media (hover: hover) {
+  .bar-tools .dd:hover > .dd-panel {
+    opacity: 1; visibility: visible; transform: none;
+    transition: opacity 0.14s ease-out, transform 0.42s cubic-bezier(0.3, 1.45, 0.55, 1), visibility 0s;
+  }
+}

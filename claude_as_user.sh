@@ -11,6 +11,12 @@
 # SDK 起的子进程不是进程组组长，setsid 不会再分叉，进程号不变。
 # 测试时查看器和 Claude 是同一个用户（hostfs.py 的 CC_VIEWER_HOSTFS=helper），不经 sudo，直接交给 claude_via_bashrc.sh。
 : "${CC_VIEWER_RUN_AS:?没指定以哪个系统用户运行 Claude（CC_VIEWER_RUN_AS）}"
+# 按用户分盘（core/iocg.py）：换用户之前把自己写进这个用户的 cgroup，这时进程还归查看器的用户、写得进去；
+# 写不进去照常起。写完去掉这个变量，不带到换了身份的那边
+if [ -n "${CC_VIEWER_IOCG:-}" ]; then
+    echo $$ > "$CC_VIEWER_IOCG" 2>/dev/null || echo "没能放进按用户分盘的组，照常启动" >&2
+    unset CC_VIEWER_IOCG
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "$CC_VIEWER_RUN_AS" = "$(id -un)" ]; then
     exec "$here/claude_via_bashrc.sh" "$@"

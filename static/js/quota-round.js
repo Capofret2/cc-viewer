@@ -1,4 +1,5 @@
 // 当前五小时额度：权限已经由服务器聚合；这里没有隐藏会话的编号、名字或内容。
+// 没有 5 小时限额的号（weekOnly）服务器给的是从此刻往前 5 小时（rolling、start）：没有剩余那块，整圈 cap 是这段时间的合计。
 // 采用强调色 + 灰色：剩余固定绿色，选中的一块蓝色，其余用编号和下方列表对应，不生成几十种颜色。
 const { reactive, computed, watch } = Vue;
 import { api } from './util.js';

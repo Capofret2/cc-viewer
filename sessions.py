@@ -87,7 +87,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # 私有部署可以放一个 sessions_private.py（不在开源版里）：给出 PY、INSTANCES，和以别的实例的身份、数据目录跑本脚本的 run，
 # 回忆就能一起搜同一台机器上别的实例；没有就只搜本实例
 try:
-    import sessions_private as _priv
+    from private import sessions_private as _priv
 except ImportError:
     _priv = None
 PY = getattr(_priv, "PY", None) or sys.executable
@@ -118,9 +118,9 @@ def _all_mains(snap=None, since=None):
     给了 since 只给修改时间不早于它的，先后不变，窗口外的不构造路径（会话多了每趟光构造路径就要一秒）"""
     if HERE not in sys.path:   # 查看器里屏幕时间的后台线程每半分钟调一次，每次都插一份的话 sys.path 一天长几千项
         sys.path.insert(0, HERE)
-    import calls
-    import isolation
-    import users
+    from core import calls
+    from private import isolation
+    from ledger import users
     global SNAP
     roots = list(isolation.roots(internal=True))
     if snap is None:
@@ -157,7 +157,7 @@ INDEX_VER = 2   # 2：收进用户中途插的话
 
 
 def _index_dir():
-    import instance
+    from core import instance
     d = instance.DATA / "recall_index"
     d.mkdir(exist_ok=True)
     os.chmod(d, 0o700)   # 正文里有密码之类的原话，数据目录别人可能读得到，索引只给本用户
@@ -362,7 +362,7 @@ def _iso(t):
 def _summary_rows(kinds):
     """这个实例数据目录里每个会话最新的摘要（summaries.py 写的 session_summaries.json），排成和索引一样的行：(会话编号, 行)。
     kinds 里有 s 给短摘要、有 l 给长摘要。时刻是写摘要的时候；读不出来要说出来，不当成没有。"""
-    import instance
+    from core import instance
     try:
         d = json.loads((instance.DATA / "session_summaries.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -452,7 +452,7 @@ def _money(p, sid, meta, snap):
     花费是这个会话名下的全部调用（含子代理，users.own_calls，和标签页上的总消耗同一份）按收钱单价算的，没扣预定付掉的部分。
     调用表先读查看器存下的（数据目录 calls_cache，只读不写），对不上就从会话记录读。算不出来是 (None, None)"""
     global _calls_ready
-    import calls
+    from core import calls
     if p is None or isinstance(p, str):
         return None, None
     m = meta.setdefault(sid, {})
@@ -461,15 +461,15 @@ def _money(p, sid, meta, snap):
         if m.get("sizes") == sizes and "yuan" in m and "last" in m:   # 没有 last 的是冷热上线以前记的，重算一次
             return m["ctx"], m["yuan"]
         if not _calls_ready:   # 只借用查看器存下的调用表，不开存盘线程；版本算法和 calls.enable_disk 一样，对不上就当没存
-            import instance
-            import peak
+            from core import instance
+            from core import peak
             with open(calls.__file__, "rb") as a, open(peak.__file__, "rb") as b:
                 calls.VERSION = calls._digest(a.read() + b.read())
             calls._disk_dir = str(instance.DATA / "calls_cache")
             _calls_ready = True
-        import rates
-        import reserve
-        import users
+        from core import rates
+        from ledger import reserve
+        from ledger import users
         table = rates.load(price=True)
         yuan = sum(rates.cost(table, c) for c in users.own_calls(p).values()) * reserve.FEN / 100
         mine = calls.file_calls(p)
@@ -496,8 +496,8 @@ def _heat(p, sid, meta):
     """抬头里的冷热（heat.judge 的结果）：查看器最近一小时算过的（快照里有，含号够不够）用它，按现在的时刻把过了时效的变冷；
     快照里没有（更早动过的，或者查看器没在算）就按最后一次调用只看时效和现在选的号。算不出来是 None"""
     global _heat_snap, _chosen
-    import heat
-    import instance
+    from convo import heat
+    from core import instance
     if _heat_snap is False:
         _heat_snap = heat.load(instance.DATA)
     now = time.time()
@@ -552,7 +552,7 @@ def here_run(inst, a):
     grep：发回符合条件的总数、每个会话的条数和切片前的条数，和从中随机抽的至多 -n 条；抽出来的保持随机顺序发回，父进程才能按各份的条数均匀合并。
     ls：发回过了条件的全部会话，每个一行（row），全部会话的切片和限量要等各实例合起来、按最后活跃排好以后由父进程做；
     概况里贵的几样（上下文、花费、冷热、工作目录）只给切完以后可能留下的那些算（_could_stay）。"""
-    import users
+    from ledger import users
     ls = a.cmd == "ls"
     word = a.word
     files = list(_all_mains())
@@ -865,7 +865,7 @@ def _limit(items, n):
 def _archived():
     """数据目录里的 session_archived.json（键是会话编号，归档那边写）：没有这个文件就是没有归档的会话；
     读不出来要说出来、返回 None，不当成没有（不然归档的会话会混进默认结果）"""
-    import instance
+    from core import instance
     try:
         d = json.loads((instance.DATA / "session_archived.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -885,7 +885,7 @@ class _Side:
     WHAT = {"parents": "分身和子会话的记录", "names": "待写的名字", "seen": "未读的记录", "live": "在跑的记录"}
 
     def __init__(self):
-        import instance
+        from core import instance
         self.err = {}
         self.parents = self._load(instance.DATA / "session_parents.json", "parents")
         names = self._load(instance.DATA / "session_names.json", "names")
@@ -957,7 +957,7 @@ def _tab_id(p):
 def _session_tags():
     """这个实例数据目录里的 session_tags.json：编号 → 标签列表。没有这个文件就是谁都没打过标签；
     读不出来要说出来、返回 None，不当成没有（不然 --untagged 会把全部会话都当成没打标签）"""
-    import instance
+    from core import instance
     try:
         return json.loads((instance.DATA / "session_tags.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1263,7 +1263,7 @@ def _brief(m, names=None):
         out.append("上下文、花费、冷热、工作目录这次没来得及算（再搜一次会接着算）")
     elif m.get("ctx") is not None:
         out.append(f"上下文 {round(m['ctx'] / 1000)}K，花费 {m['yuan']:.2f} 元")
-        import heat
+        from convo import heat
         out.append(heat.line(m.get("heat")))
     elif m.get("gone"):
         out.append("原文件已删，上下文和花费算不了")

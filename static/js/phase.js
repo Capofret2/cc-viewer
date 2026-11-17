@@ -67,7 +67,8 @@ export function phaseLine(p, name = '') {
     // 发话后交给 Claude Code 之前：先核对额度（必要时换号），核过了再记账、交话（step，旧后端不给，照旧写核对额度）
     case 'checking': return line('查看器', p.step === 'handing' ? '正在提交至 Claude Code' : '正在核对额度');
     case 'hook': return line('查看器', '正在核对额度');
-    case 'blocked': return line('查看器', '额度预测未通过，已暂停发送请求', true);
+    // 被流量按人限量拦下的（拦下说明以「本期网络流量有限，」开头，见 ledger/traffic_quota.py 的 HEAD）不是额度问题，换一句；旧后端不给 why，照旧
+    case 'blocked': return line('查看器', (p.why || '').startsWith('本期网络流量有限，') ? '今天的网络流量已用完，已暂停发送请求' : '额度预测未通过，已暂停发送请求', true);
     case 'starting':
       return line('Claude Code', `正在启动（${p.resume ? '续接' : '新会话'}${p.account ? ` · ${p.account}` : ''}）`);
     case 'preparing': return line('Claude Code', '正在准备请求');

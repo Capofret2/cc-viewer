@@ -1,0 +1,205 @@
+/* 【样式分册】侧边栏会话那一页：一项一颗药丸、冷了的会话、状态点、往右划置顶、垂直标签页（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 会话那一页：顶上那块 104px（12 + 一行 40 + 8 + 新会话 36 + 8）、底下账号那一行 56px 都是实心的，列表只在两者之间露出来 */
+.side:not(.full) .side-scroll { padding: 104px 0 64px; }
+.side-top, .side-foot { position: absolute; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 8px;
+                        pointer-events: none; }
+.side-top > *, .side-foot > * { pointer-events: auto; }   /* 渐变的空白处不挡住底下的内容，按钮照常能点 */
+/* 渐变：贴边那头也只到八成不透明，往里很快淡成全透明，滚过去的内容一直隐约看得见 */
+/* 顶上、底下两条的圆按钮离边都是 12px（上下左右一样），和右边页面上浮着的那几个圆按钮一样（见上面上看板那段） */
+.side-top { top: 0; padding: 12px 12px 18px;
+            background: linear-gradient(color-mix(in srgb, var(--panel) 80%, transparent), color-mix(in srgb, var(--panel) 0%, transparent)); }
+.side-top strong { margin-right: auto; }
+.side-brand { font-size: 16px; letter-spacing: 0.01em; }
+/* 会话那一页的顶上（照 Gemini）：一行 CC viewer、搜索、收起，下面一整行宽的新会话药丸，整块实心、不放点击穿过去；
+   滚下去了（scrolled）药丸下沿露出 16px 的淡出，列表从它底下淡淡地滚进去（Gemini 的 top-gradient 也是 16px、滚了才出现） */
+.side:not(.full) .side-top { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 12px 8px; background: var(--panel);
+                             pointer-events: auto; }
+.side-head { display: flex; align-items: center; gap: 2px; height: 40px; }
+.side-head .side-brand { padding-left: 10px; }
+.side:not(.full) .side-top::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 16px; pointer-events: none;
+                                    background: linear-gradient(var(--panel), color-mix(in srgb, var(--panel) 0%, transparent));
+                                    opacity: 0; transition: opacity 0.15s linear; }
+.side:not(.full) .side-top.scrolled::after { opacity: 1; }
+/* 底下那条和右边对话区底下淡出的那一段一样的渐变（用户反馈要对齐；顶上透明、25% 处九成、到底九成五，
+   见「简洁模式」那段的 .tools-slot::after），只是底色是侧边栏的面板色。高度先也一样，后来对话区那一排压到 48px，
+   这条要放 40px 的圆按钮、离底边 12px，留 64px（--side-foot-h），两个按钮在正中间 */
+/* 照 Gemini：一行 56px 的实心条，左边头像和名字，右边齿轮；上面还有会话没滚出来时（more）上沿露出 16px 的淡出 */
+.side-foot { bottom: 0; justify-content: space-between; height: 56px; padding: 0 8px 4px 8px; background: var(--panel); pointer-events: auto; }
+.side-foot::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 16px; pointer-events: none;
+                     background: linear-gradient(color-mix(in srgb, var(--panel) 0%, transparent), var(--panel));
+                     opacity: 0; transition: opacity 0.15s linear; }
+.side-foot.more::before { opacity: 1; }
+.side-me { display: flex; align-items: center; gap: 10px; min-width: 0; height: 44px; padding: 0 14px 0 6px; border: none; border-radius: 999px;
+           background: none; color: var(--text); font-size: 14px; transition: background-color 0.15s; }
+.side-me:hover { background: var(--hover-fill); }
+.side-me span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-avatar { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--me-strong);
+               color: #fff; font-style: normal; font-size: 14px; font-weight: 600; overflow: hidden; }
+/* 传了头像（avatar.js）就是一张圆图铺满，盖住主题色底 */
+.side-avatar > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 账号页「头像」那一行前面的小头像，和别的行的线条图标一样大 */
+.side-avatar.side-ico-avatar { width: 18px; height: 18px; font-size: 10px; }
+/* 圆按钮：搜索、收起、返回、齿轮（样子和页面上浮着的圆按钮写在一起，见上面上看板那段） */
+.side-round svg, .side-new svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.side-round svg.ico24, .side-new svg.ico24 { stroke-width: 1.9; }
+.side-round .side-gear { width: 20px; height: 20px; stroke-width: 1.8; }   /* 24 格画布，线宽按它算 */
+.side-top .side-back { margin-right: 4px; }
+/* 账号页、设置页顶上的返回和标题垫一层实心白底（返回是圆、标题是药丸），内容从底下滚过去不透出来。
+   照手机上页面顶上那三颗圆按钮（上看板那段的 log-away-top）：停在顶上时和底色融在一起，往下滑了（.scrolled）淡入一圈极细的淡灰边 */
+.side.full .side-top :is(.side-back, strong) { background: var(--panel); box-shadow: inset 0 0 0 var(--hair-w) transparent;
+                                               transition: background-color 0.15s, box-shadow 0.2s; }
+.side.full .side-top.scrolled :is(.side-back, strong) { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.side.full .side-top .side-back:hover { background: color-mix(in srgb, var(--text) 8%, var(--panel)); }
+.side.full .side-top strong { display: inline-flex; align-items: center; height: 40px; padding: 0 18px; border-radius: 999px; }
+/* 新会话：一整行宽的浅灰药丸（照 Gemini，以前是左下角主题色实心的悬浮胶囊），笔的图标中心离侧边栏左边 32px，
+   宽屏收起侧边栏时页面上那支笔（.new-btn.rail）就停在这里 */
+.side-new { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 14px 0 11px; border: none; border-radius: 999px;
+            background: var(--fill); color: var(--text); font-size: 13.5px; font-weight: 600; transition: background-color 0.15s; }
+.side-new:hover { background: var(--fill-hi); }
+.side-body { display: flex; flex-direction: column; gap: 8px; padding: 0 14px; }
+.side-body > .dd-title { flex: none; padding: 0 6px; }
+/* 侧边栏的会话一项一颗两行的药丸（.side-sess：先照 Gemini 改成一行，用户看了又让改回两行）：电脑上 48px、手机上 52px 高
+   （写死高度，「⋯」按它和右端半圆同心），圆角是高度的一半，平时没有底色，悬停垫 8% 的底，正在看的那个（简洁模式一次只开一个）垫主题色浅底。
+   第一行状态点、会话名；第二行标签药丸、花费；时间在最右边、跨两行上下居中。列表是三列的网格（点、名字、时间），
+   每行用子网格（subgrid）共用这几列，时间那一列各行靠右对齐 */
+.side .recent-list { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; align-content: start; }
+.side .recent-list > * { grid-column: 1 / -1; }
+/* 留白照 Gemini 收紧（用户反馈标题截得太靠前、中间空太多）：列表左右 8px，行左边 10px，点后面 8px */
+.side:not(.full) .side-body { padding: 0 8px; }
+/* 「最近」那一行：左边写当前的筛选，右边漏斗、标签两个小圆按钮，筛着的那个染主题色 */
+.side-list-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 2px 0 10px; }
+.side-list-head .dd-title { margin-right: auto; padding: 0; }
+.side-round.side-mini { width: 30px; height: 30px; }
+.side-round.side-mini svg { width: 15px; height: 15px; }
+.side-round.on { color: var(--me-strong); }
+/* 不要按钮那圈 1px 的透明边框：「⋯」的定位从边框里面算，有它就偏 1px */
+.side .side-sess { position: relative; display: grid; grid-template-columns: subgrid; grid-template-rows: auto auto; align-content: center;
+                   height: 48px; padding: 0 12px 0 10px; border: 0; border-radius: 999px; }
+.side .side-sess:hover { background: var(--hover-fill); }
+.side .dd-item.on { background: var(--me); }
+.side .dd-item.on .tag { color: var(--tag-fg); }   /* 选中那一行的字是主题色，标签药丸照旧用自己的颜色 */
+.side .dd-item span, .side .dd-item small { white-space: nowrap; }   /* 会话名太长就截，不折行（和原来的卡片一样） */
+.side-sess .side-dot { grid-area: 1 / 1; align-self: center; margin-right: 8px; }   /* 点有固定高度，不居中就贴在第一行顶上 */
+.side-sess .side-title { grid-area: 1 / 2; font-size: 13.5px; line-height: 20px; transition: color 0.6s ease; }
+/* 冷了的会话（接着聊要整段重写，sessions.js 的 sideCold）：名字稍微灰一点，在正文色和次要文字色之间；冷热变化时字色淡入淡出 */
+.side-sess .side-title.cold { color: color-mix(in srgb, var(--muted) 70%, var(--bg)); }
+/* 冷了的整行一起淡：名字退到次要文字色再淡一截，第二行（分身计数、标签、花费）也淡下去；字号字重不动，行高对齐都不变 */
+.side-sess .side-meta, .side-sess .side-time { transition: opacity 0.6s ease; }
+.side-sess.cold-row .side-meta, .side-sess.cold-row .side-time { opacity: 0.55; }
+/* 第二行：分身计数、标签药丸，花费在最右边（见下面 .pts 那条），花费一直看得见。花费几段用加号连，不写「分」，数和加号之间不留空；
+   花费用等宽字体（用户要求），上下几行的数字宽度一样 */
+.side-sess .side-meta { grid-area: 2 / 2; display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 18px; color: var(--muted); }
+/* 这一格要截长内容（.dd-item small 的 overflow: hidden），分身计数那颗浅底药丸往外伸的一圈（左右 6px、上下 3px，见 .side-kids.some）
+   会被截掉左边和上下：格子本身往左、往上下撑出这么多，再用内边距把内容推回原位，排版一点不变，药丸整颗画得出来。
+   往左伸的 6px 落在前面那颗点留的 8px 空当里 */
+.side .side-sess .side-meta { margin: -3px 0 -3px -6px; padding: 3px 0 3px 6px; }
+.side-meta > :not(.side-tags) { flex: none; }
+/* 标签那一块占满分身计数和花费之间的空当（宽度不跟着里面的字变，tag-fit.js 按它量）。放不下的标签不截字，缩成 6px、标签色点色
+   （--tag-dot，同菜单里标签前那颗点）的小点：
+   宽、高、内边距、圆角、底色一起过渡，字淡没，侧边栏变宽变窄、标签增减时来回变都有动画。
+   --tw 是写全时的宽度（tag-fit.js 量好写上，边框盒），max-width 要有具体的数才过渡得了 */
+.side-tags { flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.side-tags .tag { flex: none; height: 16px; max-width: var(--tw, none); overflow: hidden; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px;
+                  transition: max-width 0.24s ease, min-width 0.24s ease, height 0.24s ease, padding 0.24s ease, border-radius 0.24s ease,
+                              background-color 0.24s ease, color 0.16s ease; }
+/* 写死 6px（min-width 也给）：一两个字母的短标签内边距收没以后不到 6px 也撑圆 */
+.side .side-tags .tag.shrunk { min-width: 6px; max-width: 6px; height: 6px; padding: 0; border-radius: 3px; background: var(--tag-dot); color: transparent; }
+@media (prefers-reduced-motion: reduce) { .side-tags .tag { transition: none; } }
+.tag-ruler { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; }
+.tag-ruler .tag { max-width: none; padding: 0; }   /* 量尺只量字，内边距在 tag-fit.js 里加 */
+.side .dd-item small .pts { margin-right: 0; }
+.side-sess .side-meta .pts { font-family: var(--mono); font-size: 11.5px; }
+/* 侧边栏主会话合并了分身、子会话的花费前面那个「总」字（points.js 的 SpentPts）：次要文字色，和数隔一点 */
+.pts-total { margin-right: 2px; color: var(--muted); font-style: normal; font-size: 11px; }
+/* 花费不写「预估」、排到这一行最右边（紧挨时间那一列），各行的数右边对齐（标签夹在中间，长了先截标签） */
+.side-sess .side-meta > .pts { order: 1; margin-left: auto; }
+.side-sess .side-time { grid-area: 1 / 3 / 3 / 4; align-self: center; justify-self: end; min-width: 24px; margin-left: 8px; text-align: right;
+                        color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* 菜单里的状态点（漏斗那几项，menu.js 的 stateDot）和选中那项右边的勾 */
+.menu-state { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+.menu-state.unread { background: var(--me-strong); }
+.menu-state.attention { background: linear-gradient(90deg, var(--warn-o) 50%, var(--err) 50%); }   /* 停在额度上（橙）、出错（红）都算 */
+.menu-check { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--me-strong); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* 状态点（sessions.js 的 sideDot）：正在干活是呼吸圆环（下面「在跑的点」），停在额度上橙，出错、文件不在了红；
+   闲着不画、照样占着位置，名字都对齐 */
+.side-dot.idle { background: transparent; }
+.side-dot.limit { background: var(--warn-o); }
+.side-dot.error { background: var(--err); }
+.side-dot.unread { background: var(--me-strong); }   /* 干完了、还有没看过的内容：不闪的绿点 */
+/* 分身、子会话的点（sessions.js 的 subsDot / famKidsDot）：侧边栏第二行开头、和上面的状态点同一列同样大，左上角分身药丸的字右边也一颗。
+   只有主题色一种：有在跑的是呼吸的实心点（下面「工作中的点」），都停了、有没看过的新内容是不动的实心点，别的不画 */
+.kid-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; transition: background-color 0.2s ease; }
+.kid-dot.unread { background: var(--me-strong); }
+/* 工作中的点，所有地方统一用这一条：标签栏、侧边栏会话行和垂直标签页、分身卡片、分身药丸、全部会话、漏斗菜单、
+   分身计数前那颗、送审看板「现在」那颗。主题色实心点、大小不变，透明度在 100% 和 30% 之间 1.6 秒一个来回呼吸 */
+:is(.dot, .menu-state, .kid-dot).run, .rb-now.run .rb-dot { background: var(--me-strong); animation: work-breathe 1.6s ease-in-out infinite; }
+@keyframes work-breathe { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { :is(.dot, .menu-state, .kid-dot).run, .rb-now.run .rb-dot { animation: none; } }
+.side-sess .kid-dot { grid-area: 2 / 1; align-self: center; margin-right: 8px; }
+/* 点后面「一分为二」的图标和一共几个（等宽，同花费）：0 是灰的，有的主题色，点它展开收起这一组（手指好点，点的范围往外扩一圈） */
+.side-kids { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+             transition: color 0.2s ease, background-color 0.15s ease; }
+/* 数字那格按两位数留宽（等宽字体的 2ch），0、5、12 后面的标签都从同一处起，上下对齐 */
+.side-kids span { flex: none; width: 2ch; }   /* 写死宽度：min-width 时「12」的字形比 2ch 宽出零点几像素，就差一点对不齐 */
+.side-kids svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.side-kids.some { color: var(--me-strong); margin: -3px -6px; padding: 3px 6px; border-radius: 999px; cursor: pointer; }
+.side-kids.open { background: var(--me); }
+@media (hover: hover) { .side-kids.some:hover { background: color-mix(in srgb, var(--me-strong) 14%, transparent); } }
+/* 「⋯」（会话菜单，同右上角那个）：圆的，没有边框，平时淡灰，指上去垫底。
+   在药丸里直接定位，和药丸右端的半圆同心（用户反馈用网格凑的偏了 2px）：电脑上一行 48px、半圆圆心离右、离顶都是 24px，
+   「⋯」是 32px 的圆、离右离顶各 8px；悬停这一行才出来，盖住时间。手机上一行 52px，36px 的圆、离右离顶各 8px，一直显示，时间让到它左边 */
+.side-more { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+             color: var(--muted); cursor: pointer; }
+.side-more:hover { color: var(--text); background: var(--hover-fill); }
+.side-more svg { width: 14px; height: 14px; fill: currentColor; stroke: currentColor; stroke-width: 1.2; }
+.side-sess .side-more { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; visibility: hidden; }
+.side-sess:hover .side-more { visibility: visible; }
+.side-sess:hover .side-time { visibility: hidden; }
+@media (hover: none) {
+  .side .side-sess { height: 52px; padding-right: 48px; }
+  .side-sess .side-more { top: 8px; right: 8px; width: 36px; height: 36px; visibility: visible; }
+  .side-sess:hover .side-time { visibility: visible; }
+  /* 手机上时间挪到第一行行尾、只占第一行（不独占右边一列），第二行横跨到最右边，花费照旧靠右，和时间右边对齐。
+     电脑上照旧跨两行上下居中、悬停时换成「⋯」 */
+  .side-sess .side-time { grid-area: 1 / 3; }
+  .side-sess .side-meta { grid-area: 2 / 2 / 3 / 4; }
+}
+/* 往右划置顶（app.js 的 pinSwipe）：拖的时候这一行垫主题色的底，左边白字写「置顶」或「取消置顶」（data-pin），
+   上面盖一颗和侧边栏同色的药丸（::after，正在看的那行是主题色浅底）跟着手指往右挪，行里的字一起挪；划过门槛白字从半透明变实，松手弹回 */
+.side .side-sess.pulling { background: var(--me-strong); overflow: hidden; }
+.side-sess.pulling::before { content: attr(data-pin); position: absolute; top: 0; bottom: 0; left: 18px; display: flex; align-items: center;
+                             color: #fff; font-size: 13px; opacity: 0.55; transition: opacity 0.12s; }
+.side-sess.pin-armed::before { opacity: 1; }
+.side-sess.pulling::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--panel);
+                            transform: translateX(var(--pull, 0px)); }
+.side .dd-item.on.pulling::after { background: var(--me); }
+.side-sess.pulling > * { z-index: 1; transform: translateX(var(--pull, 0px)); }
+.side-sess.pin-back::after, .side-sess.pin-back > * { transition: transform 0.24s cubic-bezier(0.3, 1.18, 0.5, 1); }
+/* 置顶的那几行标题左边一颗小图钉（用户要求，以前在第二行开头），跟着标题一行排，和字的中线对齐 */
+.side-pin { flex: none; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: var(--me-strong); stroke-width: 1.3;
+            stroke-linecap: round; stroke-linejoin: round; }
+/* 子会话单独成行时名字前面那个「一分为二」的图标：大小、位置同图钉，颜色是次要文字色，不抢名字 */
+.side-fork { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: var(--muted); stroke-width: 1.4;
+             stroke-linecap: round; stroke-linejoin: round; }
+/* 垂直标签页（index.html 的 .side-tabs）：标题和下面「最近」那一行的字对齐；一个标签页一行，只写点和标题，网格同「最近」的列表。
+   药丸和上面「新会话」「待办」那两颗对齐：一样宽（左右比列表各收 4px，和顶上那块的 12px 边距齐）、一样 36px 高（手机上也是）、
+   平时没有底色，悬停、正在看的那个同「最近」的列表；点只是个小点，不占图标那么宽的位置，后面照旧隔 8px 就是标题。
+   右边的叉和「⋯」同一个圆，28px，和药丸右端的半圆同心（离右、离顶各 4px），电脑上悬停才出来，手机上一直在 */
+.side-body > .side-tabs-head { min-height: 30px; padding: 0 10px; }
+.side .side-tabs { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; margin: 0 4px 4px; }
+.side .side-tabs > * { grid-column: 1 / -1; }
+.side .side-sess.side-tab { grid-template-rows: auto; height: 36px; padding: 0 14px 0 10px; }
+.side-tab .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
+.side-tab .side-more svg { fill: none; stroke-width: 1.4; stroke-linecap: round; }
+.side-tab:hover .side-title { padding-right: 24px; }   /* 叉出来时标题让开，不被盖住 */
+@media (hover: none) {
+  .side .side-sess.side-tab { height: 36px; padding-right: 36px; }
+  .side-tab .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
+  .side-tab:hover .side-title { padding-right: 0; }
+}
+/* 最近的会话、设置：跟着整页一起滚，自己不另滚 */
+.side-recent { display: flex; min-width: 0; }
+.side-recent > .recent-body { flex: 1; min-width: 0; }   /* 不写 min-width: 0 会被最长的会话名撑宽，整块冒出侧边栏 */
+/* 列表底下接下一页的那一行（sessions.js 的 moreSide）：闲着时是空的，只留一点高度给观察者看；正在取、出错时写字 */
+.side-next { min-height: 1px; margin: 4px 12px; font-size: 12px; color: var(--muted); text-align: center; }
+.side-next.error { color: var(--err); cursor: pointer; }

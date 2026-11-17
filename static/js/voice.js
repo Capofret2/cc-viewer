@@ -7,6 +7,8 @@
 // 停下不说满 eos（10 秒）讯飞也会自己收尾、结束这条连接：没点结束就马上接一条新的接着听，最近 2 秒的音频补发给新连接，
 // 讯飞判定收尾到页面收到这段时间里开口说的字不丢（以前不接，麦克风开着、界面照旧聆听中，后面说的全发进关掉的连接）。
 // 浏览器只在 https（或本机地址）的页面上给麦克风，局域网的 http 地址用不了，点了照实说
+// 设置里也能改用 DeepSeek 的语音识别（第二项，服务器 voice.py 的 recognize）：它不支持流式，开口时服务器回 proto deepseek，
+// 这里不连讯飞，只把 16kHz 的音频攒下来，说完拼成 wav 整段交给 /api/voice/asr，识别出的字一次写进输入框；一段最长 maxSec（120 秒），说满自动结束
 const { reactive } = Vue;
 import { api, say, fail, buzz } from './util.js';
 
@@ -27,10 +29,35 @@ const b64 = buf => {
 };
 const unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0)));
 
+// 攒下的 16 位 PCM 帧拼成 wav（单声道 16kHz），DeepSeek 认 16 位 PCM WAV
+function toWav(frames) {
+  const n = frames.reduce((s, f) => s + f.byteLength, 0);
+  const buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, n, true);
+  let o = 44;
+  for (const f of frames) { new Uint8Array(buf, o, f.byteLength).set(new Uint8Array(f)); o += f.byteLength; }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+async function recognize(wav) {
+  let res;
+  try {
+    res = await fetch('/api/voice/asr', { method: 'POST', body: wav, headers: { 'Content-Type': 'audio/wav' } });
+  } catch { throw new Error('无法连接服务器'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `${res.status} ${res.statusText}`);
+  return data;
+}
+
 export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
   // 正在说的那一次：tab 是开口时的标签页（中途切走了字照样写回它），state 是 connecting（取地址、开麦克风）/ live / closing（等最后的字）
   // talking：这会儿在说话（音量过 TALK_LV、停下不到 TALK_HOLD_MS），状态卡片上的「聆听中」换成波形
-  const rec = reactive({ tab: null, state: '', talking: false });
+  // provider：xfyun / deepseek，状态卡片照它写字（DeepSeek 没有连接要建，收尾是在整段识别）
+  const rec = reactive({ tab: null, state: '', talking: false, provider: '' });
   let run = null;   // 这一次的内部状态，不放进响应式（每 40ms 改一回，不必让整页重画）
 
   // 波形按钮跟着音量动：直接改按钮上的 --lv，不经 Vue
@@ -160,8 +187,8 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
     const el = composerInput.value;
     const at = el && current.value === tab ? el.selectionEnd : tab.draft.length;
     run = { tab, ctx, stream: null, node: null, sessions: [], signed: null, started: 0, segStart: 0, pending: null, recent: [], shown: null, written: 0, skip: 0,
-            before: tab.draft.slice(0, at), after: tab.draft.slice(at) };
-    Object.assign(rec, { tab, state: 'connecting', talking: false });
+            before: tab.draft.slice(0, at), after: tab.draft.slice(at), ds: null };
+    Object.assign(rec, { tab, state: 'connecting', talking: false, provider: globalSettings.voice?.use === 'deepseek' ? 'deepseek' : 'xfyun' });
     run.hist = []; run.talkAt = 0;
     const mine = run;
     try {
@@ -175,7 +202,9 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
       await ctx.resume();
       if (run !== mine) return;
       run.signed = signed;
-      run.sessions.push(openSession(signed));
+      // DeepSeek：不连讯飞，音频攒在 ds.frames 里，说完整段交上去
+      if (signed.proto === 'deepseek') Object.assign(run, { ds: { frames: [], maxMs: (signed.maxSec || 120) * 1000 } }), rec.provider = 'deepseek';
+      else run.sessions.push(openSession(signed)), rec.provider = 'xfyun';
       run.started = run.segStart = Date.now();
       const node = run.node = new AudioWorkletNode(ctx, 'pcm16k');
       node.port.onmessage = e => onFrame(mine, e.data);
@@ -193,6 +222,11 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
     setLevel(level);
     drawWave(level);
     const now = Date.now();
+    if (run.ds) {
+      run.ds.frames.push(pcm);
+      if (now - run.started >= run.ds.maxMs) stopVoice(`已说满 ${run.ds.maxMs / 60000} 分钟（DeepSeek 一次最多识别这么长），自动结束`);
+      return;
+    }
     run.recent.push(pcm);
     if (run.recent.length > REPLAY_N) run.recent.shift();
     if (now - run.started > MAX_MS) {
@@ -256,13 +290,15 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
       const t = setTimeout(res, 300);
       mine.node.port.onmessage = e => {
         clearTimeout(t);
-        if (mine.pending) mine.pending.push(e.data.pcm);
+        if (mine.ds) mine.ds.frames.push(e.data.pcm);
+        else if (mine.pending) mine.pending.push(e.data.pcm);
         else push(last(), mine.signed, e.data.pcm);
         res();
       };
       mine.node.port.postMessage('flush');
     });
     release(mine);
+    if (mine.ds) return finishDeepSeek(mine, note);
     if (mine.pending) {
       // 正赶上续接、新地址还没回来：等它一会儿
       const until = Date.now() + 3000;
@@ -282,6 +318,26 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
     if (r === 'timeout') fail('语音输入', new Error('讯飞没有及时返回最后的结果，已保留目前识别出的文字'));
     else if (note) say(note);
   }
+  // DeepSeek：麦克风已经停了，整段拼成 wav 交上去识别（状态卡片写「正在识别」），字一次写进开口时光标所在处。
+  // 识别失败字不进输入框，照实报原因（余额不够、平台报错都在这里说）
+  async function finishDeepSeek(mine, note) {
+    let err = null, got = null;
+    try {
+      got = await recognize(toWav(mine.ds.frames));
+    } catch (e) { err = e; }
+    if (run !== mine) return;
+    if (got) {
+      mine.sessions = [{ text: got.text || '' }];
+      render();
+    }
+    run = null;
+    Object.assign(rec, { tab: null, state: '', talking: false });   // provider 留着：卡片缩回去的那一下字不变
+    buzz('end');
+    if (err) fail('语音识别', err);
+    else if (!got.text) say('没有识别出文字');
+    else if (note) say(note);
+  }
+
   // 出错或者还没开始说就结束：停掉一切，已经认出来的字留在输入框里
   function stopWith(why) {
     const mine = run;
@@ -351,6 +407,19 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
     }
     voiceForm.busy = false;
   }
+  // 设置里语音输入那一行的下拉：讯飞（第一项）还是 DeepSeek（服务器给了 voice.deepseek 才有）；选了马上存，没存上下拉弹回去
+  const voiceUse = reactive({ busy: false });
+  async function setVoiceUse(use) {
+    if (voiceUse.busy || use === (globalSettings.voice?.use || 'xfyun')) return;
+    voiceUse.busy = true;
+    try {
+      globalSettings.voice = (await api('/api/voice/use', { method: 'PUT', body: { use } })).voice;
+      if (use === 'deepseek') voiceForm.open = false;
+    } catch (e) {
+      fail('切换语音识别服务', e);
+    }
+    voiceUse.busy = false;
+  }
   async function clearVoice() {
     if (voiceForm.busy) return;
     voiceForm.busy = true;
@@ -363,5 +432,15 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
     voiceForm.busy = false;
   }
 
-  return { voiceRec: rec, toggleVoice, voiceDown, voiceUp, voiceKey, voiceOn, voiceForm, openVoiceForm, saveVoice, clearVoice };
+  // DeepSeek 那一项下面只写此刻的单价，打折的写上原价和截止时刻（服务器按 voice_rates.json 给，过了截止自动按原价）。
+  // 用哪个号、怎么计费、整段识别这些是内部做法，不写到界面上
+  function dsPriceNote() {
+    const d = globalSettings.voice?.deepseek;
+    if (!d) return '';
+    const until = d.until ? `，${new Date(d.until * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 截止` : '';
+    return d.yuan < d.list ? `${d.yuan} 元/小时（${d.label || '优惠'}${until}，原价 ${d.list} 元/小时）` : `${d.list} 元/小时`;
+  }
+
+  return { voiceRec: rec, toggleVoice, voiceDown, voiceUp, voiceKey, voiceOn, voiceForm, openVoiceForm, saveVoice, clearVoice,
+           voiceUse, setVoiceUse, dsPriceNote };
 }

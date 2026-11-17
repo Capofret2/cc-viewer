@@ -1,0 +1,32 @@
+/* 【样式分册】群聊会话插进来的气泡（qun.js）（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 群聊会话插进来的气泡（qun.js、item-row.js 的 kind 'qun'）：别的成员说的紧贴左边，样式学用户气泡（同样的圆角、内边距、没有框线），
+   底色是这个成员的那套主题色（六套循环，跳过用户当前的主题，qunTone）；头上一行是彩色小圆圈号码、名字、时间，在气泡上面，不影响气泡贴边。
+   用户在别的页面上说的照用户气泡画（.bubble.me），没有头像 */
+.qc-green  { --qme: #d9f2e3; --qstrong: #3b915d; }
+.qc-blue   { --qme: #d9e8f7; --qstrong: #2f7bc4; }
+.qc-purple { --qme: #e6ddf7; --qstrong: #7a55c9; }
+.qc-pink   { --qme: #f9dde8; --qstrong: #c2497f; }
+.qc-teal   { --qme: #d5f0ef; --qstrong: #22857f; }
+.qc-amber  { --qme: #fae4d3; --qstrong: #b8672c; }
+@media (prefers-color-scheme: dark) {
+  .qc-green  { --qme: #24473a; --qstrong: #6bbd89; }
+  .qc-blue   { --qme: #1e3a52; --qstrong: #6bb0e8; }
+  .qc-purple { --qme: #33294d; --qstrong: #a98ae8; }
+  .qc-pink   { --qme: #4a2233; --qstrong: #e88ab5; }
+  .qc-teal   { --qme: #1d3d3c; --qstrong: #5fc8c2; }
+  .qc-amber  { --qme: #4a2f1e; --qstrong: #e79a63; }
+}
+.log-body > .row.k-qun { animation: qun-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes qun-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .log-body > .row.k-qun { animation: none; } }
+.qun-ai { display: flex; flex-direction: column; align-items: flex-start; max-width: 85%; margin-right: auto; min-width: 0; }
+.qun-head { display: flex; align-items: center; gap: 6px; margin: 0 0 4px 2px; font-size: 12px; color: var(--muted); }
+.qun-ava { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--qstrong); color: #fff;
+           font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums;
+           cursor: context-menu; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.qun-name { font-weight: 600; color: var(--qstrong); }
+.bubble.qun-b.long { cursor: pointer; }   /* 过长的才能收起、点开（短的点了没反应，不装成能点） */
+.qun-ai > .bubble.qun-b { max-width: 100%; background: var(--qme); border-color: transparent;
+                          border-radius: calc(var(--lh) * 0.5em + 9px); padding: 8px 16px; }
+.bubble.qun-b .plain { white-space: pre-wrap; word-break: break-word; }
+

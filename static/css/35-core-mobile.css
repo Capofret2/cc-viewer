@@ -1,0 +1,95 @@
+/* 【样式分册】窄屏特有的规则（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ==== 手机 ==== */
+/* 没有悬停的设备：点击目标放大到手指点得准 */
+@media (hover: none) {
+  .tool-wrap { --eye-w: 44px; }
+  /* 按钮本身贴合标题行，图标才不会偏下；手指的感应区用透明区往外扩 */
+  .peek-btn::before { inset: -9px -4px; }
+  .icon-btn { width: 36px; height: 36px; }   /* 发送／停止本来就是 36 的正方形，这里不用再写一遍 */
+  .to-jump { width: 40px; height: 40px; }  /* 回到顶部 / 底部是正圆 */
+  .switch { padding: 4px 0; }
+  .dd-item { padding: 9px 8px; }
+}
+/* 窄屏特有的：回复占满整行、回到顶部和底部只在往上翻时浮出来、弹窗能点的东西挪到底下、下拉限高滚动 */
+@media (max-width: 760px) {
+  /* Claude 的回复占满左右宽度，窄屏上不再留 15% 的空 */
+  .bubble.ai { flex: 1 1 auto; min-width: 0; max-width: none; }
+  /* 回到顶部 / 底部平时藏着，翻动时（往上往下都算）浮出来（minimap.js 的 jumpPeek），停下 2.5 秒就原地淡出 */
+  .to-jump { width: 40px; height: 40px; transition: opacity 0.18s, transform 0.18s; }
+  .to-jump:not(.peek) { opacity: 0; pointer-events: none; }   /* 原地淡入淡出，不上下挪 */
+  /* 从藏着（visibility: hidden）直接带着 .peek 冒出来时过渡可能不起步，按钮就闪现了；给它一个起始样式，从透明淡入 */
+  @starting-style { .to-jump.peek { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .to-jump { transition: none; } }
+  /* 弹出的卡片也和看板一样，能点的东西放到底下拇指够得着的地方（全部会话看板另说）：
+     会话信息的头部拆开，标题和路径留在顶上，导出、刷新、关闭挪到最底下；
+     选文件夹和找话整张上下翻过来，输入框和按钮在最底下，列表在上面 */
+  .info-head { display: contents; }
+  .info-head small { flex: none; }
+  .head-btns { order: 99; display: flex; justify-content: flex-end; gap: 8px; }
+  /* 预定面板和它的付款确认不翻：价格和付款按钮要在最底下，从上往下读才顺；
+     设备页也不翻，和会话信息一样标题在上、返回和关闭在最底下：添加电脑那页从上往下是命令、进度、结果，翻过来就读不通了；
+     上下文管理（.ctxm）也不翻：从上往下是说明、待生效的、筛选、列表，「隐藏」那一行和关闭在最底下 */
+  section.picker:not(.info, .reserve, .rv-confirm, .devices, .price-list, .round-panel, .ctxm) { flex-direction: column-reverse; }
+  /* 下看板留在原处时（没有输入框底下那一排）：「只读」这种不能点的灰标签藏起来省地方，模型、权限放不下就截，
+     思考强度不写在模型小标签里（只在模型面板里选），上下文小标签撑满这一排的高度 */
+  .bar .chip.faint:not(.mode-chip) { display: none; }
+  .bar .model-chip, .bar .mode-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar .effort-part { display: none; }
+  .bar .chip-grp > .ctx-dd { align-self: stretch; }
+  /* 新会话标签页撑满对话区：颜文字在上面那块空里上下居中，工作区、标签、账号和下面的小字沉到底、贴着输入框，
+     左右比对话区再多收 12px */
+  .log.fresh-tab > .log-body { display: flex; flex-direction: column; }
+  /* 最后一行离输入框顶边 8，和输入框底边到小标签那排一样近（以前空 38）：输入框自己有上外边距 10，
+     这里写 −2 抵掉它。不能把输入框那 10 去掉：.log-body 的最小高度是按它算的，去掉了输入框和小标签整个往上跑 10、底下空出一截 */
+  .log .fresh { flex: 1; margin: 0 auto -2px; padding: 0 12px; }
+  /* 颜文字（开着二次元才有）和问候一起在上面那块空里上下居中：上面那个顶 auto，问候底下 auto */
+  .log .fresh .kao { font-size: 32px; margin: auto 0 0; }
+  .xxlb-live2d { width: 136px; height: 136px; }   /* 小小蓝白在手机上人高 128px */
+  .log .fresh .fresh-hi { font-size: 24px; margin-bottom: auto; }
+  .log .fresh .fresh-hi:first-child { margin-top: auto; }
+  /* 云照 Gemini 手机版贴着屏幕底，衬在输入框后面往上晕开到半屏（底下小标签那排的淡出在新会话页上去掉了，见 .tools-slot::after） */
+  .fresh-clouds > i { translate: none; }
+  .fresh-clouds > i:nth-child(1) { left: -40%; top: auto; bottom: -12%; width: 110%; height: 60%; transform-origin: 70% 100%; }
+  .fresh-clouds > i:nth-child(2) { left: -5%; top: auto; bottom: -22%; width: 110%; height: 66%; transform-origin: 50% 100%; }
+  .fresh-clouds > i:nth-child(3) { left: 40%; top: auto; bottom: -8%; width: 100%; height: 52%; transform-origin: 30% 100%; }
+  /* 选项挪到了底下、离输入框近，标签下拉改回往上开，不然被输入框压住 */
+  .log .fresh .tag-picker:not(.inline) .tag-panel { top: auto; bottom: calc(100% + 6px); }
+  .tab { max-width: 150px; }
+  /* 别人的会话只能看时，输入框的位置那行说明贴底，离底和左右离屏幕边一样（输入框自己的位置见「输入框」那段） */
+  .composer { --pad: 6px; --side: 12px; bottom: 0; }
+  /* 和别的弹窗一样是一张浮着的卡片，四边各留 8px（不再 100vw × 100dvh 顶满整个屏幕） */
+  .overview { width: calc(100vw - 16px); height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+              padding: 18px 14px 12px; border-radius: 24px; }
+  /* 钩子那一行：两个下拉和「删除」排第一行，匹配条件的输入框单独占第二行，不再被挤成两个字宽 */
+  .pc-hook-head input { order: 9; flex-basis: 100%; }
+  .pc-hook-head .mini { margin-left: auto; }
+  /* 工作区那一行：路径再长也只截自己，会话数和「在这里新建」不被挤换行 */
+  .group h3 code { flex: 1; min-width: 0; }
+  .group h3 small, .group h3 .mini { flex: none; white-space: nowrap; }
+  /* 标签栏挪到会话列表上面（两行药丸的样子写在后面「手机上一行一个会话」那段） */
+  .overview-body { flex-direction: column; gap: 8px; }
+  /* 遮罩把卡片放在屏幕正中，不是贴底的抽屉，两边各留一点，和电脑上一样是一张浮着的卡片 */
+  .picker { width: calc(100vw - 16px); max-height: 88dvh; }
+  .dd-panel.modes { width: min(320px, 92vw); }
+  /* 手机上账号表收窄列距、血条最短 40px，还放不下先挤号名后面的角标（见账号表角标那段），再放不下才整张表左右滑 */
+  /* 96vw（以前 94vw）：编号右对齐给一位数的号前面补了一个字宽，卡片两边各少留 1vw 补回来，
+     375 宽的手机上挂「50%off」的号照旧不挤角标 */
+  .dd-panel.modes.acct-panel { width: 96vw; max-width: 96vw; }
+  /* 上下文组成：图在最上面、悬停说明和切换那一行在最下面，都固定；只有中间的表和灰字（ctx-scroll）滚。
+     卡片自己不滚：一层层都是 min-height: 0 的弹性盒子或网格，卡片的限高才传得到中间那块 */
+  .bar .dd-panel.ctx-panel { overflow: hidden; }
+  .ctx-panel > .ctx-views-box { flex: 1 1 auto; min-height: 0; }
+  .ctx-views-box > .ctx-stack { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .ctx-map, .ctx-map.has-runs { min-height: 0; grid-template-columns: minmax(0, 1fr);
+             grid-template-areas: "crumbs" "ring" "scroll" "line"; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .ctx-ring { justify-self: center; width: min(250px, 72vw); height: auto; }
+  .ctx-scroll { grid-area: scroll; display: flex; flex-direction: column; gap: 8px; min-height: 0;
+                overflow-y: auto; overscroll-behavior: contain; }
+  .ctx-list { max-height: none; overflow: visible; }
+  .acct-table { --gap: 6px; grid-template-columns: auto 40px auto auto auto auto auto auto; }
+  /* 新会话标签页的账号表手机上每个号压成两行的整颗药丸（见后面手机上的账号表） */
+}
+
+/* 下看板留在原处时（没有输入框底下那一排），已经有一张卡片开着、换到另一格：新的直接出现、旧的直接消失，像同一张卡片换了内容 */
+@media (min-width: 761px) { .bar.swap .dd-panel { transition: none !important; } }
+

@@ -1,0 +1,196 @@
+/* 【样式分册】用户的药丸气泡、Claude 的回复、展开的工作过程（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 用户的药丸：圆角固定成一行字时气泡高度的一半（行高 + 上下内边距各 8px + 上下框线各 1px），
+   一行时两头正好半圆，字多了只变高、圆角不跟着变大（同输入框），长的不会变成椭圆。挨着的几句各自一颗药丸，中间留 4px（见前面「连成一块」那段）。
+   左右 16px，比上下（8px 加上行高多出来的半截，字离上下边约 12px）宽：试过收到 12px 和上下一样，
+   方块的汉字顶着大圆角的左上角，太近、像要戳出去，改回 16px。
+   带 !important：只有图片的那条要压过它（下面），各处别的规则也不许改动药丸的圆角、内边距、宽度 */
+.bubble.me { border-radius: calc(var(--lh) * 0.5em + 9px) !important; padding: 8px 16px !important; width: auto !important; }
+/* 用户的药丸不要框线：只把颜色换成透明、1px 宽度留着，底色铺到框线下面，
+   药丸高度和上面按框线算的圆角都不变。排队待发的那颗（.staged）的绿框是有意义的提示，照留 */
+.bubble.me:not(.staged) { border-color: transparent; }
+/* 只有图片的药丸四边一样宽（用户反馈四边距不等）：左右 16px 是给字留的，图片用不着，四边都按上下的 8px；
+   图片的圆角是药丸圆角减去框线和内边距（9px），四个角和药丸外框同心 */
+.bubble.me:has(> .fold-body > img:only-child) { padding: 8px !important; }
+.bubble.me:has(> .fold-body > img:only-child) .fold-body > img { border-radius: calc(var(--lh) * 0.5em); }
+/* 发送中那颗只有图片时也一样（没有 .fold-body，图直接在气泡里），发出去换成正式气泡时四边和圆角不跳 */
+.row.sending > .bubble.me:has(> img):not(:has(> .plain)) { padding: 8px !important; }
+.row.sending > .bubble.me:has(> img):not(:has(> .plain)) > img { border-radius: calc(var(--lh) * 0.5em); }
+/* 用户气泡顶上那行（称呼 · 时间）一直藏着，时间改写在气泡外面左边、和最后一行字对齐的灰色小字：
+   最新一条用户消息（后面再没有用户的行）一直写着，别的悬停那一行才出来；手机上悬停不了，只有最新一条有。
+   绝对定位不占地方，气泡的位置、大小都不变；行高按气泡正文 14px 的一行算，底边留出框线加内边距（9px），和最后一行字同一条基线附近 */
+.bubble.me > small.me-head { display: none; }
+.me-time { display: none; }
+/* 电脑上一行写完「插话 · 日期 时:分」；手机上「插话」、日期（不是今天的）、时分各占一行往上摞、居中对齐，
+   最底下一行和气泡最后一行字对齐（横着写在手机上气泡宽的时候会从左边出界，所以居中） */
+/* 整块的上下中线对准最后一行字的中线（底边放在那行的中线上，再往下挪自己高度的一半），摞两三行时上下各伸出一半，
+   单行气泡的「插话」不会往上飞（用户截图）。离气泡的绿边 8px（试过和气泡里字的左边距一样的 17px，手机上宽气泡时贴到屏幕边，用户反馈改回） */
+/* 露出来、藏回去都淡入淡出：下面每条露出来的规则同时把 opacity 放到 1；visibility 跟着过渡，淡出完才真藏掉。
+   按字形居中：时间全是数字、没有往下伸的笔画，按行框居中时字形落在上半截、看着偏上；
+   每一段裁到大写字母顶到基线（和标签栏的小标签一样的做法），整块按字形的高度对准最后一行字的中线 */
+.bubble.me > small.me-time { display: flex; align-items: center; gap: 4px; visibility: hidden;
+                             position: absolute; right: calc(100% + 8px); bottom: calc(9px + 7px * var(--lh)); transform: translateY(50%);
+                             white-space: nowrap; font-size: 12px; line-height: calc(14px * var(--lh)); color: var(--muted);
+                             opacity: 0; transition: opacity 0.18s, visibility 0.18s; }
+.bubble.me > small.me-time > span { text-box: trim-both cap alphabetic; }
+.me-time > .mt-q + span::before { content: '· '; }
+/* 不认 text-box 的（比如 Firefox）按行框居中，数字偏上：整块往下挪 1.5px 凑近字形居中（估的量，用户看过再调） */
+@supports not (text-box: trim-both cap alphabetic) {
+  .bubble.me > small.me-time { transform: translateY(calc(50% + 1.5px)); }
+}
+@media (max-width: 760px) {
+  .bubble.me > small.me-time { flex-direction: column; align-items: center; gap: 0; line-height: 16px; }
+  @supports (text-box: trim-both cap alphabetic) { .bubble.me > small.me-time { gap: 6px; } }   /* 裁掉行距以后摞起来的几行要自己隔开 */
+  .me-time > .mt-q + span::before { content: none; }
+}
+/* 「最后一条用户消息」由 tabs.js 的 lastUser 算好、加 last-user 类，新会话页（fresh-tab）、翻页（sliding）也是模板里加的类：
+   以前写成 :has(~ .row.k-user)、.log:has(> .log-body > section.fresh)、.logwrap:has(> .log.slide-in)，锚在整段正文的祖先上，
+   输入框里一有变动（粘贴、长高、卡片弹出）浏览器就把整个对话区判成失效、全部重算样式，长会话一次几百毫秒、一次粘贴要来六七回
+   （粘贴多行时动画会卡顿）。正文的祖先上不要再挂 :has() */
+.log-body > .row.k-user.last-user > .bubble.me > small.me-time { visibility: visible; opacity: 1; }
+/* 排队插进去的话（item.queued）多写「插话」，一直露着：这是区分它的唯一标记（以前写在气泡顶上那行）。
+   时间照上面的规矩：最新一条、悬停时才写，历史上的插话平时只写「插话」 */
+.bubble.me > small.me-time.queued { visibility: visible; opacity: 1; }
+.bubble.me > small.me-time.queued > :not(.mt-q) { transition: opacity 0.18s, display 0.18s allow-discrete; }
+@starting-style { .bubble.me > small.me-time.queued > :not(.mt-q) { opacity: 0; } }
+.log-body > .row.k-user:not(.last-user):not(:hover) > .bubble.me > small.me-time.queued:not(.shown) > :not(.mt-q) { display: none; opacity: 0; }
+/* 点一下气泡（手机上没有悬停）也把时间露出来，点到别处收起（item-row.js 的 showUse） */
+.bubble.me > small.me-time.shown { visibility: visible; opacity: 1; }
+/* 后台的标签页整块 visibility: hidden（.log.off），子元素自己写 visible 会漏出来：后台的一律藏住（不然切过来还带着别的标签页的时间）。
+   过渡也要关掉：.me-time 带着 0.18s 的 visibility 过渡，过渡比 !important 优先，切走后它还露 0.18 秒；
+   跟手翻页停稳时撤掉位移，这页回到原处，最后一条用户消息的时间就在新页面上闪一下 */
+.logwrap .log.off .me-time { visibility: hidden !important; transition: none; }
+@media (hover: hover) { .row.k-user:hover > .bubble.me > small.me-time { visibility: visible; opacity: 1; } }
+/* 发出前那颗半透明的「发送中」气泡（index.html 里 .row.sending）顶上那行「称呼 · 发送中…」也藏起来：发出后的气泡平时不写这一行，
+   不藏的话记录一到就少一行、气泡跳一下 */
+.row.sending > .bubble.me > small { display: none; }
+/* Claude 的回复：不要气泡，没有边框和白底，撑满整行宽度，多放内容。
+   左右各往外伸 12px、再用同样多的内边距把字挪回原处：字的位置和撑满整行时一样，收成一行的那一步悬停垫的浅灰比字宽出一截。
+   以前上下各一道淡淡的细线当分界，用户反馈没必要、去掉了：只把颜色换成透明，1px 宽度留着，行距和「连成一块」那段 -1px 的叠法都不变。
+   点一下（.picked）、悬停只是把细项显示出来，不垫白底、不加框。宽度带 !important：带工具的请求气泡那条写了 85% 宽 */
+.bubble.ai:not(.thead, .tfoot) { border-width: 1px 0; border-color: transparent;
+                                 background: none; margin: 0 -12px; padding-left: 12px; padding-right: 12px;
+                                 width: calc(100% + 24px) !important; max-width: none !important; }
+/* 头上那行（花费、模型、时间）每个气泡都有，细项（四个数 .use、峰 / 谷 .pts-note）点一下（item-row.js 的 tapUse）或悬停才摊开。
+   鼠标一动页面不许跳：头上那行平时就只占一行，太长在行尾写省略号；悬停时细项接在这一行后面，
+   放得下就全露出来，放不下的照样截成省略号，行数不变。点一下（.shown）才照常折行、全部摊开 */
+/* 摊开时也是块，收放高度的动画（item-row.js 的 headOpen）才动得了。
+   flex: none：不许被挤矮。展开全文时气泡定高、从收着的高度长上去（toggleFold），头部带 overflow: hidden、最小高度算 0，
+   以前会先被挤成 0 高、再跟着气泡长回来，正文先往上跳再落回去 */
+.bubble.ai > small.ai-head { display: block; flex: none; }
+.bubble.ai > small.ai-head:not(.shown) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 窄窗口和手机一样不摊开细项，细项都在花费的分项卡片里 */
+@media (hover: hover) and (min-width: 761px) {
+  .bubble.ai.hov-out > small.ai-head :is(.use, .pts-note) { display: inline; }   /* 鼠标刚移出：留着淡出，见上面 .fading */
+  .bubble.ai:hover > small.ai-head :is(.use, .pts-note) { display: inline; opacity: 1; }
+  @starting-style { .bubble.ai:hover > small.ai-head :is(.use, .pts-note) { opacity: 0; } }
+}
+@media (prefers-reduced-motion: reduce) { .bubble.ai { transition: none; } }
+/* 工作过程不画卡片（以前展开着的整段垫一块白底、外面一圈圆角细框，背后还有错开的纸边）：
+   标题栏（箭头、用时和次数、总价）和「收起工作过程」都是一行淡淡的字，垫一层常驻的浅灰底，悬停再深一档。
+   浅灰底是药丸：两头半圆有 14px，左右往外伸、内边距都加到 12px，字的位置不变、箭头不挤进半圆里。
+   左右往外伸多少（--proc-x），展开着时整块灰底（过程里的行、末尾「收起工作过程」、里面气泡的悬停底）跟着一样伸，左右边才连得齐；字的位置都不变。
+   试过伸 7.4px，让箭头中心落在打底左边半圆的圆心（打底高 28.8px，圆心离边 14.4px，伸 12px 时箭头偏右 4.6px），
+   用户看了让改回 12px。带 !important：「连成一块」那几条的选择器很长、权重很高 */
+:root { --proc-x: 12px; }
+.bubble:is(.thead, .tfoot) { border: none; background: var(--code); margin: 0 calc(-1 * var(--proc-x)); width: calc(100% + 2 * var(--proc-x)) !important;
+                             max-width: none !important; padding: 4px var(--proc-x) !important; border-radius: 999px !important; }
+@media (hover: hover) { .bubble.thead:hover, .bubble.tfoot:hover, .row.proc .bubble.ai.step:hover { background: var(--fill-hi); } }
+/* 标头属于下面的回复：接在用户气泡后面时往下让，字离用户气泡 22px、离下面汇报的字 20px（以前 12px，看着像挂在用户气泡底下） */
+.log-body > .row:is(.k-user, .sending) + .row.k-thead { margin-top: 16px; }
+/* 插话（Claude 干活时插进来的话）夹在两段回复中间，不属于上面那段：上面也让 16px，和下面的标题栏一样远（用户反馈上近下远） */
+.log-body > .row:is(.k-call, .k-text, .k-thead, .k-tfoot) + .row.k-user:has(.me-time.queued) { margin-top: 16px; }
+/* 标题栏不写「工作过程」四个字，只留箭头、用时和次数、总价，手机上也排成一行；放不下时用时和次数那段截成省略号，总价照旧在右边 */
+.bubble.thead .th-title { display: none; }
+/* 总价右边再留 4px，和左边箭头看起来离边一样远：左右内边距都是 --proc-x，可箭头笔画在 14px 的框里还空着一截，
+   收着时（朝右）笔画离框左边 (6 - 0.9) × 14/16 ≈ 4.5px，总价的字右边几乎不留白；展开时箭头朝下只空 2.3px，照收着的算，免得一点就跳 */
+.bubble.thead .th-cost { margin-right: 4px; }
+/* 展开着的工作过程里回复的正文（.row.proc，汇报那条不算）比汇报的正文淡、比工具调用的灰字深一点，字也小一号 */
+.row.proc .md { color: color-mix(in srgb, var(--text) 45%, var(--muted)); font-size: 13px; }
+/* 展开着的工作过程里收成一行的一步（item-row.js 的 isStep）：和汇报一样大的字、工具调用那种灰，像一行目录；
+   上下照旧是回复之间那道细线，悬停垫浅灰。前面的花费、工具图标一直露着，那段话放不下截成省略号 */
+/* 字和展开后的正文一样大（.row.proc .md 的 13px，用户反馈没必要比展开的大） */
+/* 排成一段：箭头、工具图标、那段话依次接着写，最多两行、截成省略号，第二行从最左边顶格起。
+   箭头、图标都是行内的，不折开（white-space: nowrap 只加在它们身上）。花费靠右浮动在第一行的右上角（.step-pts），
+   几步上下对齐成一列；第二行从它底下一直写到最右边才打省略号（以前花费单占一栏，省略号太靠前） */
+.bubble.ai.step { color: var(--muted); cursor: pointer; padding-top: 6px; padding-bottom: 6px; font-size: 13px;
+                  --step-lh: calc(13px * var(--lh)); line-height: var(--step-lh); }
+@media (hover: hover) { .bubble.ai.step:hover { background: var(--code); border-radius: 8px !important; color: var(--text); } }
+.bubble.step .th-chev { width: 12px; height: 12px; transform: none; vertical-align: -1px; margin-right: 5px; }   /* 收着朝右（.th-chev 默认是展开的朝下） */
+.step-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* 右边比边空出 4px：跟着标题栏的总价一起往里收（见上面 .th-cost 那段），一列花费照旧右边对齐 */
+.step-pts { float: right; margin: 0 4px 0 10px; font-size: 12px; white-space: nowrap; }
+/* 展开着的工作过程里气泡头上的花费：右浮动贴在右上角（写在头的最前面，item-row.js 的 PTS_HEAD），头那一行照旧单行省略 */
+.pts-right { float: right; margin: 0 4px 0 10px; }
+.pts-right .pts { margin-right: 0; }
+.step-pts .pts { margin-right: 0; }
+/* 工作过程右边那一列花费（每一步的、展开后气泡头上的、标题栏的总价）用等宽字体，上下各行的数字一位对一位（用户要求，同侧边栏的花费） */
+:is(.step-pts, .pts-right) .pts, .th-meta b.th-price { font-family: var(--mono); }
+/* 数前面的「0.0」画成灰的（item-row.js 的 zeroLead），有效数字一眼就出来；不加粗、不斜体 */
+.pts-zero { font-style: normal; font-weight: normal; color: var(--muted); opacity: 0.7; }
+/* 次数是图标右上角的角标：绝对定位不占宽度，离图标 1px、往上 3px（5px 用户嫌高），落在图标之间的空隙里；
+   空隙放宽到 13px，两位数也碰不到下一个图标（最后一个图标的角标落在后面那段话之前的 13px 里）。
+   再往上挪，第一行的角标会被 .step-body 做两行截断的 overflow 裁掉顶 */
+.step-tools { display: inline-flex; align-items: center; gap: 13px; font-size: 12px; white-space: nowrap; margin-right: 13px; vertical-align: -1px; }
+.step-tool { position: relative; display: inline-flex; align-items: center; font-variant-numeric: tabular-nums; }
+.step-tool .ticon { width: 13px; height: 13px; stroke: currentColor; }
+.step-tool .step-n { position: absolute; left: calc(100% + 1px); top: -3px; font-size: 9px; font-weight: 600; line-height: 1; }
+/* 图标按结果上色，和工具卡片一样（item-row.js 的 stepTools）：成功绿、失败红、还在跑黄，图标和角标上的次数同色 */
+.step-tool.t-ok { color: var(--ok); }
+.step-tool.t-err { color: var(--err); }
+.step-tool.t-wait { color: var(--wait); }
+/* 点开了的一步怎么收回（用户反馈只有小箭头太难点中）：头上那一整行能点，最前面一个朝下的箭头提示，悬停垫浅灰；
+   左边原来留空的 12px 里一道细竖线从头贯到尾，长的一步翻到中间也能点，悬停加粗、换主题色 */
+.bubble.ai.step-open { position: relative; }
+.step-head { cursor: pointer; margin: -2px -6px 0; padding: 2px 6px; border-radius: 6px; }
+@media (hover: hover) { .step-head:hover { background: var(--code); } .step-head:hover .step-less { stroke: var(--text); } }
+.step-less { width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
+.step-rail { position: absolute; left: 0; top: 6px; bottom: 6px; width: 12px; cursor: pointer; }
+.step-rail::before { content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 1.5px; border-radius: 2px;
+                     background: var(--line); transition: background-color 0.15s, width 0.15s, left 0.15s; }
+@media (hover: hover) { .step-rail:hover::before { left: 4px; width: 3px; background: var(--me-strong); } }
+.bubble.thead .th-meta { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 放不下时：右边的总价不缩（上面那条也管到了它，以前会被截成省略号）；左边那句只截前面的模型和强度，
+   用时和次数一直完整（用户反馈手机上两段模型把次数和花费挤没了）。th-rest 开头的「 · 」靠 pre 留住空格 */
+.bubble.thead .th-meta.th-cost { flex: none; padding-left: 10px; font-family: var(--mono); }   /* 外层也用等宽：总价是等宽字，外层留着正文字体时两种字混排会把行框撑高，和左边的增量「+NK」基线错开（见 .th-grow-slot） */
+.bubble.thead .th-line { display: flex; }
+.th-line > .th-rest { flex: none; white-space: pre; }
+/* 次数单独一格：接在用时后面，补一个「· 」，左边让回 4px（标题栏各格隔 8px，比空格宽）；不缩、不截。手机上也是一行（用户反馈改回一行） */
+.th-calls { flex: none; white-space: nowrap; }
+.th-meta b.th-n { color: var(--me-strong); }   /* 工具调用、API 调用的次数染主题色（用户要求），说明字照旧灰 */
+.th-calls.sep { margin-left: -4px; }
+.th-calls.sep::before { content: '· '; }
+.bubble.thead .th-meta.th-calls { flex: none; }
+/* 这段过程让上下文涨了多少（item-row.js 的 head.grow）：写在总价左边，和用时、次数同一个灰、不加粗，和总价隔 8px。
+   这一格只用行里剩下的空白：放不下时增量折到第二行被裁掉，整个不显示，不挤用时、次数和总价（手机上次数和花费会被挤没），也不会截成半截的数。
+   左边的负外边距抵掉这一格多出来的间隔，原来的几格位置一点不变；总价左边有 10px 内边距，增量往右挪 10px 贴近总价，所以左右方向不裁。
+   高度正好一行字（行高 × 字号），和总价那格一样高、同是等宽字，两格都上下居中，基线就落在同一条线上，换了字体也不错开
+   （以前写死 20px、比一行矮 0.8px，增量贴着格子顶，手机的等宽字体下和总价差 1.4px） */
+.th-grow-slot { flex: 1 1 0; min-width: 0; height: calc(var(--lh) * 1em); margin-left: -8px; overflow: hidden; overflow: visible clip; display: flex; flex-wrap: wrap;
+  align-content: flex-start; align-items: center; justify-content: flex-end; font-size: 13px; color: var(--muted); }
+.th-grow-slot::before { content: ''; height: 100%; }
+.th-grow { position: relative; left: 10px; flex: none; white-space: nowrap; font-family: var(--mono); }   /* 和右边总价同一个等宽字体（用户要求） */
+.th-grow-slot:last-child { margin-right: 4px; }
+.th-grow-slot:last-child .th-grow { left: 0; }
+.th-grow-enter-active, .th-grow-leave-active { transition: opacity 0.12s; }
+.th-grow-enter-from, .th-grow-leave-to { opacity: 0; }
+/* 展开着时浅灰底从标题栏一直铺到末尾的「收起工作过程」，连成一块，上两角、下两角各 14px（标题栏高的一半）圆角。
+   行在屏幕外会跳过渲染、画到行外面的会被裁掉（.cv），底色只能画在各行自己身上：过程里的行左右往外伸 --proc-x、再用内边距把内容挪回原处
+   （和标题栏一样伸 --proc-x，见上面标题栏那段），行和行之间的空隙从外边距改成内边距，底色才连得上；本来连成一串的回复行（call、text）中间不留空，照旧。
+   面板里一步一行的悬停底色深一档（见上面标题栏那条），不然和面板一个颜色看不出来 */
+.log-body > .row.k-thead.open { margin-bottom: 0 !important; }
+/* 下两角由 growProc 跟着帘子变（--th-r）：直接动 border-radius 压不过 !important，一展开就会闪成直角 */
+@property --th-r { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.bubble.thead:not(.shut) { border-radius: 14px 14px var(--th-r) var(--th-r) !important; }
+.log-body > .row.proc { margin: 0 calc(-1 * var(--proc-x)) !important; padding: 3px var(--proc-x); background: var(--code); }
+.log-body > .row.proc:is(.k-call, .k-text) { padding-block: 0; }
+.log-body > .row.proc.side { padding-left: calc(var(--proc-x) + 24px); }
+/* 过程里的气泡（一步一行的悬停底、点开的那一步）也只伸 --proc-x，不然比灰底宽出一截；左边那道细竖线跟着收窄 */
+.log-body > .row.proc .bubble.ai:not(.thead, .tfoot) { margin: 0 calc(-1 * var(--proc-x)); padding-left: var(--proc-x); padding-right: var(--proc-x);
+                                                       width: calc(100% + 2 * var(--proc-x)) !important; }
+.log-body > .row.proc .step-rail { width: var(--proc-x); }
+.log-body > .row.k-tfoot { margin-top: 0 !important; }
+.bubble.tfoot { border-radius: 0 0 14px 14px !important; padding-bottom: 6px !important; }
+/* 展开、收起时整块灰底长出来、缩回去的动画在 item-row.js 的 growProc（逐行 clip-path，后面的行跟着挪）。
+   过程里的行不跳过渲染：刚展开插进来的行要是跳过渲染，量到的是占位的 48px，动画按假高度算、展开完又跳一下 */
+.logwrap .log.cv > .log-body > .row:is(.proc, .k-tfoot) { content-visibility: visible; contain-intrinsic-size: none; }
+

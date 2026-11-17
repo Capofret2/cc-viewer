@@ -1,0 +1,68 @@
+/* 【样式分册】新会话页的颜文字、看板娘、问候、主题色云（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 新会话标签页：颜文字 + 一句欢迎，下面工作区、标签、账号各占一行（不再套卡片），左边的字对齐成一列 */
+/* 底下和输入框之间留一段空（手机上是 8，见手机那段）；账号表露几个也按这段算（app.js 的 fitAccts）。
+   宽屏的新会话页（fresh-page）里这一块是 display: contents，外边距不起作用 */
+.log .fresh { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(520px, 100%);
+         margin: 12vh auto 28px; }
+.log .fresh .kao { font-size: 40px; line-height: 1.2; color: var(--me-strong); white-space: nowrap; }
+/* 看板娘小小蓝白（xxlb.js），开着二次元风格界面时替换颜文字：人高 160px，框四周各多 4px 装害羞时冒出头顶的小卷线（手机上见手机那段）。
+   显示大小只在这里定，组件跟着它调绘图缓冲区；加载好了再淡入，没好时先把位置占住，问候不跳 */
+.xxlb-live2d { display: block; width: 168px; height: 168px; cursor: pointer; opacity: 0; transition: opacity 0.4s ease;
+               -webkit-tap-highlight-color: transparent; }
+.xxlb-live2d.ready { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .xxlb-live2d { transition: none; } }
+.xxlb-credit a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.xxlb-credit.tail-credit { margin-top: 16px; }   /* 写在设置页最后那份，和主题色色板隔开一点 */
+/* 问候那句大字（照 Gemini 的 display-m，中文压小一号），打开时往上浮着淡入 */
+.log .fresh .fresh-hi { margin: 0; font-size: 28px; font-weight: 400; line-height: 1.35; color: var(--text); text-align: center;
+                        animation: hi-in 0.5s cubic-bezier(0.2, 0, 0, 1) 0.1s both; }
+@keyframes hi-in { from { opacity: 0; transform: translateY(8px); } }
+/* 新会话页的主题色云（index.html 的 .fresh-clouds，照 Gemini 新会话页的光晕）：三朵径向渐变的椭圆，垫在对话区后面，
+   从输入框那边由小到大、一朵接一朵呼出来（Gemini 是 1 秒、cubic-bezier(0.2, 0, 0, 1)，这里放慢一点像呼气），铺开就停。
+   宽屏以正中间的输入框为中心（同 Gemini）：中间那朵的圆心就是输入框中心，左右两朵贴着它两侧、略低一点，都从输入框中心往外放大；
+   手机上贴着屏幕底下（见手机那段）。说出第一句话（gone）淡掉。
+   输入框中心：新会话页的对话区上下不留内边距、输入框在网格正中间，所以竖直是 50%；横向是对话区左右内边距（.log、.logwrap .log 那两条）
+   之间的正中，左右内边距不一样宽时偏开一半的差。云这一层和对话区一样大，这里的百分比和那边的同一个基准。
+   浅色模式的云是深色主题色掺白（不是加透明度）：深色加透明叠在页面底色上会发灰，掺白才是又亮又淡的一团；深色模式掺白会成白雾，仍用透明度 */
+.fresh-clouds > i:nth-child(1) { --c: color-mix(in srgb, var(--me-strong) 15%, white); }
+.fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 12%, white); }
+.fresh-clouds > i:nth-child(3) { --c: color-mix(in srgb, var(--me) 70%, white); }
+@media (prefers-color-scheme: dark) {
+  .fresh-clouds > i:nth-child(1) { --c: color-mix(in srgb, var(--me-strong) 26%, transparent); }
+  .fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 20%, transparent); }
+  .fresh-clouds > i:nth-child(3) { --c: var(--me); }
+}
+.fresh-clouds { --cx: 50%; --cy: 50%;   /* 对话区左右内边距一样（.logwrap .log），正文正中就是区域正中 */
+                position: absolute; inset: 0; overflow: hidden; pointer-events: none; transition: opacity 0.4s linear; }
+.fresh-clouds.gone { opacity: 0; }
+.fresh-clouds > i { position: absolute; translate: -50% -50%; border-radius: 50%; background: radial-gradient(closest-side, var(--c), transparent);
+                    animation: cloud-puff 1.8s cubic-bezier(0.2, 0, 0, 1) both; }
+.fresh-clouds > i:nth-child(1) { left: calc(var(--cx) - 22%); top: calc(var(--cy) + 8%);
+                                 width: 46%; height: 60%; transform-origin: 98% 22%; }
+.fresh-clouds > i:nth-child(2) { left: var(--cx); top: var(--cy);
+                                 width: min(72%, 960px); height: 72%; transform-origin: 50% 50%; animation-delay: 0.25s; }
+.fresh-clouds > i:nth-child(3) { left: calc(var(--cx) + 22%); top: calc(var(--cy) + 6%); width: 44%; height: 56%;
+                                 transform-origin: 2% 25%; animation-delay: 0.5s; }
+@keyframes cloud-puff { from { opacity: 0; transform: scale(0.2); } }
+/* 云上的符号波纹（fresh-ripple.js）：颜色从这里取，跟着主题色和深浅色变 */
+.fresh-ripple { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--me-strong); background: transparent; --ripple-bg: var(--bg); }
+@media (prefers-reduced-motion: reduce) { .fresh-clouds > i, .log .fresh .fresh-hi { animation: none; } }
+/* 会动的颜文字：各帧叠在同一格，只亮当前帧（见 kao.js）。
+   当前帧不能写 visibility: visible，不然会盖过隐藏标签页的 visibility: hidden，切走了还留在屏幕上 */
+.kao-frames { display: inline-grid; }
+.kao-frames > span { grid-area: 1 / 1; }
+.kao-frames > span:not(.on) { visibility: hidden; }
+/* 颜文字那块、选项那块只在宽屏分上下用（见最后简洁模式那段的 .fresh-page），手机上不占位、从上往下排 */
+.fresh-top, .fresh-opts, .fresh-opts-in { display: contents; }
+.fresh-form { align-self: stretch; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px 14px;
+              font-size: 13px; color: var(--muted); }
+.fresh-form > label, .fresh-form > .field { display: contents; }
+/* 选框和路径的字和旁边「工作区」这些标题、底下小标签同一个灰（以前是正文的近黑） */
+.fresh-form input { font: inherit; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+.fresh-form .ui-select { justify-self: start; font: inherit; color: var(--muted); }
+.fresh-form > label > input { min-width: 0; font-family: var(--mono); }
+.fresh-form .tag-picker { justify-self: stretch; }
+/* 说明、按钮、出错提示不是「标题＋内容」一对，只占一格会让后面的标题和输入框整体错一格，标题挤进窄格竖着排，所以各占一整行 */
+.fresh-form > small, .fresh-form > p, .fresh-form > button { grid-column: 1 / -1; justify-self: start; margin: 0; }
+/* 这里离顶近、离底远，标签下拉往下开 */
+.log .fresh .tag-picker:not(.inline) .tag-panel { bottom: auto; top: calc(100% + 6px); }

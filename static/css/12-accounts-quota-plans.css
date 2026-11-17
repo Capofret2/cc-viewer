@@ -1,0 +1,28 @@
+/* 【样式分册】额度计划的进度条（plan.js）（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 额度计划的进度条（plan.js 的 GrantPlan）：细轨从第一期画到最后一期，走过的时间填主题色；每期一个圆点，发了的实心打勾，
+   下一期描主题色边，撤销掉的虚线；圆点下面写日期和金额，两头的字往里收，不伸出卡片 */
+.gp { display: flex; flex-direction: column; gap: 6px; min-width: 0; text-align: left; }
+.gp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; font-size: 13px; }
+.gp-title { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-head .paid-mark { flex: none; }
+.gp-head small { flex: none; margin-left: auto; font-size: 12px; color: var(--muted); }
+.gp-head small em { font-style: normal; font-weight: 600; color: var(--me-strong); }
+.gp-track { position: relative; height: 20px; margin: 2px 10px 0; }
+.gp-rail { position: absolute; left: 0; right: 0; top: 8px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.gp-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--me-strong); }
+.gp-dot { position: absolute; top: 0; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; display: grid; place-items: center;
+          background: var(--panel); border: 2px solid var(--line); box-sizing: border-box; }
+.gp-dot svg { width: 12px; height: 12px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.gp-dot.done { background: var(--me-strong); border-color: var(--me-strong); }
+.gp-dot.next { border-color: var(--me-strong); }
+.gp-dot.dropped { border-style: dashed; }
+.gp-labels { position: relative; height: 34px; margin: 0 10px; font-size: 12px; }
+.gp-label { position: absolute; top: 0; display: flex; flex-direction: column; align-items: center; transform: translateX(-50%);
+            line-height: 1.4; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.gp-label.first { transform: translateX(-10px); align-items: flex-start; }
+.gp-label.last { transform: translateX(calc(-100% + 10px)); align-items: flex-end; }
+.gp-label b { font-weight: normal; }
+.gp-label.done b { color: var(--text); font-weight: 600; }
+.gp-label.dropped { text-decoration: line-through; opacity: 0.7; }
+.gp.revoked .gp-fill { background: var(--muted); }
+.gp.revoked .gp-dot.done { background: var(--muted); border-color: var(--muted); }

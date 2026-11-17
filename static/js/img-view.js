@@ -165,10 +165,10 @@ function open(el, src) {
     fade(1);
   });
 }
-// 窗口上的这块（原位的图）有没有被页面上下盖在正文上的界面压着：输入框、小标签那排（底下的渐隐画在它上面）、标签页栏、顶上的圆按钮、
+// 窗口上的这块（原位的图）有没有被页面上下盖在正文上的界面压着：输入框、小标签那排和它底下的渐隐（.tools-fade）、标签页栏、顶上的圆按钮、
 // 回到顶部 / 底部、刻度盘、沉浸开关，加上对话区顶上 64px 的渐隐（.logwrap::before）。收着界面（ui-hide）时都没有。
 // 看透明度：没露出来的（回到顶部平时藏着、刻度盘放不下时淡掉）不算；所以要在挂 iv-ui-out 之前量，挂上以后它们都是 0
-const COVER = '.log:not(.off) > :is(form.composer, p.composer-off, .tools-slot), .tabbar, .bar-head :is(.icon-btn, .fam-pill), .to-jump, .mm, .immerse-btn';
+const COVER = '.log:not(.off) > :is(form.composer, p.composer-off, .tools-slot, .tools-fade), .tabbar, .bar-head :is(.icon-btn, .fam-pill), .to-jump, .mm, .immerse-btn';
 function covered(r) {
   if (!r?.width || document.documentElement.classList.contains('ui-hide')) return false;
   const hit = b => b.width > 0 && b.height > 0 && b.right > r.left && b.left < r.right && b.bottom > r.top && b.top < r.bottom;

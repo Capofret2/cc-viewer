@@ -1,0 +1,51 @@
+/* 【样式分册】人设卡的 Material 样子、侧边栏设置页、语音配置（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 人设卡：每张卡圆角放大、内边距放宽；展开时细节从 0 高长出来（不支持 interpolate-size 的浏览器只淡入）；
+   列表和编辑框互换时左右错开着淡入淡出；文件列表空着时不占位（transition-group 一直在） */
+.personas .dev-row { border-radius: 18px; transition: border-color 0.2s; }
+.personas .dev-line { padding: 10px 14px; }
+.personas .dev-detail.pc-detail { padding: 0 14px 14px; }
+.pc-files ul:empty { display: none; }
+.pc-open-enter-active, .pc-open-leave-active { interpolate-size: allow-keywords; overflow: hidden;
+  transition: height 0.24s ease, opacity 0.2s ease, padding-bottom 0.24s ease; }
+.pc-open-enter-from, .pc-open-leave-to { height: 0; opacity: 0; padding-bottom: 0; }
+.pc-swap-enter-active, .pc-swap-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.pc-swap-enter-from { opacity: 0; transform: translateX(14px); }
+.pc-swap-leave-to { opacity: 0; transform: translateX(-14px); }
+@media (prefers-reduced-motion: reduce) {
+  .card-mask-leave-active, .card-mask-leave-active > *, .ov-card-enter-active, .ov-card-leave-active,
+  .pc-open-enter-active, .pc-open-leave-active, .pc-swap-enter-active, .pc-swap-leave-active { transition: none; }
+}
+.picker .entries li { border-radius: 14px; }
+/* 侧边栏里的设置页：大标题分组，每个开关一行一颗浅底药丸（字在左、开关在右），下拉框撑满一行 */
+.side-settings > .dd-group { margin-top: 16px; padding: 0 8px; border-top: none; font-size: 15px; }
+.side-settings > .dd-group:first-child { margin-top: 0; }
+.side-settings > .dd-title { margin-top: 8px; padding: 0 8px; }
+.side-settings > .switch { display: flex; flex-direction: row-reverse; justify-content: space-between; gap: 12px;
+                           padding: 10px 14px 10px 18px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: 14px; }
+/* 开关带下拉框的那一行（标签页常驻）：开关和别的开关一样贴最右、离右边 14px，下拉框在它左边，字在最左。
+   label 拆成 display: contents，里面的字、开关和下拉框一起按 order 排；点字照样切开关 */
+.side-settings > .switch-pick { padding: 6px 14px 6px 18px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: 14px; }
+.side-settings > .switch-pick > .switch { display: contents; }
+.side-settings > .switch-pick > .switch > span { order: 0; margin-right: auto; cursor: pointer; }
+.side-settings > .switch-pick > .ui-select { order: 1; }
+.side-settings > .switch-pick > .switch > i { order: 2; }
+.side-settings > .ui-select { align-self: stretch; }
+/* 一行带下拉框的选项（新会话默认账号）：和开关同一颗浅底药丸，字在左、下拉框在右；下拉框的字长了截成省略号，不把字挤走 */
+.side-settings > .set-pick { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                             padding: 6px 8px 6px 18px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: 14px; }
+.side-settings > .set-pick > span { flex: none; }
+.side-settings > .set-pick > .ui-select { min-width: 0; }
+.side-settings > .global-note { padding: 0 8px; }
+/* 语音输入的配置表单（voice.js）：展开在「语音输入」那一行下面，几个框和那一行一样是浅底药丸，保存用主题绿 */
+.side-settings > .voice-form { display: flex; flex-direction: column; gap: 6px; }
+.voice-form > .ui-select { align-self: stretch; padding: 8px 18px; border-radius: 999px; background: var(--fill); font-size: 14px; }
+.voice-form > input { min-width: 0; padding: 8px 18px; border: none; border-radius: 999px; background: var(--fill); color: var(--text);
+                      font: inherit; font-size: 14px; outline: none; }
+.voice-form > input:focus { box-shadow: inset 0 0 0 1.5px var(--me-strong); }
+.voice-form-btns { display: flex; justify-content: flex-end; gap: 8px; }
+/* 语音输入那一行右边：讯飞 / DeepSeek 下拉，选讯飞时后面跟着「配置」按钮 */
+.side-settings > .set-pick > .voice-pick { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.voice-fade-enter-active, .voice-fade-leave-active { transition: opacity 0.18s ease; }
+.voice-fade-enter-from, .voice-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .voice-fade-enter-active, .voice-fade-leave-active { transition: none; } }
+.side-settings .voice-form-btns > button[type="submit"]:not(:disabled) { background: var(--me-strong); color: #fff; }

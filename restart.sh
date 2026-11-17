@@ -31,7 +31,10 @@ py=$(readlink "/proc/$pid/exe")
 dir=$(readlink "/proc/$pid/cwd")
 mapfile -d '' -t argv < "/proc/$pid/cmdline"
 data=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^CC_VIEWER_DATA=//p')
-DATA=${data:-$(cd "$(dirname "$0")" && pwd)}
+# 旧进程没设 CC_VIEWER_DATA 时照 core/instance.py 的规矩认（家目录的 .cc_viewer 里有 instance.json 就是它，否则是代码目录），用旧进程的 HOME 去认
+home=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^HOME=//p')
+DATA=${data:-$(cd "$(dirname "$0")" && env -u CC_VIEWER_DATA HOME="${home:-$HOME}" "$py" -c 'from core import instance; print(instance.DATA)')}
+[ -n "$DATA" ] && [ -d "$DATA" ] || { echo "认不出 $PORT 的数据目录（$DATA），没有重启" >&2; exit 1; }
 LOG=$DATA/restart.log
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 

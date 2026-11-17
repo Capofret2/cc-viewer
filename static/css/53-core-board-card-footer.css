@@ -1,0 +1,41 @@
+/* 【样式分册】看板小标签卡片的最大高度、账号卡片底栏（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ---------- 看板小标签卡片的最大高度（放在最后，压过上面手机上那两条写死的 max-height） ----------
+   app.js 的 place 量出卡片这一头到窗口边还剩多高，写进 --hang-max（号多了以后，矮屏幕上账号卡片往上冲出窗口）。
+   账号卡片一限高，只有表头下面的表身（.acct-body：能选的号、收成一行的墓碑、付不起和刷新出错的红字）缩、滚，表头不动，
+   刷新额度浮在卡片底边上。以前是账号表自己缩、自己滚，墓碑在表外一行不让，11 个墓碑把能选的表挤得只剩一行；
+   后来整张表连表头一起滚、表头吸顶，滚动条从表头旁边画起、顶到右上角圆角，就把表头拿出了滚动区。
+   限高一层层传下去：外层 .acct-scroll 和表格都是 min-height: 0 的弹性项目，表格第二行（表身）是 minmax(0, 1fr)。
+   外层只管手机上放不下时连表头一起左右滑，自己不上下滚。
+   表身不画滚动条，滚轮、手指照样能滚（用户反馈的；以前为了让滚动条不压着表格，外层和表身都往卡片右边留白里伸进去 10px）。
+   表身的列是表格给的，不许左右滚。
+   别的卡片放不下时挂 tall 整张滚 */
+html .bar-tools .dd > .dd-panel { max-height: var(--hang-max, none); }
+html .dd-panel.tall:not(.acct-panel) { overflow-y: auto; overscroll-behavior: contain; }
+html .dd-panel.acct-panel > .acct-scroll { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-x: auto; overflow-y: hidden; }
+html .dd-panel.acct-panel > .acct-scroll > .acct-table { flex: 0 1 auto; min-height: 0; overflow: visible; grid-template-rows: auto minmax(0, 1fr); }
+/* 表身底部留一颗「刷新额度」按钮高（12px 字乘行高，加上下 2px 内边距和 1px 边）再加 12px：滚到底时最后一行完整露在按钮上面 */
+html .dd-panel.acct-panel .acct-body { grid-row: 2; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+                                       scrollbar-width: none; padding-bottom: calc(12px * var(--lh) + 6px + 12px); }
+html .dd-panel.acct-panel .acct-body::-webkit-scrollbar { display: none; }
+/* 表头字上面留 4px、离底下那道线 6px，线贴着表头字（以前和底下那一行镜像，字到线有 16px，显得空） */
+html .dd-panel.acct-panel .acct-head { padding-top: 4px; padding-bottom: 6px; }
+/* 底下那一行浮在卡片底边上，不占位置，表格各行从底下滚过去，没有分隔线。
+   这一行本身不接点击，点得到的只有提醒和按钮，两者之间露出来的那截照样点得到底下的号。
+   提醒是灰字，压在别的行上会糊，垫一层和卡片同色的底，不描边、不加阴影，免得像按钮；出现、消失都淡入淡出 */
+html .bar-tools .dd-panel.acct-panel > .dd-title.acct-foot { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 4;
+                                                             padding: 0; pointer-events: none; }
+html .dd-panel.acct-panel > .acct-foot > * { pointer-events: auto; }
+html .dd-panel.acct-panel > .acct-foot > small { background: var(--panel); border-radius: 999px; padding: 3px 10px; }
+/* 「价目表」和「刷新额度」两个按钮包成一组靠右（.mini 自己的 margin-left: auto 在组里不管用了）；
+   两个按钮中间的空隙和这一行别处一样不接点击 */
+html .dd-panel.acct-panel > .acct-foot > .acct-foot-btns { margin-left: auto; display: flex; gap: 6px; pointer-events: none; }
+.acct-foot-btns > .mini { margin-left: 0; pointer-events: auto; }
+/* 按钮通常的底色（--fill、悬停的 --fill-hi）是半透明的，浮在表格上时滚到底下的字会透出来：
+   这里换成叠在卡片底色上算好的不透明色，看起来和别处的按钮一样 */
+html .dd-panel.acct-panel .acct-foot-btns > .mini { background: color-mix(in srgb, var(--text) 5.5%, var(--panel)); }
+html .dd-panel.acct-panel .acct-foot-btns > .mini:not(:disabled):hover { background: color-mix(in srgb, var(--text) 9.5%, var(--panel)); }
+.acct-hint-enter-active, .acct-hint-leave-active { transition: opacity 0.15s; }
+.acct-hint-enter-from, .acct-hint-leave-to { opacity: 0; }
+/* 底下红字在表身里：不撑宽表格的列，长句子在表宽里折行 */
+.acct-errs { contain: inline-size; }
+

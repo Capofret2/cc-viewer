@@ -1,0 +1,59 @@
+/* 【样式分册】上看板和页面上浮着的圆按钮（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ---------- 上看板、输入框、小标签那一排 ----------
+   整体照谷歌 Material 那种现代的样子：大圆角、实心的浅色底代替细框线，单行的东西做成药丸，弹出来的卡片由小变大、带一点弹性。
+   上看板只剩几个圆按钮；下看板那一排（上下文、账号、模型、权限）搬进输入框底下（app.js 的 toolsTo），里面的卡片单独浮在小标签上面 */
+.side-btn, .more-btn, .new-btn { flex: none; }
+/* 上看板没有实体：没有底色、边框、阴影，浮在对话上面，空白处点得到底下的对话；只剩左边侧边栏、右边新建和「⋯」几个圆按钮。
+   这几个圆按钮和侧边栏里的圆按钮（搜索、齿轮）是同一个样子（用户反馈两边离边的距离、悬停时的样子都要一样）：
+   一样 40px，离窗口顶边和离侧边一样都是 12px（用户反馈上边距要和右边距对齐），侧边栏顶上、底下那两条也这么留。对话区顶上让出按钮的高度。
+   侧边栏常驻时让开它（见侧边栏那段），收放时跟着滑 */
+.bar-head { position: fixed; top: 0; left: 0; right: 0; padding: 12px; gap: 8px; pointer-events: none;
+            transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.bar-head > * { pointer-events: auto; }
+/* 照 Gemini：这些圆按钮（页面上浮着的、侧边栏里的搜索、收起、返回、齿轮）平时没有底、边框和阴影，悬停才垫一层 8% 的底（--hover-fill） */
+:root { --hover-fill: color-mix(in srgb, var(--text) 8%, transparent); }
+.bar-head .icon-btn, .side-round { flex: none; width: 40px; height: 40px; padding: 0; display: grid; place-items: center;
+                                   border: none; border-radius: 50%; color: var(--text); background: none; box-shadow: inset 0 0 0 var(--hair-w) transparent;
+                                   transition: background-color 0.15s, box-shadow 0.2s; }
+.bar-head .icon-btn:hover, .side-round:hover { background: var(--hover-fill); }
+.bar-head .icon-btn svg { width: 18px; height: 18px; }
+/* 顶上这几颗（侧边栏、新建、审稿、「⋯」，连同分身药丸和沉浸那颗）压到正文那一栏时（html.bar-over，app.js 的 markBarOver 按位置量）
+   一起垫一片和页面同色的圆底，没压到都不垫；不按屏宽一刀切（以前窄过 760px 才垫、沉浸那颗一直垫，中间那段已经叠在字上了还没底）。不要阴影：停在顶上时和底色融在一起、没有边；
+   往下滑了正文从底下走过，淡入一圈极细的淡灰边，看得出按钮的轮廓（html.log-away-top 由 minimap.js 的 measure 挂）。
+   细边用内阴影画：边框写零点几像素有的浏览器会取整成 1px。粗细取一个物理像素（2 倍屏 0.5px、3 倍屏 0.34px），颜色只有字色的 9%，
+   照 Gemini 那样淡 */
+:root { --hairline: color-mix(in srgb, var(--text) 9%, transparent); --hair-w: 0.5px; }
+@media (min-resolution: 2.5dppx) { :root { --hair-w: 0.34px; } }
+html.bar-over .bar-head .icon-btn { background: var(--bg); }
+html.bar-over .bar-head .icon-btn:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+html.bar-over.log-away-top .bar-head .icon-btn { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.new-btn svg, svg.ico24 { stroke-width: 1.9; }   /* 24 格画布的图标，线宽按它算，看着和别的一样粗 */
+/* 右上角：窄屏是笔和「⋯」，笔把两个一起推到右边；宽屏没有这里的笔，「⋯」自己靠右 */
+.bar-head .more-btn { margin-left: auto; }
+.bar-head .new-btn:not(.rail) { margin-left: auto; }
+.bar-head .new-btn:not(.rail) ~ .more-btn { margin-left: 0; }
+/* 审稿看板那颗（只有自动审稿的会话有）挨在「⋯」左边，有它时由它靠右 */
+.bar-head .review-btn { flex: none; margin-left: auto; }
+.bar-head .new-btn:not(.rail) ~ .review-btn, .bar-head .review-btn ~ .more-btn { margin-left: 0; }
+/* 新会话页的头像占「⋯」的位置，排法一样；头像撑满整颗按钮，和左上角侧边栏那颗一样是 40px 的圆（以前照 Gemini 是 32px） */
+.bar-head .avatar-btn { margin-left: auto; }
+.bar-head .new-btn:not(.rail) ~ .avatar-btn { margin-left: 0; }
+.avatar-btn .side-avatar { width: 40px; height: 40px; font-size: 18px; }
+/* 宽屏收起侧边栏：笔留在侧边栏里「新会话」药丸那支笔的位置（中心离左 32px、离顶 78px，见侧边栏那段 .side-top），
+   上面是展开侧边栏的方框图标（中心离左、离顶都是 32px，和收起前顶上那一行同高） */
+.bar-head .new-btn.rail { position: absolute; left: 12px; top: 58px; }
+/* 笔底下的搜索：和上面两颗一样隔 46px（中心离左 32、离顶 124px） */
+.bar-head .rail-search { position: absolute; left: 12px; top: 104px; }
+/* 宽屏收起侧边栏时左下角的头像：落在侧边栏底下那个头像原来的位置（30px 的圆，中心离左 29px、离底 30px，见 .side-foot、.side-me） */
+.bar-head .rail-me { position: fixed; left: 9px; bottom: 10px; }
+/* 宽屏开合侧边栏时顶上那排的 left 在 0 和 290 之间过渡，左边这一列跟着它的话，收起时一冒出来在 302 处、再滑 290 回到左边，展开时又一下子没了。
+   宽屏把侧边栏那颗、笔、搜索钉在窗口上（位置和收着时一样：顶上那排收着时 left 是 0），开合时原地淡入淡出（index.html 的 rail-fade）；
+   侧边栏那颗不在排里了，分身药丸收着时让出它的 40 + 8，开着时它本来就是最左边，让出的这截跟着顶上那排同一条曲线收放 */
+html.side-wide .bar-head .side-btn { position: fixed; left: 12px; top: 12px; }
+html.side-wide .bar-head :is(.new-btn.rail, .rail-search) { position: fixed; }
+html.side-wide .bar-head .fam { margin-left: 48px; transition: margin-left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+html.side-docked .bar-head .fam { margin-left: 0; }
+/* 带上 .bar-head：不然压不过上面 .bar-head .icon-btn 的 transition，淡入淡出不起作用 */
+.bar-head .rail-fade-enter-active, .bar-head .rail-fade-leave-active { transition: opacity 0.2s ease; }
+.bar-head .rail-fade-enter-from, .bar-head .rail-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .bar-head .rail-fade-enter-active, .bar-head .rail-fade-leave-active, html.side-wide .bar-head .fam { transition: none; } }

@@ -1,0 +1,9 @@
+{
+  "_说明": "语音识别按音频时长的单价（元/小时），照官方价格页 https://api-docs.deepseek.com/zh-cn/quick_start/pricing 的「语音价格」。list 是刊例价；promos 是限时折扣，每段 since 起、until 止（ISO 时刻，不写是不限），时段里按 yuan 收，过了 until 自动回到 list。改这个文件不用重启，下一次识别就按新的（convo/voice.py 的 asr_price）。官方没写折扣截止时间时 until 空着，公布了再填上。",
+  "deepseek": {
+    "list": 0.78,
+    "promos": [
+      {"since": null, "until": null, "yuan": 0.39, "label": "限时五折"}
+    ]
+  }
+}

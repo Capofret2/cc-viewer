@@ -1,0 +1,51 @@
+/* 【样式分册】会话信息面板、会话摘要、权限模式和模型下拉、思考强度（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 会话信息面板 */
+.info { width: min(560px, 94vw); }
+.info-head { display: flex; align-items: baseline; gap: 10px; }
+.info-head small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+/* 头部那排按钮：电脑上不占位，和标题排在一行；手机上挪到卡片底下（见窄屏那一段） */
+.head-btns { display: contents; }
+.info-body { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+/* 会话摘要：收着时短摘要最多三行，后面省略；点开后短的、长的都整段显示 */
+.info-summary { margin: 6px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  font-size: 13px; line-height: 1.6; }
+.info-summary p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.info-summary:not(.open) .sum-short { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.info-summary .sum-long { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.info-row { display: flex; gap: 10px; font-size: 13px; }
+.info-row b { flex: none; width: 96px; color: var(--muted); font-weight: normal; }
+.info-row span { min-width: 0; word-break: break-word; }
+.info-row .dim { color: var(--muted); }
+.info-bars { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 6px 106px; }
+.info-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.info-bar span { flex: none; width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info-bar i { height: 8px; border-radius: 4px; background: var(--me-strong); min-width: 2px; }
+
+/* 权限模式下拉：小标签本身当按钮，面板靠左展开 */
+.dd-panel.modes { width: 260px; gap: 2px; padding: 8px; left: 0; right: auto; }
+.dd-panel.modes .dd-title { padding: 2px 6px 6px; }
+/* 模型面板下半截的思考强度：和上面的模型隔一道线 */
+.dd-panel.modes .effort-title { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* 思考强度的滑动药丸：五档等宽排一行，浅灰底槽里一颗白色滑块停在生效的那档上，换档时滑过去（--i 第几档，--n 共几档） */
+.effort-seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); margin: 0 6px 4px; padding: 2px;
+              border-radius: 999px; background: var(--code); }
+.effort-thumb { position: absolute; top: 2px; bottom: 2px; width: calc((100% - 4px) / var(--n));
+                left: calc(2px + (100% - 4px) / var(--n) * var(--i)); border-radius: 999px;
+                background: var(--panel); box-shadow: 0 1px 4px -1px rgb(0 0 0 / 0.25); transition: left 0.2s ease; }
+@media (prefers-reduced-motion: reduce) { .effort-thumb { transition: none; } }
+.effort-seg button { position: relative; z-index: 1; padding: 3px 0; border: none; border-radius: 999px; background: none;
+                     font: 12px var(--mono); color: var(--muted); }
+.effort-seg button:hover { color: var(--text); }
+.effort-seg button.on { color: var(--me-strong); font-weight: 600; }
+.dd-panel.modes .effort-from { margin: 0 6px 2px; font-size: 11px; }
+/* 定下的强度还没有请求用上过：小标签里的强度、滑块和选中的那档都灰着，下面一行说明什么时候生效；用上了变回彩色 */
+.effort-part.pending { color: var(--muted); }
+.effort-seg.pending .effort-thumb { background: var(--line); box-shadow: none; }
+.effort-seg.pending button.on { color: var(--muted); }
+.dd-panel.modes .effort-pending { display: block; white-space: normal; color: var(--muted); }
+/* 模型名右边的「来自 CC 默认设置」：和强度那里一样的灰色小字 */
+.dd-panel.modes .dd-item .from-cc { margin-left: 10px; font-family: system-ui, sans-serif; font-size: 11px; color: var(--muted); }
+.dd-panel.modes .dd-item span { font-family: var(--mono); font-size: 12.5px; }
+.dd-panel.modes .error { margin: 4px 6px 0; font-size: 12px; white-space: normal; }
+.dd-panel.modes .empty { white-space: normal; }   /* 面板整体不换行，长一点的提示要放开，不然会冲出面板 */
+

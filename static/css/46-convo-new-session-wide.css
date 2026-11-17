@@ -1,0 +1,70 @@
+/* 【样式分册】宽屏新会话页的排法、输入框左下角的「＋」和它的卡片（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 新会话页要靠说出第一句话开始，输入框得一眼看到，但要克制（不要光环、呼吸、深色影子）：
+   背后不再垫东西（以前是一道很大的白色模糊阴影，把上面的账号表洗淡，输入框上面的东西不该淡）；
+   框本身不描边（同普通会话的输入框），只有一道贴边的细影和一层很淡、铺得很开的主题色投影，提示字是淡灰。不动画。
+   高度和字号不动：文字和按钮都是按一行 36px 对齐居中的，加高了文字贴顶、按钮贴底，就歪了。
+   宽屏上说出第一句话落到底以后（fresh-gone）就是普通会话的样子，不然会话建成那一刻投影闪一下；手机上照旧到会话建成为止 */
+.log.fresh-tab:not(.fresh-gone) > form.composer {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 10px 30px -12px color-mix(in srgb, var(--me-strong) 32%, transparent);
+}
+.log.fresh-tab:not(.fresh-gone) > form.composer textarea::placeholder {
+  color: color-mix(in srgb, var(--muted) 70%, var(--panel));   /* 淡灰，不带主题色 */
+}
+/* 宽屏的新会话页（app.js 的 freshPage；手机上照旧，没有 fresh-page）：输入框停在对话区正中间，颜文字在它上面、贴着它；
+   工作区、标签、账号这些在它下面那一块，内容多了只在这块里滚，输入框和颜文字不动。
+   对话区排成上下两半一样高的网格（1fr、输入框、1fr），输入框正好居中；底下那排小标签叠在下半块最上面，选项区从小标签下面开始。
+   .log-body 和 section 化成 display: contents，里面两块直接当网格的格子。
+   说出第一句话以后换成 fresh-gone：新会话页整个藏起来，照普通会话排，输入框落到最底下（落下的动画在 app.js） */
+/* 列宽要写死成对话区的宽度：不写的话按最宽的格子（账号表）撑开，小标签那排跟着跑到输入框外面 */
+.logwrap .log.fresh-page { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+                            overflow: hidden;
+                            padding-top: 0; padding-bottom: 0; }
+.log.fresh-page > .log-body, .log.fresh-page > .log-body > section.fresh { display: contents; }
+/* 小标签那排和选项区都在第三行，不写死列的话网格会给后排的那个另开一列，把宽度分走 */
+.log.fresh-page > *, .log.fresh-page :is(.fresh-top, .fresh-opts) { grid-column: 1; }
+.log.fresh-gone > .log-body > section.fresh { display: none; }
+.log.fresh-page .fresh-top { grid-row: 1; align-self: end; display: flex; flex-direction: column; align-items: center; gap: 12px;
+                             padding: 64px 0 28px; text-align: center; }
+.log.fresh-page .fresh-top > .kao { margin: 0; }
+.log.fresh-page > form.composer { grid-row: 2; position: relative; bottom: auto; margin-top: 0; }
+/* 小标签那一排不再贴底悬浮，也不用淡出（底下没有滚过去的正文）；标签页栏另在窗口最底下，这一排不用加它的高度 */
+.log.fresh-page > .tools-slot { grid-row: 3; align-self: start; position: relative; bottom: auto; margin-bottom: 0;
+                                height: calc(var(--tools-slot-h) - var(--tabbar-h, 0px)); padding-bottom: 0; }
+.log.fresh-page > .tools-fade { display: none; }
+/* 手机上的新会话页也不要这层淡出：它是十成的页面底色，会把从屏幕底下晕上来的云（.fresh-clouds）整条盖住。
+   代价是选项多到能滚、往上翻时，选项会从小标签那排字后面直接走过去，不再淡掉 */
+.log.fresh-tab > .tools-fade { display: none; }
+/* 选项区：上下两头淡入淡出（同正文），底下让出标签页栏。
+   第一行（工作区）离小标签那排和小标签离输入框一样近：小标签 32 高、在 48 高的槽里上下各空 8，
+   选项区往上提 16 叠进槽底，顶上 16 的内边距（也就是淡入那一段）正好抵掉，第一行离小标签底边 8。叠着的那段在小标签底下，不挡点击 */
+.log.fresh-page .fresh-opts { grid-row: 3; display: block; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  margin-top: calc(var(--tools-slot-h) - var(--tabbar-h, 0px) - 16px); padding: 16px 0 calc(24px + var(--tabbar-h, 0px));
+  --fade: linear-gradient(transparent, #000 16px, #000 calc(100% - 24px - var(--tabbar-h, 0px)), transparent calc(100% - var(--tabbar-h, 0px)));
+  -webkit-mask-image: var(--fade); mask-image: var(--fade); }
+.log.fresh-page .fresh-opts-in { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.log.fresh-page .fresh-opts-in > .fresh-form { align-self: center; width: min(520px, 100%); }
+/* 账号表原来往两边伸出对话区（min(860px, 100vw - 32px)），这里选项区左右会裁掉伸出去的部分，所以收在对话区里 */
+.log.fresh-page .fresh-opts-in > .fresh-accts { width: min(860px, 100%); }
+/* 选项都在输入框下面，标签下拉一律往下开（往上开会压住输入框，还被选项区的滚动裁掉） */
+.log.fresh-page .fresh .tag-picker:not(.inline) .tag-panel { top: calc(100% + 6px); bottom: auto; }
+/* 输入框左下角的「＋」：没有边框，圆的，指上去垫一层浅灰；点开往上弹一张自己画的小菜单（图片、文件）。
+   它在最底下那一行，文字不用给它让位。菜单开着时输入框这一层抬到小标签那一排上面，不然菜单被盖住 */
+.composer .plus-dd { position: absolute; left: var(--pad); bottom: var(--pad); }
+.composer:has(.plus-dd.on) { z-index: 31; }
+.plus-btn { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border: none; border-radius: 50%;
+            background: none; color: var(--muted); transition: background-color 0.15s, color 0.15s; }
+.plus-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
+                transition: transform 0.15s; }
+.plus-btn:hover, .plus-dd.on .plus-btn { color: var(--me-strong); background: var(--code); }
+.plus-dd.on .plus-btn svg { transform: rotate(45deg); }   /* 开着时转成叉，再点一下收起 */
+@media (prefers-reduced-motion: reduce) { .plus-btn svg { transition: none; } }
+/* 和小标签的卡片一个样子、一样从「＋」那里弹出来（只有进场动画：v-if 收起时直接没了） */
+.plus-menu { position: absolute; left: 0; bottom: calc(100% + 8px); display: flex; flex-direction: column; gap: 2px;
+             min-width: 132px; padding: 8px; background: var(--panel); border: none; border-radius: 20px;
+             box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+             transform-origin: 18px calc(100% + 8px); animation: pop-in 0.42s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.plus-menu .dd-item { border-radius: 999px; padding: 7px 14px; }
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(0.86); } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .plus-menu { animation: none; } }
+.plus-menu .dd-item span { display: flex; align-items: center; gap: 8px; }
+.plus-menu svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }

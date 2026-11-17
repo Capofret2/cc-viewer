@@ -9,8 +9,10 @@
                                   子会话的号照网页新建会话那样挑，也可以加 --account 指定（先用 ccsub 号 看此刻能挑哪些；分身不能指定号）；
                                   模型和这个会话一样；用户点名要某个模型时加 --model（模型名见 ccagent models）。
                                   思考强度不跟这个会话，默认 high；用户点名了、或者你判断这件事要别的强度，加 --effort（low、medium、high、xhigh、max）
-  ccsub ls [--all]                看这个会话开过的分身、子会话和它们的状态，每个写着冷热（热的接着聊几乎不花钱、还热多久，冷的为什么冷、整段重写要花多少）；
-                                  已归档的默认不列，末尾写着有几个，加 --all 连它们一起列
+  ccsub ls [--cold | --all]       看这个会话开过的分身、子会话和它们的状态，每个写着冷热（热的接着聊几乎不花钱、还热多久，冷的为什么冷、整段重写要花多少）；
+                                  已归档的默认不列，冷了的也默认不列，末尾写着各有几个；加 --cold 连冷了的一起列，加 --all 连归档的也一起列。
+                                  名下的会话多、查看器又忙时要算一阵：ccsub 最多等 3 分钟，每 30 秒报一句还在等，Bash 的 timeout 给到 240000；
+                                  等到 3 分钟还没回话会照实说是超时（接口是通的、查看器慢），和真连不上接口分开报
   ccsub read <编号开头>            看某一个最近一次停下时说的全文（传过话的会话回的话也在这里看）
   ccsub 号 [--model 模型]          看这个会话开子会话时此刻能挑哪些号：和网页账号表一样，每个号 5 小时剩多少、最近 30 分钟用掉多少、多久后重置，
                                   本周额度用尽的收成一行，标出不写 --account 时会挑哪个；--model 是打算给子会话点名的模型（号按模型分家）
@@ -50,6 +52,24 @@ import time
 WAIT_MARK = "\x1eccsub-wait "   # 和 subsessions.WAIT_MARK 一致：回话末尾这一行写着 --wait 要等什么、等到没有
 WAIT_MAX = 540                  # --wait 一共最多等多少秒：Bash 工具最长给 10 分钟，留出余量；等不到退回 --now
 WAIT_RETRY = 3                  # 等的中途查看器连不上（多半在重启）隔多久再试，记录在磁盘上，重启以后接着等
+CONNECT_WAIT = 10               # 连上接口、把命令交过去最多等多久：本机的 unix 套接字连得上就是一瞬间，等这么久还连不上才算连不上
+REPLY_WAIT = 180                # 命令交过去以后等回话最多等多久。原来是 40 秒：名下的分身、子会话一多，查看器又忙（CPU 满、负载高）时，
+                                # ccsub ls 每一行都要算冷热和额度，超过 40 秒，以前把这种超时报成「连不上接口」，让人以为 ccsub 坏了
+NOTE_EVERY = 30                 # 等回话时每隔多久往 stderr 报一句还在等：Bash 默认两分钟就掐，掐之前也看得出是在等回话，不是卡死或连不上
+WAIT_POLL = 40                  # --wait 每问一次在那边最多挂 30 秒，这边等 40 秒够了
+SENDS = ("new", "say", "up", "pull")   # 会改东西的命令：超时的时候那边可能已经做了，不能让 AI 直接重发
+
+
+class Unreachable(OSError):
+    """连不上查看器的接口（套接字文件不在、没人在听、连接都建不起来）：多半是查看器在重启。"""
+
+
+class Slow(OSError):
+    """命令交过去了，等到时候还没回话：接口是通的，是查看器慢。"""
+
+    def __init__(self, waited: float):
+        super().__init__(f"等了 {waited:.0f} 秒没回话")
+        self.waited = waited
 
 
 def parse(a: list[str]) -> dict | None:
@@ -78,6 +98,8 @@ def parse(a: list[str]) -> dict | None:
         return {"op": "sub", "cmd": "ls"}
     if a == ["ls", "--all"]:   # 还没重启的查看器不认 all，本来就全列，结果一样
         return {"op": "sub", "cmd": "ls", "all": True}
+    if a == ["ls", "--cold"]:   # 还没重启到认 cold 的查看器本来就连冷的一起列（只是不列归档的），结果一样
+        return {"op": "sub", "cmd": "ls", "cold": True}
     if a[:1] in (["号"], ["accounts"]):
         if len(a) == 1:
             return {"op": "sub", "cmd": "号"}
@@ -123,7 +145,15 @@ def main() -> int:
             print("ccsub：查看器还没重启到认 --account 的版本，重启以后才能用；这次没有开出来（不指定号就去掉 --account 再开）", file=sys.stderr)
             return 1
     try:
-        r = call(path, req)
+        r = call(path, req, notes=True)
+    except Slow as e:   # 接口是通的，是查看器慢：照实报超时，不能报成连不上
+        print(f"ccsub：超时了：命令已经交给查看器，等了 {e.waited:.0f} 秒还没回话。接口是通的，不是连不上，是查看器这会儿慢"
+              "（忙、负载高，或者要列、要核对的会话太多），慢在哪里这里看不出来。", file=sys.stderr)
+        if req["cmd"] in SENDS:
+            print("ccsub：这条命令可能已经在那边做了：先用 ccsub ls 看是不是已经开出来、传过去了，别直接重发。", file=sys.stderr)
+        else:
+            print("ccsub：过一会儿再试；只是想看接口快不快，可以用 ccsub 号（它不用一个个算会话）。", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"ccsub：连不上查看器的接口（{path}：{e}），网页查看器可能正在重启，过一会儿再试", file=sys.stderr)
         return 1
@@ -147,16 +177,31 @@ def main() -> int:
     return wait(path, mark)
 
 
-def call(path: str, req: dict) -> dict:
-    """发一条命令、收一条回话。连不上抛 OSError，没回话就断开抛 ValueError。"""
+def call(path: str, req: dict, wait: float | None = None, notes: bool = False) -> dict:
+    """发一条命令、收一条回话。连不上抛 Unreachable，交过去了等到 wait 秒（没给是 REPLY_WAIT）还没回话抛 Slow（两个都是 OSError），
+    没回话就断开抛 ValueError。notes：等回话时每 NOTE_EVERY 秒往 stderr 报一句还在等。"""
+    wait = REPLY_WAIT if wait is None else wait
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(40)   # 分身、开子会话要等查看器核对额度、登记好；传话要等它把话交给对方；wait 一次在那边最多挂 30 秒
+    s.settimeout(CONNECT_WAIT)
     try:
-        s.connect(path)
-        s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
-        buf = b""
+        try:
+            s.connect(path)
+            s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
+        except OSError as e:
+            raise Unreachable(e.errno, str(e)) from None
+        start, buf = time.time(), b""
         while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 16)
+            left = start + wait - time.time()
+            if left <= 0:
+                raise Slow(time.time() - start)
+            s.settimeout(min(left, NOTE_EVERY))
+            try:
+                chunk = s.recv(1 << 16)
+            except socket.timeout:
+                waited = time.time() - start
+                if notes and waited < wait - 1:
+                    print(f"ccsub：还在等查看器回话（已等 {waited:.0f} 秒，最多等 {wait:.0f} 秒）", file=sys.stderr, flush=True)
+                continue
             if not chunk:
                 break
             buf += chunk
@@ -180,8 +225,8 @@ def wait(path: str, mark: dict) -> int:
     ask = {"op": "sub", "cmd": "wait", "kind": mark["kind"], "id": mark["id"], "since": mark.get("since", 0)}
     while time.time() < end:
         try:
-            r = call(path, ask)
-        except (OSError, ValueError):   # 查看器多半在重启：记录在磁盘上，起来以后接着等
+            r = call(path, ask, wait=WAIT_POLL)
+        except (OSError, ValueError):   # 查看器多半在重启（或者这一问慢了）：记录在磁盘上，起来以后接着等
             time.sleep(WAIT_RETRY)
             continue
         if int(r.get("exit", 1)) != 0:

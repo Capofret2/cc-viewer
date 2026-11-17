@@ -1,0 +1,76 @@
+/* 【样式分册】底部标签页栏、状态点、宽屏全屏页（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 开了「底部标签页」：标签页栏固定贴在窗口最底下、不占位，对话区和输入框的位置和没开时一模一样
+   （以前它在页面这一列里占一行，对话区矮了一截，输入框跟着被抬高、浪费地方）。
+   输入框底下那排小标签（.tools-slot）按它的高度（--tabbar-h）加高、小标签留在上半截，输入框跟着往上让开这么高，
+   所以不再互相盖住（用户反馈开了以后被控制区挡住）。侧边栏常驻时和顶上那排一样让开侧边栏 */
+/* z-index 10：小标签那一排的渐变底色铺到窗口底，标签页栏要压在它上面（那一排指上去时抬到 9）。
+   栏尽量窄（用户反馈还是和控制区重叠太多、继续压）：字小一号，标签页上下几乎不留内边距，栏底下的空白也收掉；手机上为了好点只多留 2px。
+   底下留 5px，加上药丸透明的下边框 1px，和左右的 6px 一样（用户反馈左边距和下边距不等，宁可栏高 4px；
+   栏高由 app.js 量了交给 --tabbar-h，输入框跟着让开） */
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--bg); padding: 0 6px 5px;
+          transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), background-color 0.4s linear; }
+/* 手机上看着新会话页时栏底透明，让主题色云（.fresh-clouds）一直透到屏幕最底下；说出第一句话、换走了就恢复（index.html 的 clear） */
+@media (max-width: 760px) { .tabbar.clear { background-color: transparent; } }
+html.side-docked .tabbar { left: var(--side-w); }
+/* 没固定垂直标签栏时，宽窗口（比 760px 宽）侧边栏一打开，标签页就列在侧边栏里，这一栏向下移出窗口，收起时移回来（index.html 的 tuck）。
+   多移 1px 把上边框也带走；移出去了不接点按。输入框和小标签那排照旧让着它的高度（--tabbar-h 不变），免得整段正文跟着重排 */
+.tabbar.tuck { transform: translateY(calc(100% + 1px)); pointer-events: none; }
+/* 输入框（只能看时是那行说明）和小标签那排跟着一起降下去，降的正是栏的高度，收起侧边栏一起升回来，节奏同栏（app.js 挂 html.tab-tuck）。
+   只挪画面、不改 --tabbar-h：改它整段正文都要重排。小标签只挪里面那条 .bar-tools，不挪外面那一格（它高 48 + 栏高，挪了会伸出滚动区底边、多出能滚的一截）。
+   新会话页上输入框不贴底，不跟着动 */
+html.tab-tuck .log:not(.fresh-page) > :is(form.composer, p.composer-off),
+html.tab-tuck .log:not(.fresh-page) > .tools-slot > .bar-tools { transform: translateY(var(--tabbar-h, 0px)); }
+/* 在弹出的卡片里打字、主界面钉住不动时（kb-freeze），标签页栏也留在原处，躲到键盘后面去，不跟着视口底边往上跑 */
+html.kb-freeze .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
+/* 在底下的输入框里打字时（kb-lift）也一样，标签页栏留在屏幕底边、躲在输入法后面，不跟着输入框上移 */
+html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
+/* 状态点和药丸左端的半圆同心（用户两次反馈没对齐）。以前按「药丸高 = 一行字高 + 几像素」算左内边距，
+   药丸实际高度一和公式对不上就偏（有张截图里药丸约 27px 高、点还按 20px 摆，偏了 3px；不认 text-box 的浏览器也偏 0.6px）。
+   现在点单独占一格（dot-slot）：上下用负边距伸过内边距和下边框线，撑满药丸的整个高度，宽是高的一半（aspect-ratio），
+   点的圆心放在这格的右边缘上，离药丸左边、离顶都正好是半个高，不管药丸多高都同心。
+   --pt、--pb 是药丸上下内边距，负边距要用；这格右边再让出 4px（点的另一半），和后面的字隔 6px（.tab 的 gap），和以前一样 */
+/* 药丸的高度写死（一行字 1.5em + 上下内边距 + 下边框线 1px，电脑 20px、手机 24px）：点那一格和叉那一格用 aspect-ratio 按拉伸后的高算宽，
+   药丸高度不定时浏览器算药丸多宽时这两格按 0 宽算，标题被挤成「新…」、「1」那样的短标题叉伸出药丸；
+   高度定了这两格的宽一起算得出来。两格的宽不能也按公式写死：后备字体把行撑高、药丸和公式对不上时，叉那一格就不是正方形，悬停的红底圆变扁、叉不居中 */
+.tab { --pt: 1px; --pb: 0px; height: calc(1.5em + var(--pt) + var(--pb) + 1px); box-sizing: border-box;
+       padding: var(--pt) 8px var(--pb) 0; font-size: 12px; line-height: 1.5; }
+@media (hover: none) { .tab { --pt: 3px; --pb: 2px; } }
+.dot-slot { flex: none; align-self: stretch; aspect-ratio: 1 / 2; display: flex; align-items: center; justify-content: flex-end;
+            margin: calc(-1 * var(--pt)) 4px calc(-1 * var(--pb) - 1px) -1px; }
+.dot-slot > .dot { margin-right: -4px; transition: transform .2s ease; }
+/* 闲着没有点（sideDot 是 idle）时不给点留位置，药丸缩短：这格往右让的 4px 改成 -5px，
+   名字离药丸左边 = -1 + 高/2 - 5 + 6 = 半个高，和左端半圆的圆心对齐（电脑、手机一样）；
+   点出现、消失时这格的右边距跟着过渡，点从圆心缩放出来、缩回去 */
+.dot-slot { transition: margin-right .2s ease; }
+.dot-slot.empty { margin-right: -5px; }
+.dot-slot.empty > .dot { transform: scale(0); }
+/* 标签页栏照别的控件改成 Material 那样：没有分隔线和框线，标签页是药丸，
+   正在看的垫实心浅底、其余灰字，悬停垫一层底；加号同样只在悬停时垫底。高度一点不变：
+   框线只换成透明、宽度留着，药丸的背景铺到下边那 1px 框线上，上面 1px 内边距、下面 1px 框线，字正好上下居中。
+   关闭的叉每个标签页上都一直显示，电脑和手机一样 */
+.tab, .tab-new { border-color: transparent; border-radius: 999px; background: transparent; }
+.tab { color: var(--muted); transition: background-color 0.12s, color 0.12s; }   /* 切换时高亮的底淡出淡入，不闪；短一点，翻页时跟得上 */
+/* 加号和标签页同高、同字号，做成正圆（用户反馈没对齐：以前撑满整条栏，比标签页高、字号也不一样）。
+   高度照标签页实测写死：电脑 20px，手机（摸屏，标签页上下多 4px 内边距）24px。
+   在栏里上下居中而不是贴顶：有的手机系统把字放大了，标签页跟着变高，加号写死的高度不变，贴顶就偏上了（用户截图反馈） */
+.tab-new { align-self: center; box-sizing: border-box; width: 20px; height: 20px; padding: 0; justify-content: center; }
+@media (hover: none) { .tab-new { width: 24px; height: 24px; } }
+/* 横向滚动条不画（用户反馈压在药丸上），手指、触摸板照样能横滚；正在看的那个由 app.js 自动滚进可见区域 */
+.tabs { scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab:hover, .tab-new:hover { border-color: transparent; background: var(--hover-fill); }
+.tab.on { color: var(--text); background: var(--fill-hi); }
+/* 宽屏上全屏那两页的内容在中间限宽，不拉成一长条 */
+.side.full .side-body { max-width: 720px; margin: 0 auto; }
+.side.full .side-top { padding-inline: max(12px, calc(50% - 360px)); }
+@media (prefers-reduced-motion: reduce) { .side { transition: none; } }
+.side-in-enter-active .side, .side-in-leave-active .side { transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.side-in-enter-active :is(.side-shade, .side-glow), .side-in-leave-active :is(.side-shade, .side-glow) { transition: opacity 0.26s ease; }
+.side-in-enter-from .side, .side-in-leave-to .side { transform: translateX(-100%); }
+.side-in-enter-from :is(.side-shade, .side-glow), .side-in-leave-to :is(.side-shade, .side-glow) { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .side-in-enter-active *, .side-in-leave-active * { transition: none !important; } }
+/* 上下各让出固定那两条的高度，最上、最下的内容不会一直压在它们底下 */
+/* 只许上下滚：左右不滚（用户发现能左右滑），里面太长的会话名自己截成省略号 */
+.side-scroll { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 64px 0 84px;
+               scrollbar-width: none; }   /* 不显示滚动条，照样能滚 */
+.side-scroll::-webkit-scrollbar { display: none; }

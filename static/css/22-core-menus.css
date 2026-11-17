@@ -1,0 +1,37 @@
+/* 【样式分册】右键、长按、「⋯」菜单和屏幕下方的提示（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 右键 / 长按 / 「⋯」菜单（手机上双击）：借下拉面板那一套，位置由脚本按点击处算；大圆角卡片，一项一颗药丸。
+   只做淡入加一点点位移：菜单一出来 menu.js 就量它的大小摆位置，缩放会把它量小 */
+.ctx-menu { position: fixed; z-index: 60; right: auto; bottom: auto;
+            width: max-content; min-width: 148px; max-width: 70vw;
+            gap: 2px; padding: 8px; border: none; border-radius: 18px; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+            opacity: 1; visibility: visible; transform: none; transition: none; animation: menu-in 0.18s ease-out; }
+@keyframes menu-in { from { opacity: 0; translate: 0 -4px; } }
+/* 菜单里的字不让选。安卓上长按 200ms 菜单就弹在手指底下，手指还按着时（holding，menu.js 的 longTouch）菜单不接触摸，
+   浏览器自己的长按（约半秒）落到底下的正文上、在那里选字，菜单随之收起；松手以后照常能点 */
+.ctx-menu { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ctx-menu.holding { pointer-events: none; }
+/* 收起时淡出、往上收一点（进场是上面的 menu-in）：离场时盖掉进场动画，不然两样叠着 */
+.ctx-menu-leave-active { animation: none; transition: opacity 0.15s ease-in, translate 0.15s ease-in; pointer-events: none; }
+.ctx-menu-leave-to { opacity: 0; translate: 0 -4px; }
+.ctx-menu .dd-item { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; border-radius: 999px; padding: 7px 14px; }
+.ctx-menu .dd-item small { flex: none; }
+/* 要小心的项只给字上色（menu.js 的 tone，马卡龙那组）：关闭其他标签页杏橙、删除会话珊瑚红，
+   亮而软、不扎眼；深色底上也看得清，两套主题共用 */
+.ctx-menu .dd-item.tone-warn { color: #e8873f; }
+.ctx-menu .dd-item.tone-danger { color: #e0686e; }
+/* 菜单最上面不能点的一行小字（menu.js 的 note）：侧边栏会话「⋯」里写接着聊要花多少 */
+.ctx-menu .menu-note { margin: 0; padding: 4px 14px 6px; white-space: pre-line; font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 260px; }
+/* 菜单里「选择文字」以后浮在选区下方正中的「复制」（menu.js 的 selCopy），样子同菜单里的一项药丸 */
+.sel-copy { position: fixed; z-index: 60; transform: translateX(-50%); padding: 7px 18px; border: none; border-radius: 999px;
+            background: var(--panel); color: var(--text); font: inherit; font-size: 14px;
+            box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 8px 24px -8px rgb(0 0 0 / 0.3); animation: menu-in 0.18s ease-out; }
+/* 屏幕下方浮一句话（复制、导出的结果，各种动作失败的原因），一会儿自己消失；出错的是红底，长的会换行 */
+.ctx-tip { position: fixed; z-index: 61; left: 50%; transform: translateX(-50%);
+           bottom: calc(var(--composer-h, 52px) + 28px);   /* 浮在对话框上面，别压着它 */
+           max-width: min(640px, 92vw); padding: 6px 14px; border-radius: 16px; font-size: 13px; pointer-events: none;
+           background: var(--me-strong); color: #fff; box-shadow: var(--float-shadow);
+           animation: rise-in 0.18s ease; }
+.ctx-tip.err { background: var(--err); }
+/* 手机上双击要用来开菜单，就别让浏览器拿去放大了 */
+.bubble, .tool-wrap { touch-action: manipulation; }
+

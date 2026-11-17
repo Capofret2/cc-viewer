@@ -1,0 +1,78 @@
+/* 【样式分册】确认、取消、刷新的圆按钮和各处换成图标的按钮（widgets 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 确认、取消、刷新统一成圆按钮，直径跟旁边的药丸一样高（药丸是一行字高 + 上下各 5px 内边距 + 1px 透明边，所以用 1lh 算，字号跟着所在的地方走），长相照申请卡的圈叉（.ask-btns）和输入框的语音、发送按钮：淡灰底、不描边，指上去底色和图标都深一档。
+   圈是确认（淡红）、叉是取消（淡蓝），都是伪元素画的；字写在 aria-label 里。排列都是圈在左、叉在右，整组靠右。
+   正在提交（.busy）圈转起来，刷新在取数（:disabled）箭头转起来，这时不跟别的禁用一样淡掉 */
+button.ico-btn { position: relative; flex: none; align-self: center; width: 34.4px; height: 34.4px; width: calc(1lh + 12px); height: calc(1lh + 12px); padding: 0; border: none; border-radius: 50%;
+                 background: var(--fill); cursor: pointer; transition: opacity 0.2s ease, background-color 0.2s ease; }
+button.ico-btn:not(:disabled):hover { background: var(--fill-hi); }
+button.ico-btn:disabled { opacity: 0.45; cursor: default; }
+button.ico-btn.busy:disabled, button.ico-re:disabled { opacity: 1; }
+.ico-ok { --c: #cd8a8a; }
+.ico-no { --c: #8fa6c6; }
+.ico-re { --c: var(--muted); }
+.ico-ok:not(:disabled):hover { --c: #b87272; }
+.ico-no:not(:disabled):hover { --c: #7890b5; }
+.ico-re:not(:disabled):hover { --c: var(--text); }
+.ico-ok::before { content: ""; position: absolute; inset: 27%; border: 2.6px solid var(--c); border-radius: 50%; transition: border-color 0.2s ease; }
+.ico-no::before, .ico-no::after { content: ""; position: absolute; left: 50%; top: 50%; width: 53%; height: 2.6px; border-radius: 2px;
+                                  background: var(--c); transform: translate(-50%, -50%) rotate(45deg); transition: background-color 0.2s ease; }
+.ico-no::after { transform: translate(-50%, -50%) rotate(-45deg); }
+.ico-re::before { content: ""; position: absolute; inset: 23%; background: var(--c); transition: background-color 0.2s ease;
+                  --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E");
+                  -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.ico-ok.busy::before { border-top-color: transparent; animation: ico-spin 0.8s linear infinite; }
+.ico-re:disabled::before { animation: ico-spin 0.8s linear infinite; }
+@keyframes ico-spin { to { transform: rotate(360deg); } }
+.ico-foot { justify-content: flex-end; gap: 8px; }
+/* 待办多选条里的叉和旁边「发送到新会话」一样高（13.5px 字、上下各 8px，没有边） */
+.todo-bar button.ico-btn { font-size: 13.5px; width: calc(1lh + 16px); height: calc(1lh + 16px); }
+/* 账号卡片底栏的「刷新额度」和旁边的小药丸一样高（12px 字、上下各 2px + 1px 边）；浮在表格上，底色同它们用不透明的 */
+html .dd-panel.acct-panel .acct-foot-btns > .ico-btn { font-size: 12px; width: calc(1lh + 6px); height: calc(1lh + 6px); pointer-events: auto; background: color-mix(in srgb, var(--text) 5.5%, var(--panel)); }
+html .dd-panel.acct-panel .acct-foot-btns > .ico-btn:not(:disabled):hover { background: color-mix(in srgb, var(--text) 9.5%, var(--panel)); }
+/* 人设卡弹窗头部：加号、刷新、关闭三颗同一个中性色，线粗同刷新箭头（.ico-plain 把叉去掉彩色）。按钮按列表、编辑两种状态互换，包一层才能淡入淡出 */
+.pc-head-sw { display: flex; align-items: center; align-self: center; gap: 10px; }
+.personas .info-head { align-items: center; }   /* 头部全是圆按钮时没有字可对基线，标题和说明按中线对齐 */
+button.ico-plain, button.ico-add { --c: var(--muted); }
+button.ico-plain:not(:disabled):hover, button.ico-add:not(:disabled):hover { --c: var(--text); }
+.ico-plain::before, .ico-plain::after { height: 2px; }
+.ico-add::before, .ico-add::after { content: ""; position: absolute; left: 50%; top: 50%; width: 46%; height: 2px; border-radius: 2px;
+                                    background: var(--c); transform: translate(-50%, -50%); transition: background-color 0.2s ease; }
+.ico-add::after { transform: translate(-50%, -50%) rotate(90deg); }
+@media (max-width: 760px) { .pc-head-sw { gap: 8px; } }
+@media (prefers-reduced-motion: reduce) { button.ico-btn, .arch-body-enter-active, .arch-body-leave-active, .ov-card-move { transition: none; } }
+/* 全部会话头部的图标按钮（分组、排序、更多，归档卡片上的取消归档）：同刷新箭头，遮罩画图标、中性色 */
+button.ico-mask { --c: var(--muted); }
+button.ico-mask:not(:disabled):hover { --c: var(--text); }
+.ico-mask::before { content: ""; position: absolute; inset: 23%; background: var(--c); transition: background-color 0.2s ease;
+                    -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.ico-group::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z'/%3E%3C/svg%3E"); }
+.ico-sort::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16'/%3E%3C/svg%3E"); }
+.ico-more::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath stroke-width='4' d='M12 5h.01M12 12h.01M12 19h.01'/%3E%3C/svg%3E"); }
+.ico-undo::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3C/svg%3E"); }
+button.ico-undo:disabled { opacity: 1; }
+/* 无歧义的文字按钮换成图标：复制、垃圾桶、返回、上一级、搜索，都用 .ico-mask 画；只有图标，aria-label 写清是什么
+   .ico-sm 是放在一行字里的小号（出错提示后面的重试、列表行里的删除和加号） */
+.ico-copy::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='13' height='13' x='9' y='9' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
+.ico-trash::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/%3E%3C/svg%3E"); }
+.ico-back::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 19-7-7 7-7M19 12H5'/%3E%3C/svg%3E"); }
+.ico-up::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7M12 19V5'/%3E%3C/svg%3E"); }
+.ico-search::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7.5'/%3E%3Cpath d='m21 21-4.5-4.5'/%3E%3C/svg%3E"); }
+button.ico-trash:not(:disabled):hover { --c: var(--err); }
+button.ico-btn.ico-sm { font-size: 12px; width: calc(1lh + 6px); height: calc(1lh + 6px); vertical-align: middle; margin-left: 4px; }
+button.ico-re.ico-sm::before { inset: 22%; }
+.dev-cmd button.ico-btn { width: auto; height: auto; aspect-ratio: auto; min-width: 42px; border-radius: 0; border-left: 1px solid var(--line); background: transparent; align-self: stretch; }
+.dev-cmd button.ico-btn::before { inset: 50% auto auto 50%; width: 16px; height: 16px; transform: translate(-50%, -50%); }
+.dev-cmd button.ico-btn:hover { background: var(--fill-hi); }
+/* 代码块右上角的复制：同一颗药丸收成圆，复制成功换成勾、失败换成叉 */
+.code-copy { width: 26px; height: 26px; padding: 0; }
+.code-copy::before { content: ""; position: absolute; inset: 6px; background: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat;
+                      --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='13' height='13' x='9' y='9' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
+.code-copy.done::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+.code-copy.fail { opacity: 1; color: #fff; background: var(--err); }
+.code-copy.fail::before { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E"); }
+.ico-undo:disabled::before { animation: ico-spin 0.8s linear infinite reverse; }
+.ov-more-wrap { position: relative; display: inline-flex; }
+.ov-more { transform-origin: top right; position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; flex-direction: column; align-items: flex-start; flex-wrap: nowrap; gap: 10px;
+           width: max-content; max-width: 70vw; padding: 12px 14px; border-radius: 16px; background: var(--panel); box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); }
+.ov-more .switch { align-self: flex-start; }
+.ov-more small { color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }

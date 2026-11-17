@@ -1,0 +1,102 @@
+/* 【样式分册】申请卡片、示意图、工具结果里的图（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 申请卡片（markdown.js 的 ```申请）：不打底、不描边，左边一道两头圆的主题色竖条，申请的话用次要的灰字。
+   会话最后那个申请（.live，item-row.js 的 markAsk）才长出「同意」「不同意」两颗圆按钮（PS 手柄的 ⭕ ❌），靠右、文字环绕：最后一段字和按钮挤得下就排在同一行右边，
+   挤不下按钮就落到下一行右边。收起、长出都有动画（竖条跟着卡片一起变长）；点了以后（.sent）点中的那个留着、另一个淡掉，这一轮开始跑就整排收起 */
+.md .ask-card { position: relative; display: flow-root; margin: 0.6em 0; padding: 2px 0 2px 20px; color: var(--muted); }
+.md .ask-card::before { content: ""; position: absolute; left: 6px; top: 4px; bottom: 4px; width: 3px; border-radius: 999px;
+                        background: var(--me-strong); }
+/* 环绕只靠样式（卡片的结构在 markdown.js 里没动）：正文和它最后一段改成行内，后面右浮动的按钮就落在最后一行里；最后是列表、代码块这些就照常在它下面靠右 */
+.ask-text { display: inline; }
+.ask-text > :first-child { margin-top: 0; }
+.ask-text > :last-child { margin-bottom: 0; }
+.ask-text > p:last-child { display: inline; }
+.ask-act { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden;
+           transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease, visibility 0s linear 0.24s; }
+/* 亮着、答过了（.sent）都浮到右边（不亮时是一行零高的块，不占最后一行的地方）。按钮整块占两行字高
+   （上下让出的空隙写在按钮自己的 margin 上，不能写在 .ask-btns 上，不然收起时折不成零高），和上面的字就有了间距 */
+.ask-card:is(.live, .sent) .ask-act { float: right; margin: 0 0 0 12px;
+                                     grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
+/* 收起时要靠 overflow 藏住按钮 */
+.ask-btns { min-height: 0; overflow: hidden; display: flex; gap: 8px; }
+/* 两颗 30px 的圆按钮照输入框语音、发送按钮那套：不描边、淡灰底，指上去底色深一档、图标颜色也深一档（--c 是各自己的图标色，伪元素用它画）。
+   图标照 PS 手柄、颜色调淡了：同意是淡红的圈、不同意是淡蓝的叉；按钮里的字「同意」「不同意」留着给读屏，字号 0 不显示 */
+.ask-btns button { position: relative; flex: none; width: 30px; height: 30px; margin: calc((var(--lh) * 2em - 30px) / 2) 0; padding: 0; border: none; border-radius: 50%;
+                   background: var(--fill); font-size: 0; cursor: pointer;
+                   transition: opacity 0.2s ease, background-color 0.2s ease; }
+.ask-btns button:hover { background: var(--fill-hi); }
+.ask-btns .ask-yes { --c: #cd8a8a; }
+.ask-btns .ask-no { --c: #8fa6c6; }
+.ask-btns .ask-yes:hover { --c: #b87272; }
+.ask-btns .ask-no:hover { --c: #7890b5; }
+.ask-btns .ask-yes::before { content: ""; position: absolute; inset: 8px; border: 2.4px solid var(--c); border-radius: 50%;
+                             transition: border-color 0.2s ease; }
+.ask-btns .ask-no::before, .ask-btns .ask-no::after { content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 2.4px;
+                                                      border-radius: 2px; background: var(--c); transform: translate(-50%, -50%) rotate(45deg);
+                                                      transition: background-color 0.2s ease; }
+.ask-btns .ask-no::after { transform: translate(-50%, -50%) rotate(-45deg); }
+/* 答过了（.sent，选了哪个记在行上、重画由 item-row.js 的 markAsk 照记的恢复）：按钮不收起，
+   点中的那颗变成自己颜色的实心彩底白图标（同语音按钮说话时的样子），另一颗淡掉留在原地 */
+.ask-card.sent button { pointer-events: none; }
+.ask-card.sent button:not(.chosen) { opacity: 0.4; }
+.ask-card.sent button.chosen { background: var(--c); }
+.ask-card.sent .ask-yes.chosen::before { border-color: #fff; }
+.ask-card.sent .ask-no.chosen::before, .ask-card.sent .ask-no.chosen::after { background: #fff; }
+@media (prefers-reduced-motion: reduce) { .ask-act, .ask-btns button { transition: none; } }
+
+/* 示意图（markdown.js）：平时只露图，切到源码时只露源码；画不出来时写明原因、源码直接露出来，不给切 */
+.viz { position: relative; margin: 0.6em 0; }
+.viz:not(.src) > .pre-wrap, .viz.src > .viz-view { display: none; }
+.viz.bad > .pre-wrap { display: block; }
+.viz.bad > .viz-flip { display: none; }
+.viz.src .code-copy { right: 64px; }   /* 切换按钮还在右上角，复制按钮往左让 */
+.viz-view:empty { min-height: 48px; }   /* 还没画的先占个位，滚动时才有东西可「看到」 */
+.viz.bad > .viz-view, .md .img-err { color: var(--err); font-size: 13px; }
+.viz.bad > .viz-view { margin-bottom: 6px; }
+/* 图大多照白纸画，深色模式下也垫白底，不然黑字黑线糊在深色气泡上。垫成一张白色大圆角卡片、四周留白：
+   图自己画了圆角底时落在卡片里面，不会在角上露出一块块白 */
+.viz-view > img, .viz-view > svg, .viz-frame { display: block; max-width: 100%; height: auto; box-sizing: border-box; padding: 12px;
+                                               background: #fff; border-radius: 16px; }
+/* 小框（总是示意图那一格里唯一的一样）的高度是框里量好报出来的内容高度，留白要加在外面，不然底下被裁掉一截 */
+.viz-frame { box-sizing: content-box; width: calc(100% - 24px); height: 160px; border: 0; }
+
+/* 眼睛在最右边，压在细条上面；感应区上下再多伸 4px，顺着这一列往下点不容易漏 */
+.peek-btn { position: absolute; z-index: 2; top: 0; right: 0; width: var(--eye-w); height: 30px; padding: 0;
+            display: grid; place-items: center; border: none; border-radius: 0 8px 8px 0; background: none;
+            color: var(--muted); transition: color 0.2s; }
+.peek-btn::before { content: ""; position: absolute; inset: -4px 0; }
+.peek-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.peek-btn:hover { color: var(--me-strong); }
+
+/* 卡片里的命令、对比和结果：和回复正文里的代码块一样只留一层浅底、不描边，圆角比卡片小一档；太长就在块里自己滚 */
+.slim-card pre { background: var(--fill); border: none; border-radius: 10px; padding: 8px 12px;
+                 max-height: 38vh; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.slim-card pre::-webkit-scrollbar { width: 8px; height: 8px; }
+.slim-card pre::-webkit-scrollbar-track { background: transparent; margin: 6px 0; }
+.slim-card pre::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid transparent;
+                                          border-radius: 4px; background-clip: padding-box; }
+.slim-card .diff { padding: 8px 0; }
+.slim-card .diff > div { padding: 0 12px; }
+.tool .lines .plus { color: var(--ok); }
+.tool .lines .minus { color: var(--err); }
+.tool i { color: var(--wait); font-style: normal; margin-left: 6px; }
+/* 结果：上面一行灰色小字「结果 · N 行」（出错红字），不画小三角，照旧点它收起展开；
+   下面的块和命令块一样是浅底圆角，左边多一道两头圆的状态色竖条，不看标题也分得出哪块是结果、成没成功 */
+.result { margin-top: 8px; }
+.result > summary { padding-left: 2px; font-size: 11px; color: var(--muted); }
+.result > summary::before, .result[open] > summary::before { content: none; }
+.slim-card.err .result > summary { color: var(--err); }
+.res-text { position: relative; margin-top: 4px; }
+.res-text::before { content: ""; position: absolute; z-index: 1; left: 8px; top: 9px; bottom: 9px; width: 3px; border-radius: 999px;
+                    background: var(--tone); }
+.res-text > pre { margin: 0; padding-left: 20px; }
+/* 工具结果里的图：一张一行折叠条，点开才取图（tool-card.js 的 ResultShots） */
+.shots { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.shot > summary { color: var(--muted); cursor: pointer; }
+.shot img { display: block; max-width: 100%; margin-top: 4px; border: 1px solid var(--line); border-radius: 6px; }
+.shot-err { color: var(--err); }
+.diff > div { min-height: 1.5em; }
+.diff .d\+ { background: var(--add); }
+.diff .d- { background: var(--del); }
+.todos li.completed { text-decoration: line-through; color: var(--muted); }
+.todos li.in_progress { font-weight: 600; }
+

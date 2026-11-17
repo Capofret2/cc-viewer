@@ -4,7 +4,7 @@ import { api, fileName, touch, store, say, fail, who, me, persistRef, persistRea
 import { setXxlb } from './xxlb.js';
 import { setTagColors, tagColors } from './tag-color.js';
 import { setRates, spentPoints, yuan } from './points.js';
-import { siteNames } from './acct-tag.js';
+import { noteSites } from './acct-tag.js';
 import { withTab } from './tabs.js';
 
 export function useSessions({ tabs, current, select, openTab, readonly, newFresh, promote, personaOf, rememberPersona, confirmPersona, shownModel }) {
@@ -13,7 +13,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // 本组账号（不能用的号带 banned 和原因）和服务器启动时定的默认账号，只读模式下都是空的
   const accounts = ref([]);
   // sharedHome：共用环境运行 Claude 的那个用户的家目录（服务器 /api/environments 给，旧后端没有）
-  const environments = reactive({ enabled: false, ready: false, environment: null, sharedHome: '', accounts: [], busy: false, error: '' });
+  const environments = reactive({ enabled: false, ready: false, environment: null, sharedHome: '', userHome: '', accounts: [], busy: false, error: '' });
   async function loadEnvironments() {
     try { Object.assign(environments, await api('/api/environments'), { error: '' }); }
     catch (e) { environments.error = e.message; }
@@ -40,8 +40,10 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   const onlyPrivate = () => !!environments.environment && (!!me.newUser || !feature('shared'));
   const envNotReady = () => (environments.busy ? '您的工作环境正在准备，请稍候'
     : `您的工作环境尚未就绪${environments.error ? `：${environments.error}` : ''}`);
-  // 这个环境的家目录（绝对路径），新会话页工作区那颗药丸照它填；取不到（旧后端、环境信息还没到）是空的，照旧用 ~
-  const homeOf = kind => (kind === 'private' ? environments.environment?.home : environments.sharedHome) || '';
+  // 这个环境的家目录（绝对路径），新会话页工作区那颗药丸照它填；取不到（旧后端、环境信息还没到）是空的，照旧用 ~。
+  // 实例开了每人一个工作目录时（服务器给 userHome，见 server.user_dir），共用环境填这个人自己的目录：
+  // Claude Code 的自动记忆按工作目录分，大家都在家目录里开会话，记忆就全混在一份里
+  const homeOf = kind => (kind === 'private' ? environments.environment?.home : environments.userHome || environments.sharedHome) || '';
   function changeEnvironment(tab, kind) {
     if (tab.busy) return;
     tab.environment = kind;
@@ -60,9 +62,10 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
     }
     changeEnvironment(tab, kind);
   }
-  // 环境信息比新会话标签页晚到时，标签页先填了 ~：还没动过的换成家目录的绝对路径
-  watch(() => [environments.sharedHome, environments.environment?.home], () => {
-    for (const t of tabs.value) if (t.fresh && !t.busy && t.cwd === '~' && homeOf(t.environment)) t.cwd = homeOf(t.environment);
+  // 环境信息比新会话标签页晚到时，标签页先填了 ~（或上次记下的共用家目录）：还没动过的换成家目录的绝对路径（开了每人一个目录就是自己的目录）
+  watch(() => [environments.sharedHome, environments.userHome, environments.environment?.home], () => {
+    for (const t of tabs.value) if (t.fresh && !t.busy && homeOf(t.environment)
+      && (t.cwd === '~' || (t.environment !== 'private' && t.cwd === environments.sharedHome))) t.cwd = homeOf(t.environment);
   });
   const defaultAccount = ref('');
   // 权限模式的选项和默认值：新会话标签页还没有会话，看板上的权限下拉从这里拿
@@ -109,7 +112,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       picker.root = c.root;
       readonly.value = c.readonly !== false;
       accounts.value = c.accounts || [];
-      for (const a of accounts.value) if (a.relay && a.api) siteNames[a.name] = a.api;   // 中转站号的标签写站名（acct-tag.js）
+      noteSites(accounts.value);   // 中转站号的标签写站名（acct-tag.js）
       defaultAccount.value = c.account || '';
       modeList.value = c.modes || [];
       defaultMode.value = c.defaultMode || '';
@@ -158,7 +161,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       if (accounts.value.some(a => a.banned) && !next.some(a => a.banned)) els.push(...document.querySelectorAll('.acct-dead, .acct-unavailable'));
       if (fold && els.length) await Promise.all(els.map(el => new Promise(done => fold(el, done))));
       accounts.value = next;
-      for (const a of accounts.value) if (a.relay && a.api) siteNames[a.name] = a.api;
+      noteSites(accounts.value);
       defaultAccount.value = c.account || '';
       arrived.value = new Set(next.filter(a => was.get(a.name) !== a.banned).map(a => a.name));
       setTimeout(() => { arrived.value = new Set(); }, 1000);
@@ -1367,8 +1370,10 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
     // 新用户（和关了共用环境的人）只有独立环境；还没建好时先填共用，建好了由上面的 watch 换过去，没建好发不了话
     const environment = (onlyPrivate() || p.environment === 'private') && environments.environment ? 'private' : 'shared';
     const here = store.get(freshTagsKey(), null);
-    // 上次的工作区只在环境和上次一样时填回去（另一个环境的路径多半进不去）；上次就是家目录（~）的写成绝对路径
-    const last = p.environment === environment && p.cwd && p.cwd !== '~' ? p.cwd : '';
+    // 上次的工作区只在环境和上次一样时填回去（另一个环境的路径多半进不去）；上次就是家目录（~）的写成绝对路径。
+    // 开了每人一个工作目录（userHome）时，上次停在共用家目录也当没选过，填自己的目录
+    const shareHome = environment === 'shared' && environments.userHome ? environments.sharedHome : '';
+    const last = p.environment === environment && p.cwd && p.cwd !== '~' && p.cwd !== shareHome ? p.cwd : '';
     return { environment, cwd: last || homeOf(environment) || '~', tags: [...(Array.isArray(here) ? here : p.tags || [])], visible: owner ? [] : null };
   }
   // blank：要往输入框里写话（设备页「让 Claude 帮我看看」），只复用草稿是空的，免得盖掉人写了一半的话

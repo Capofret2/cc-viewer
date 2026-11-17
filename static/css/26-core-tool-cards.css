@@ -1,0 +1,97 @@
+/* 【样式分册】工具调用的细条和点开的卡片、表格、长串断行、代码块复制按钮（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 工具调用（tool-card.js）：一行淡淡的灰字细条，字小一号、上下很窄，左边一道两头圆的状态色竖条（正常绿、在跑黄、出错红），
+   点那一行或眼睛就点开：细条原地不动（以前会往下挪一点，用户反馈不要），下面直接接一张圆角卡片
+   （用户反馈卡片不再保持直角），竖条跟着从细条一路延到卡片底；外层从细条高平滑长高，把后面的内容推开。
+   再点一下收起（脚本见 tool-card.js 的 toggle） */
+.tool-wrap { --eye-w: 34px; --tone: var(--ok); --tint: var(--tint-ok);
+             --lift-ease: cubic-bezier(0.65, 0, 0.35, 1); --lift-ms: 0.24s; --strip-h: calc(2px + 12px * 1.6);
+             position: relative; width: 100%; max-width: 85%; }
+.tool-wrap.wait { --tone: var(--wait); --tint: var(--tint-wait); }
+.tool-wrap.err { --tone: var(--err); --tint: var(--tint-err); }
+/* 状态色竖条：圆角取一半宽度以上，两头是整的半圆（引用块那道只有 3px 圆角，端头看着是方的）。
+   收着时只占细条那一行，上下各让 2px；点开时底端跟着外层长到卡片底。
+   挨着的几条细条各是各的一段，中间隔开一点，不连成一条 */
+.tool-wrap::before { content: ""; position: absolute; z-index: 2; left: 0; top: 2px; bottom: 2px; width: 3px; border-radius: 999px;
+                     background: var(--tone); transition: background-color var(--lift-ms) var(--lift-ease); }
+/* 上下左右的透明边框也算在细条高度里（--strip-h 里的 2px）；左边透明的那 3px 是竖条的位置，字离竖条 14px，和下面卡片里的内容左边对齐；
+   右边留出眼睛那一列 */
+.tool { position: relative; z-index: 1; font-size: 12px; color: var(--muted);
+        padding: 0 var(--eye-w) 0 14px; border: 1px solid transparent; border-left-width: 3px; }
+.tool b { font-weight: 500; }
+.tool .ticon { width: 13px; height: 13px; stroke: var(--tone); }
+/* 描述放不下时：收起的命令行工具最多写三行，其他工具一行；点开时写全（收回途中 .sinking 先缩回去，外层才缩得到收起的高度）。
+   折行时工具名和描述是同一段字（.tline），第二行起从工具名的左边接着写，只让出图标那一格；
+   图标停在第一行，往下挪半行高和字的差，和第一行字居中。平时 .tline 不占位 */
+.tline { display: contents; }
+.tool-wrap:is(.bash, .open:not(.sinking)) > .tool > summary { align-items: flex-start; white-space: normal; }
+.tool-wrap:is(.bash, .open:not(.sinking)) > .tool > summary .ticon { margin-top: calc((1em * var(--lh) - 13px) / 2); }
+.tool-wrap:is(.bash, .open:not(.sinking)) > .tool > summary .tline {
+  display: block; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* 工具名和描述之间：平时是弹性布局的 5px 间隔，写成一段时没有间隔了，用同样 5px 的外边距补上。
+   以前中间是个空格，空格比 5px 窄，点开时描述会往左跳一下，所以模板里不留空格 */
+.tool-wrap:is(.bash, .open:not(.sinking)) > .tool > summary .tline > b { margin-right: 5px; }
+.tool-wrap.bash:not(.open:not(.sinking)) > .tool > summary .tline {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.tool-wrap > .peek-btn { height: var(--strip-h); }
+.tool-wrap.open > .peek-btn { color: var(--me-strong); }
+/* 点开后的卡片：白底大圆角、不描边（简洁模式的卡片一律这样），左边让出竖条和 4px 空隙，右边一直伸到眼睛底下
+   （以前让出眼睛那一列，好顺着眼睛往下悬停；悬停浮起删了以后用不着，用户反馈加宽）。
+   内容到卡片四边一样远：四边都是 10px；内容左边（7 + 10px）和细条的字对齐 */
+.slim-card { position: relative; z-index: 0; font-size: 12px; padding: 10px; margin-left: 7px;
+             background: var(--panel); border-radius: 12px; }
+/* 代码块自带 6px 上外边距，在这里会让细条到内容多出 6px，去掉 */
+.slim-card > :first-child { margin-top: 0; }
+.slim-card > :last-child { margin-bottom: 0; }   /* 待办列表这类 ul 带浏览器默认的下外边距 */
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+/* 表格：不画格子线，整张垫浅底、表头再深一层，行和行之间一道淡线；整张大圆角。
+   表格自己横向滚，不把气泡撑破（手机上尤其明显），圆角照样裁得住 */
+.md table { display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 0.6em 0;
+            border-collapse: separate; border-spacing: 0; border-radius: 12px; background: var(--fill); scrollbar-width: thin; }
+.md :is(th, td) { border: none; padding: 7px 14px; text-align: left; }
+.md th { background: var(--fill); font-weight: 600; }
+.md tr + tr > td { border-top: 1px solid var(--line); }
+.md table::-webkit-scrollbar { height: 8px; }
+.md table::-webkit-scrollbar-track { background: transparent; }
+.md table::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid transparent;
+                                     border-radius: 4px; background-clip: padding-box; }
+.md code:not(pre code) { background: var(--code); padding: 0 4px; border-radius: 4px; }
+/* 长路径、长命令、长链接这种断不开的串：放不下就硬断。
+   不然它会把气泡一路撑破，整条对话区都能横着滑，右边却什么都没有 */
+.md code:not(pre code), .md a, .line code { overflow-wrap: anywhere; }
+/* 正文里没有代码标记的超长串（长变量名、长 URL）也一样：宁可硬断也不许把气泡撑破 */
+.md, .bubble, .line { overflow-wrap: break-word; }
+.md .math { overflow-x: auto; overflow-y: hidden; }
+.md .katex { font-size: 1.1em; }
+
+details { width: 100%; }
+summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+summary::before { content: "▸ "; color: var(--muted); }
+details[open] > summary::before { content: "▾ "; }
+.thinking { color: var(--muted); font-size: 13px; }
+.thinking .md { padding: 4px 0 4px 14px; border-left: 2px solid var(--line); }
+
+/* 细条那一行横排：工具图标、工具名、说明依次往后，行数统计靠右；再往右留出眼睛那一列 */
+.tool > summary { display: flex; align-items: center; gap: 5px; }
+.tool > summary b { flex: none; }
+.tool > summary::before { content: none; }   /* 左边已经有工具图标了，不用再画三角 */
+.tool .head { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+/* 排在标题行最后，也就是眼睛左边。行高和细条那一行（12px 字）一样：收着时这一行上下居中、点开后顶端对齐（好让描述折行），
+   小字矮一截的话点开时会往上跳 */
+.tool .lines { order: 9; flex: none; margin-left: 12px; line-height: calc(12px * var(--lh)); }
+/* 工具名左边的小图标：扫一眼就知道这轮在干嘛 */
+/* 画布裁到内容区再放大：不然同样的尺寸，看着会比右边那只眼睛小一圈 */
+.ticon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--muted);
+         stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 代码块右上角的复制按钮：pre 自己会滚，所以按钮挂在外面套的那层上。示意图切换图和源码的按钮长得一样 */
+.pre-wrap { position: relative; }
+/* 白色小药丸、一点浮起的阴影，不描边；复制好了变成主题色的实心药丸、白字 */
+.code-copy, .viz-flip { position: absolute; top: 8px; right: 8px; z-index: 2;
+                        font-size: 11px; line-height: 1.6; padding: 1px 10px; border-radius: 999px;
+                        color: var(--muted); background: var(--panel); border: 1px solid transparent; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+                        opacity: 0; transition: opacity 0.15s; }
+.pre-wrap:hover .code-copy, .viz:hover > .viz-flip, .code-copy:focus-visible, .viz-flip:focus-visible { opacity: 0.9; }
+.code-copy:hover, .viz-flip:hover { opacity: 1; color: var(--me-strong); border-color: transparent; }
+.code-copy.done { opacity: 1; color: #fff; background: var(--me-strong); }
+@media (hover: none) { .code-copy, .viz-flip { opacity: 0.75; } }   /* 手机上没有悬停，直接露出来 */
+

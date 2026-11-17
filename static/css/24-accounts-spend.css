@@ -1,0 +1,48 @@
+/* 【样式分册】气泡上的花费、对位色、峰谷、花费分项卡片（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 点数：气泡头部这次请求花了 5 小时额度的百分之几、各处会话标题前这个会话一共花了多少，主题色、常驻；
+   不加粗，颜色就够分辨 */
+.pts { color: var(--accent); font-weight: normal; margin-right: 0.35em; }
+/* 限量号花的用对位色；会话一共花的两种都有时写成「免费 + 限量」，中间的加号用淡色 */
+.pts.paid { color: var(--paid); }
+.pts.blue { color: var(--reserved); }   /* 限量号花的里由预定付掉、不再扣钱的那份（和额度血条上周预定的深蓝同色） */
+/* DeepSeek 的峰 / 谷：在花费左边的灰字，和「这次请求」一样平时藏着，点到气泡摊开 */
+.bubble .pts-note { display: none; margin: 0 0.4em 0 0; font-size: 0.9em; color: var(--muted); }
+.bubble.ai .pts-note.shown { display: inline; }
+.pts.plus { color: var(--muted); font-weight: normal; }
+/* 花费的分项卡片（points.js 的 vSplit、SplitPop，index.html 底下的 <split-pop>）：界面上的花费只写实扣的一个数，
+   照常扣钱、预定付掉、免掉的各多少，还有气泡的用量、账号浮在这张小卡片里；以数字为中心、浮在它上面，上面放不下时放到下面。
+   定位用 translate（不占 transform），出现、收起的动画只动 scale、transform 和透明度，两边不打架；
+   开着时挪到别的花费，left / top 滑过去；尺寸的过渡由脚本做（SplitPop.measure），这里 overflow: hidden 免得过渡途中内容露出来 */
+.split-pop { position: fixed; z-index: 60; translate: -50% -100%; transform-origin: 50% 100%; box-sizing: border-box;
+             width: max-content; min-width: 180px; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px; overflow: hidden;
+             background: var(--panel); color: var(--text); border-radius: 12px; box-shadow: var(--float-shadow), 0 0 0 1px var(--line);
+             font-size: 12px; line-height: 1.55; pointer-events: none;
+             transition: left 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.split-pop.below { translate: -50% 0; transform-origin: 50% 0; }
+.sp-enter-active { transition: opacity 0.16s ease-out, scale 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sp-leave-active { transition: opacity 0.12s ease-in, scale 0.12s ease-in, transform 0.12s ease-in; }
+.sp-enter-from, .sp-leave-to { opacity: 0; scale: 0.94; transform: translateY(4px); }
+.split-pop.below:is(.sp-enter-from, .sp-leave-to) { transform: translateY(-4px); }
+/* 换了内容：新内容淡入（换一把 key 重新挂上，见 SplitPop 的 ver） */
+.sp-body { display: grid; grid-template-columns: auto auto auto; column-gap: 12px; row-gap: 1px; align-items: baseline;
+           animation: sp-swap 0.18s ease-out; }
+@keyframes sp-swap { from { opacity: 0; } }
+.sp-k { white-space: nowrap; }
+.sp-wide { grid-column: 1 / 3; }   /* 扣费那几行没有 token 数，名目占前两列 */
+.sp-n, .sp-v { font-family: var(--mono); text-align: right; white-space: nowrap; }
+.sp-n { color: var(--muted); }
+.sp-v { padding-left: 4px; }
+.sp-pay { color: var(--accent); }   /* 真正扣了钱的那几项用主题色，和界面上写出来的那个数同色 */
+.sp-dim { color: var(--muted); }
+/* 没扣钱的金额（全价、免掉的、用量各项）：名目灰，数字的有效数字用正文色、前面的零照旧灰（.pts-zero），
+   有效数字一眼就出来；扣了钱的才是主题色。整个数都灰的话零和有效数字混成一片 */
+.sp-v.sp-dim { color: var(--text); }
+.sp-title { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.sp-line { grid-column: 1 / -1; }
+/* 出错说明往往很长：不拿它撑宽卡片（contain: inline-size 不算进内容宽），按上面几段的宽度折行 */
+.sp-note { color: var(--warn-o); contain: inline-size; }
+.sp-hr { grid-column: 1 / -1; height: 1px; margin: 5px 0; background: var(--line); }
+@media (prefers-reduced-motion: reduce) { .split-pop, .sp-enter-active, .sp-leave-active { transition: none; } .sp-body { animation: none; } }
+.bubble small > .pts { margin-right: 0; }
+.bubble .use .pts { margin: 0 0 0 0.3em; }   /* 悬停的四个数里，跟在 token 数后面的那一项的点数 */
+.bubble img { max-width: 100%; border-radius: 6px; }

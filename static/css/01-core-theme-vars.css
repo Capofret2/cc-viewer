@@ -1,0 +1,27 @@
+/* 【样式分册】根上的颜色、尺寸变量（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+:root {
+  --bg: #faf9f9; --panel: #fff; --text: #1f2328; --muted: #6b7280; --line: #e3e5e8;
+  --me: #d9f2e3; --ai: #fff; --accent: var(--me-strong); --ok: #2e9e5b; --err: #d0453a; --wait: #c79a1e;
+  --add: #e6f6ea; --del: #fbe9e9; --code: #f2f3f5;
+  --me-strong: #3b915d;  /* 用户气泡同色相的深色版，给细线、小三角这类要看得清的地方用 */
+  --paid: #c9453b;       /* 限量号花的点数：主题色的对位色，各主题各配一个（见下面主题色那段） */
+  --float-shadow: 0 6px 14px -8px rgb(0 0 0 / 0.28);  /* 浮起来的东西底下那一点羽化阴影 */
+  --tint-ok: #e9f7ee; --tint-err: #fdeceb; --tint-wait: #fbf3dd;  /* 展开的工具卡片底部那层淡色 */
+  --warn-y: #a67c00; --warn-o: #e0620d; --warn-r: #d0453a;  /* 看板上用量提醒的字色（.warn-y 那几条） */
+  --reserved: #2f6fd0;   /* 由预定付掉的花费（.pts.blue），和额度血条上周预定的深蓝一样 */
+  --lh: 1.6;   /* 正文的行高系数：各处继承的都是这个倍数，再乘自己的字号（按字形居中那段要用它算原来的行高） */
+  /* 简洁模式的实心浅底（代替细框线）：正文色压得很淡、半透明，白底灰底上都看得出一块，深色模式下自动变成浅一点的那块；-hi 是指上去的 */
+  --fill: color-mix(in srgb, var(--text) 5.5%, transparent); --fill-hi: color-mix(in srgb, var(--text) 9.5%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181b; --panel: #1f2125; --text: #e6e6e6; --muted: #9aa0a8; --line: #33363c;
+    --me: #24473a; --ai: #25272c; --add: #1f3a28; --del: #45252a; --code: #2a2d33;
+    --me-strong: #6bbd89;
+    --paid: #ec7b6e;
+    --float-shadow: 0 6px 14px -8px rgb(0 0 0 / 0.7);
+    --tint-ok: #1e3428; --tint-err: #3b2426; --tint-wait: #37301f;
+    --warn-y: #e3be3c; --warn-o: #f58a3c; --warn-r: #ef6b5f;
+    --reserved: #6ea6ec;
+  }
+}

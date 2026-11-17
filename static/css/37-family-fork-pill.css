@@ -1,0 +1,87 @@
+/* 【样式分册】左上角的分身药丸和它的卡片、返回主会话（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 左上角的分身药丸（index.html 的 .fam，sessions.js 的 family）：挨在侧边栏按钮右边，和那几颗 40px 的圆按钮一样高，两头半圆同它们的圆角。
+   底色和那几颗圆按钮对齐：没压到正文时没有底、悬停时垫 --hover-fill；压到正文时（html.bar-over）垫一片页面同色的底，
+   悬停和展开时深 8%，往下滑了淡入一圈极细的边（见「上看板」那段 .bar-head .icon-btn）。
+   药丸里是分叉图标、一共几个、状态点；卡片和右键菜单一个样子（大圆角、白卡片、两层投影），一行一颗药丸：状态点、名字、分身还是子会话、多久前动过。
+   手机上卡片铺满左右、贴着顶上按钮那一行下面 */
+/* 离场的药丸按它钉位置（sessions.js 的 famPin）。min-height 和药丸一样高：最后一颗钉成 absolute 以后这层没了高度，
+   在看板里上下居中就往下挪半颗，药丸跟着往下闪一下再淡出 */
+.bar-head .fam { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; }
+.bar-head .fam:empty { display: none; }
+.fam-kids { position: relative; display: flex; min-width: 0; }
+.fam-pill { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 13px;
+            border: none; border-radius: 999px; background: none; color: var(--text);
+            font-size: 13px; white-space: nowrap; box-shadow: inset 0 0 0 var(--hair-w) transparent; transition: background-color 0.15s, box-shadow 0.2s; }
+/* 悬停只给有鼠标的设备：手机上点过以后 :hover 一直挂着，收起卡片后药丸还是灰的。
+   展开着也不铺灰 */
+@media (hover: hover) { .fam-pill:hover { background: var(--hover-fill); } }
+html.bar-over .fam-pill { background: var(--bg); }
+@media (hover: hover) { html.bar-over .fam-pill:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); } }
+html.bar-over.log-away-top .fam-pill { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.fam-pill span { overflow: hidden; text-overflow: ellipsis; }
+/* 字按字形居中：按行框居中时汉字偏上，一台手机上约 0.75px、测试浏览器里 2px（按墨迹量）。
+   不用 text-box 裁行框：字的盒子裁到大写字母那么高，上面的 overflow: hidden（截省略号要它）就把汉字上下切掉了。
+   glyph.js 按这台设备的字体量出偏差，一侧补两倍的内边距（--glyph-pill-pt / -pb），药丸照旧上下居中摆这个盒子，字就挪回中心 */
+.fam-pill span { padding-top: var(--glyph-pill-pt, 0px); padding-bottom: var(--glyph-pill-pb, 0px); }
+.fam-pill svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round;
+                stroke-linejoin: round; }
+.fam-n { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.fam-sq { align-self: flex-start; margin: 8px 0 0 -6px; color: var(--muted); font-family: var(--mono); font-size: 9.5px; line-height: 1; }   /* 孙会话药丸图标右上角的 2 */
+.fam-pill .kid-dot { margin-left: 2px; }
+/* 返回主会话：40px 的圆（和侧边栏、新建、「⋯」几颗圆按钮一样大），只有箭头（左右各 13px + 14px 的箭头） */
+.fam-back { flex: none; gap: 0; padding: 0 13px; }
+.fam-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; flex-direction: column; gap: 2px;
+           width: max-content; min-width: 240px; max-width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 420px); overflow-y: auto;
+           padding: 8px; border-radius: 18px; background: var(--panel);
+           box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); transform-origin: 24px top; }
+.fam-row { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px 0 12px; border: none; border-radius: 999px;
+           background: none; color: var(--text); font-size: 13.5px; text-align: left; transition: background-color 0.15s; }
+.fam-row:hover { background: var(--hover-fill); }
+/* 名字和它后面的分叉图标、个数一格（index.html 的 fam-line）：名字长了先截名字，图标个数紧跟在名字后面 */
+.fam-line { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.fam-line .side-kids { flex: none; }
+.fam-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 0.6s ease; }
+.fam-name.cold { color: color-mix(in srgb, var(--muted) 70%, var(--bg)); }   /* 冷了的，同侧边栏 */
+.fam-row .fam-kind, .fam-row .fam-ctx, .fam-row .fam-cost, .fam-row .fam-time, .fam-row .side-kids { transition: opacity 0.6s ease; }
+.fam-row.cold-row .fam-kind, .fam-row.cold-row .fam-ctx, .fam-row.cold-row .fam-cost, .fam-row.cold-row .fam-time, .fam-row.cold-row .side-kids { opacity: 0.55; }
+/* 冷了的折在这一行后面（index.html 的 fam-cold-head）：横跨整张表，小箭头加一行小字 */
+.fam-row.fam-cold-head { display: flex; grid-column: 1 / -1; gap: 6px; height: 32px; color: var(--muted); font-size: 12.5px; }
+.fam-cold-head .side-grp-arrow.open { transform: rotate(90deg); }
+.fam-kind { flex: none; min-width: 3em; text-align: center; padding: 0 6px; border-radius: 8px; background: var(--hover-fill); color: var(--muted); font-size: 11px; line-height: 16px; }
+.fam-time { flex: none; min-width: 24px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* 上下文、花费两列：等宽字体、靠右；花费的着色同对话里那列（.pts，前面的零灰） */
+.fam-ctx, .fam-cost { flex: none; text-align: right; font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.fam-ctx { min-width: 5ch; color: var(--muted); }   /* 不认 subgrid 的旧浏览器：按最长的「1000k」「123.456¥」留定宽对齐 */
+.fam-cost { min-width: 8ch; }
+.fam-cost .pts { margin-right: 0; }
+.fam-err { margin: 0; padding: 4px 12px 6px; color: var(--err); font-size: 12px; line-height: 1.5; white-space: normal; }
+/* 卡片是一张表：每行借卡片的列（subgrid），每列一样宽、宽度就是这一列里最长的那个，几行上下对齐，也不按最长的可能值多留空白
+   （定宽时花费列平常只有「0.031¥」却留了八个字宽，和别的列隔得偏开）。种类那格跟着拉成一样宽 */
+@supports (grid-template-columns: subgrid) {
+  .fam-pop { display: grid; grid-template-columns: auto minmax(0, 1fr) repeat(4, auto); column-gap: 8px; row-gap: 2px; align-content: start; }
+  .fam-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+  .fam-err { grid-column: 1 / -1; }
+  .fam-ctx, .fam-cost, .fam-kind { min-width: 0; }
+}
+@media (max-width: 760px) {
+  .fam-pop { position: fixed; top: 60px; left: 12px; right: 12px; width: auto; min-width: 0; max-width: none; }
+}
+.fam-pill-enter-active, .fam-pill-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.fam-pill-enter-from, .fam-pill-leave-to { opacity: 0; transform: scale(0.92); }
+.fam-num-enter-active, .fam-num-leave-active { transition: opacity 0.12s ease; }
+.fam-num-enter-from, .fam-num-leave-to { opacity: 0; }
+.fam-pop-enter-active { transition: opacity 0.18s ease-out, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.15); }
+.fam-pop-leave-active { transition: opacity 0.14s ease-in, transform 0.14s ease-in; }
+.fam-pop-enter-from, .fam-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
+.fam-row-enter-active, .fam-row-leave-active { transition: opacity 0.18s ease; }
+.fam-row-enter-from, .fam-row-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .fam-pill, .fam-pill-enter-active, .fam-pill-leave-active, .fam-num-enter-active, .fam-num-leave-active,
+  .fam-pop-enter-active, .fam-pop-leave-active, .fam-row-enter-active, .fam-row-leave-active { transition: none; }
+}
+/* 标签页栏让开它：头像那颗按钮右边到 49px，再空 9px */
+.tabbar.me-gap { padding-left: 58px; }
+/* 让开以后标签页照旧按整个窗口宽度居中，不按让剩下的那段居中：右端补一块和左边多出来的一样宽的空位
+   （58px − 原来的 6px = 52px），两边一样宽，正中就是窗口正中。放不下时这块先缩没（收缩权重很大），标签页能滚动的宽度和原来一样。
+   栏里各项之间有 4px 间距（.tabbar 的 gap），这块也会多吃一份，负的左外边距把它抵掉 */
+.tabbar.me-gap::after { content: ""; flex: 0 1000 52px; min-width: 0; margin-left: -4px; }

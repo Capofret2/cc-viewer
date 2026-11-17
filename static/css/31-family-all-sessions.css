@@ -1,0 +1,63 @@
+/* 【样式分册】全部会话总览的分组、排序、归档（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 全部会话总览 */
+.overview { width: 94vw; height: 90vh; }
+.overview > header { display: flex; align-items: center; gap: 8px; }
+.overview > header strong { margin-right: auto; }
+/* 工作区标题里的「在这里新建」：标题是粗体，按钮别跟着粗，和右上角的刷新、关闭一样 */
+.overview h3 button { font-weight: normal; }
+/* 全部会话的分组、排序，用户管理、余额看板里的「最近多少分钟」和排序也长这样 */
+.ov-ctrl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.ov-ctrl label { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.ov-ctrl .ui-select { font: inherit; color: var(--text); }
+/* 分钟数最多五位（上限 43200）；带 list 的数字框右边还挤着上下箭头和快捷选项的下拉箭头，按字宽再留出这两样的位置 */
+.ov-ctrl input { width: calc(5ch + 44px); font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
+.ov-ctrl .switch { align-self: center; align-items: center; }
+.ov-ctrl .switch input { width: 0; }
+/* 最近 N 分钟的用量：卡片、组标题、用户管理里都是淡色小字，点数本身照常是主题色和对位色 */
+.recent-pts { color: var(--muted); font-weight: normal; }
+/* 不按目录分组时：组名是所属用户或「全部会话」，不是路径；卡片上写工作区的末一段 */
+.group h3 .group-name { font-weight: 700; }
+.groups { flex: 1; overflow-y: auto; padding-right: 4px; }
+.group h3 { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 8px; font-size: 14px; }
+.group h3 code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.card { display: flex; flex-direction: column; gap: 6px; min-height: 72px;
+        padding: 10px 12px; border-radius: 8px; text-align: left; cursor: pointer; }
+/* 标题顶着上边，标签（没有标签就是时间）连同后面的时间一起贴底：同一行卡片被拉成一样高时，
+   标签和时间都左右对齐，不会因为标题一行两行而在中间剩下的空里高低不齐 */
+.card > :nth-child(2) { margin-top: auto; }
+.card.on { border-color: var(--accent); }
+/* 「已归档」那组：卡片打不开，不是按钮，照着按钮的边框底色画，虚线框、字淡一点；谁什么时候归档的和「取消归档」排一行 */
+.archived .card { background: var(--panel); border: 1px dashed var(--line); cursor: default; color: var(--muted); }
+.card-gone { display: flex; align-items: center; gap: 8px; }
+.card-gone .mini { color: var(--text); }
+/* 动画：整组出现、消失淡入淡出；取消归档的卡片缩小淡出，离场时钉在原位（sessions.js 的 pinLeave，网格里不钉就跳到左上角），
+   其余的滑过去补位；回到工作区的那张淡入、描一圈主题色再退掉（.card.back） */
+.archived .cards { position: relative; }
+.arch-group-enter-active, .arch-group-leave-active { transition: opacity .25s ease, transform .25s ease; }
+.arch-group-enter-from, .arch-group-leave-to { opacity: 0; transform: translateY(6px); }
+.arch-card-enter-active, .arch-card-leave-active { transition: opacity .2s ease, transform .2s ease; }
+.arch-card-enter-from, .arch-card-leave-to { opacity: 0; transform: scale(.94); }
+.arch-card-move { transition: transform .3s cubic-bezier(0.3, 1.18, 0.5, 1); }
+.card.back { animation: card-back 1.2s ease-out; }
+@keyframes card-back {
+  0% { opacity: 0; transform: scale(.96); box-shadow: 0 0 0 2px var(--accent); }
+  30% { opacity: 1; transform: none; box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .arch-group-enter-active, .arch-group-leave-active, .arch-card-enter-active, .arch-card-leave-active, .arch-card-move { transition: none; }
+  .card.back { animation: none; }
+}
+/* 工作区卡片下面的「展开其余 N 个 / 收起」：主题色浅底的整宽按钮，带一个上下翻的小箭头，一眼看得出能点 */
+.group-more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; margin-top: 8px;
+              padding: 7px; font-size: 13px; color: var(--muted); background: none;
+              border: 1px solid transparent; border-radius: 999px; transition: background-color 0.15s; }
+.group-more:hover { border-color: transparent; background: var(--fill); }
+.group-more svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;
+                  stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.group-more.open svg { transform: rotate(180deg); }
+/* 标题最多三行（原来两行）：右上角的消耗最多红、蓝、绿三行，只留两行会把第三行截掉 */
+.card-title { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+              overflow: hidden; word-break: break-all; }
+

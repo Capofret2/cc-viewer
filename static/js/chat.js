@@ -10,6 +10,7 @@ import { phaseLine, phaseStep, STEPS, SRC_CLASS, SRC_TIPS } from './phase.js';
 
 // 权限模式：只影响网页发起的对话，终端里的会话不受影响
 export const MODE_TIPS = {
+  default: '逐项确认需要授权的原生工具操作',
   denyAll: '只能对话，所有工具调用一律拒绝',
   dontAsk: '拒绝所有未预先允许的操作',
   acceptEdits: '自动允许修改文件，命令按设置执行',
@@ -25,6 +26,7 @@ export const MODE_TIPS = {
 // familyTab(tab)：这个标签页的号是哪一家的（claude / gpt / deepseek，服务器 instance.account_family），没给就按 gptTab 分两家
 export function useChat({ current, stickToBottom, readonly, createFrom, pushQuiet, pushEvery = () => 0, gptTab, familyTab, relayTab, personaName }) {
   const familyOf = tab => familyTab?.(tab) || (gptTab?.(tab) ? 'gpt' : 'claude');
+  const nativeTab = tab => tab?.engine === 'acp' || familyOf(tab) === 'antigravity';
   // 中转站号（转 Claude 模型的平台）能选的模型 [{value, label}]，不是中转站是 null（app.js 的 relayOf）
   const relayOf = tab => relayTab?.(tab) || null;
   // 草稿跟着标签走（tab.draft），回复不从这里拿，会照常写进会话记录、推送过来
@@ -585,8 +587,8 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 后两个性价比低，名字后面写明不推荐。GPT 号只能用 GPT 的模型，换成下面那几个（服务器的 instance.GPT_MODELS，第一个是默认）
   const claudeModels = [
     { value: 'claude-opus-5-5', displayName: 'Opus 5.5' },
-    // Fable 5.2 暂按 Opus 5.5 的 3 倍收（points_rates.json），名字后面写明价钱
-    { value: 'claude-fable-5-2', displayName: 'Fable 5.2（3 倍价）' },
+    // Fable 5.2 按 Opus 5.5 的 3.7 倍收（points_rates.json），名字后面写明价钱
+    { value: 'claude-fable-5-2', displayName: 'Fable 5.2（3.7 倍价）' },
     { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5（性价比低，不推荐）' },
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5（性价比低，不推荐）' },
   ];
@@ -618,7 +620,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     return relay ? relayList(relay) : t ? lists[familyOf(t)] || claudeModels : claudeModels;
   });
   // GPT 号、DeepSeek 号上 auto 权限模式用不了（要 Claude 模型审核每个动作），选着 auto 时实际按 dontAsk 跑（服务器 run_mode，快照里的 runMode）
-  const runModeOf = tab => tab.runMode || (tab.webMode === 'auto' && familyOf(tab) !== 'claude' ? 'dontAsk' : tab.webMode);
+  const runModeOf = tab => tab.runMode || (nativeTab(tab) ? tab.webMode : tab.webMode === 'auto' && familyOf(tab) !== 'claude' ? 'dontAsk' : tab.webMode);
   // 这个号能不能用 auto（权限模式下拉里那句说明用）：以前模板写 runModeOf({ ...current, webMode: 'auto', runMode: null })，
   // 展开时把整个标签页读了一遍，整页就跟着草稿变，每打一个字重画两次，改成只看号是哪家的
   const autoFallback = tab => familyOf(tab) !== 'claude';
@@ -723,7 +725,18 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   async function setAccount(account) {
     const tab = current.value;
     if (!tab || account === (tab.nextAccount || tab.account) || accountBusy.value) return;
-    if (tab.fresh) return (tab.account = account);   // 新会话标签页：空的就是按设置走，建会话时一起交给服务器
+    if (tab.fresh) {
+      const wasNative = nativeTab(tab);
+      tab.account = account;
+      if (nativeTab(tab) && !wasNative) {
+        tab.beforeNative = { modes: tab.modes, webMode: tab.webMode, webModel: tab.webModel, webEffort: tab.webEffort };
+        Object.assign(tab, { modes: ['default', 'plan'], webMode: 'default', webModel: null, webEffort: null });
+        say('Antigravity 使用逐项确认；图片、人设卡、分身和定时任务暂未接入。');
+      } else if (wasNative && !nativeTab(tab) && tab.beforeNative) {
+        Object.assign(tab, tab.beforeNative); delete tab.beforeNative;
+      }
+      return;
+    }
     accountBusy.value = true;
     try {
       Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/account`, { method: 'POST', body: { account } })));
@@ -736,6 +749,19 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     accountBusy.value = false;
   }
 
+  const nativeOptionLabel = option => ({ allow_once: '允许这一次', reject_once: '拒绝这一次',
+    allow_always: '始终允许此范围', reject_always: '始终拒绝此范围' }[option.kind] || option.name || option.optionId);
+  async function nativeDecision(tab, permission, option) {
+    if (tab.nativeDecisionBusy) return;
+    tab.nativeDecisionBusy = permission.id;
+    try {
+      const state = await api(`/api/tabs/${tab.id}/native-permission/${permission.id}`,
+        { method: 'POST', body: { option: option.optionId } });
+      Object.assign(tab, state);
+    } catch (e) { fail('工具授权', e); }
+    finally { tab.nativeDecisionBusy = ''; }
+  }
+
   // 状态那一行：卡在链路的哪一段、在等什么、等了多久（写法见 phase.js，每条只说一件事）。
   // 服务器只在阶段变了时才推，秒数由前端每秒往上数
   const tick = ref(Date.now());
@@ -744,7 +770,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 参数又不是流式下发的，长时间没新数据都是常态
   const secs = s => (s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`);
   // 这个会话里回话的是谁：挂了人设卡是卡名（新会话标签页是下拉里选中的那张），没挂时 GPT 号是 GPT、DeepSeek 号是 DeepSeek，都不是就是 fallback
-  const aiName = (tab, fallback = 'Claude') => personaName(tab) || ({ gpt: 'GPT', deepseek: 'DeepSeek', glm: 'GLM' }[familyOf(tab)] || fallback);
+  const aiName = (tab, fallback = 'Claude') => personaName(tab) || ({ gpt: 'GPT', deepseek: 'DeepSeek', glm: 'GLM', antigravity: 'Antigravity' }[familyOf(tab)] || fallback);
   // 简洁模式新会话页输入框里的提示：「向助手提问」「向 GPT 提问」，名字是拉丁字母开头的和「向」之间空一格
   const askHint = tab => { const n = aiName(tab); return `向${/^[\x00-\x7f]/.test(n) ? ' ' : ''}${n}${/^[\x00-\x7f]/.test(n) ? ' ' : ''}提问`; };
   // 新会话页的问候：按此刻的时段问好，后面接用户名；游客（没有名字）和单用户实例默认的「用户」只问好、不写对象
@@ -974,7 +1000,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     composerInput, autoGrow, setComposerH, onEnter, sendChat, setVoiceBusy, handoffChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, atMember, refill, answer, onPaste, onDropFiles, onPickFiles, onPickAny, pickUpload, dropFile, fileSize,
     ctx, reqWarn,
     info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, effortBusy, effortError, setEffort, runModeOf,
-    MODE_TIPS, modeError, modeBusy, setMode, accountError, accountBusy, setAccount,
+    MODE_TIPS, modeError, modeBusy, setMode, accountError, accountBusy, setAccount, nativeTab, nativeDecision, nativeOptionLabel,
     composerHint: touch ? '输入消息…' : 'Enter 发送，Shift+Enter 换行，/ 输入指令',
   };
 }

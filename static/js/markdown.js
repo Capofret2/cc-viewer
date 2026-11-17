@@ -224,7 +224,7 @@ function addCopyButtons(el) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'code-copy';
-    btn.textContent = '复制';
+    btn.setAttribute('aria-label', '复制');
     wrap.appendChild(btn);
   }
 }
@@ -237,12 +237,12 @@ document.addEventListener('click', async e => {
   e.stopPropagation();
   const pre = btn.parentElement.querySelector('pre');
   const ok = await copyText((pre.querySelector('code') || pre).innerText);
-  btn.textContent = ok ? '已复制' : '复制失败';
-  btn.classList.add('done');
+  btn.setAttribute('aria-label', ok ? '已复制' : '复制失败');
+  btn.classList.add(ok ? 'done' : 'fail');
   clearTimeout(btn._t);
   btn._t = setTimeout(() => {
-    btn.textContent = '复制';
-    btn.classList.remove('done');
+    btn.setAttribute('aria-label', '复制');
+    btn.classList.remove('done', 'fail');
   }, 1400);
 });
 

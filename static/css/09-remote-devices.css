@@ -1,0 +1,28 @@
+/* 【样式分册】设备页的列表和展开（remote 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 设备（devices.js）：列表一台一行，点开展开操作和执行记录；添加电脑那页是命令框加竖排的进度 */
+.picker.devices { width: min(640px, 94vw); }
+.dev-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+/* 弹窗不够高（手机上）时整页滚动，里面的命令框、进度不许被压扁成一条线 */
+.dev-body > * { flex-shrink: 0; }
+.dev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.dev-row { border: 1px solid var(--line); border-radius: 10px; }
+.dev-row.open { border-color: var(--accent); }
+.dev-row.pending { border-style: dashed; cursor: pointer; }
+.dev-line { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; }
+.dev-icon { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--bg); color: var(--muted); }
+.dev-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.dev-icon.on { color: var(--ok); }
+.dev-icon.bad { color: var(--err); }
+.dev-icon.paused, .dev-icon.wait { color: var(--wait); }
+.dev-icon.now svg { animation: dev-spin 1s linear infinite; color: var(--accent); }
+@keyframes dev-spin { to { transform: rotate(360deg); } }
+.dev-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dev-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-name { display: flex; align-items: baseline; gap: 8px; }
+.dev-state { font-size: 12px; color: var(--muted); }
+.dev-state::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%;
+                     background: currentColor; vertical-align: 1px; }
+.dev-state.on { color: var(--ok); }
+.dev-state.bad { color: var(--err); }
+.dev-state.paused { color: var(--wait); }
+.dev-caret { flex: none; font-size: 12px; color: var(--me-strong); }

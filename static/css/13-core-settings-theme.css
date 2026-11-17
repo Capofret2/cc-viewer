@@ -1,0 +1,21 @@
+/* 【样式分册】设置里选主题色的小圆点和二次元风格的小人（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 主题色小圆点：外圈是深色版，内芯是气泡底色；选中的描一圈 */
+.swatches { display: flex; gap: 8px; }
+.swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 3px solid var(--me-strong);
+          background: var(--me); cursor: pointer; }
+.swatch.on { outline: 2px solid var(--me-strong); outline-offset: 2px; }
+/* 开着二次元风格界面时主题色那排是小小蓝白（xxlb.js 的 XxlbThemes）：一个 44px，不要圆点的边框和底色，选中的垫这个主题的浅色圆底。
+   选中的那个会动，叠在静止图上面，加载好了静止图才藏起来；画布不接点击，点击归按钮 */
+.swatches:has(> .swatch.xxlb) { gap: 4px; flex-wrap: wrap; }
+.swatch.xxlb { position: relative; width: 44px; height: 44px; border: 0; background: transparent; outline: none;
+               transition: background-color 0.2s ease; }
+.swatch.xxlb.on { background: var(--me); }
+.swatch.xxlb > img, .swatch.xxlb > .xxlb-live2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.swatch.xxlb > .xxlb-live2d { cursor: inherit; pointer-events: none; }
+.swatch.xxlb > .xxlb-live2d.ready + img { visibility: hidden; }
+.swatch[data-theme="green"]  { --me: #d9f2e3; --me-strong: #3b915d; }
+.swatch[data-theme="blue"]   { --me: #d9e8f7; --me-strong: #2f7bc4; }
+.swatch[data-theme="purple"] { --me: #e6ddf7; --me-strong: #7a55c9; }
+.swatch[data-theme="teal"]   { --me: #d5f0ef; --me-strong: #22857f; }
+.swatch[data-theme="pink"]   { --me: #f9dde8; --me-strong: #c2497f; }
+.swatch[data-theme="amber"]  { --me: #fae4d3; --me-strong: #b8672c; }

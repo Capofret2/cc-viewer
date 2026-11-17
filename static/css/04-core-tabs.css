@@ -1,0 +1,27 @@
+/* 【样式分册】标签页药丸、加号和它们的悬停卡片（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 底部标签页（设置里开了才有，位置见后面「底部标签页」那段）：标签页是药丸，上边框不画、只留透明的下边框 */
+/* 标签页连同加号整排居中；放不下时 .tabs 缩到剩下的宽度、自己横着滚，从最左边的标签页开始，不会被居中裁掉左边 */
+.tabbar { order: 2; display: flex; align-items: flex-start; justify-content: center; gap: 4px; border-top: 1px solid transparent; }
+.tabs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; overflow-x: auto; }
+/* 加号：一个和关闭叉号差不多大的 + */
+.tab-new { flex: none; display: flex; align-items: center; border-top: none; }
+.tab-new .plus { color: var(--muted); font-size: 14px; line-height: 1; padding: 0; }
+.tab-new:hover .plus { color: var(--me-strong); }
+/* 加号的说明：悬停立刻出来，挂在页面最外层、按按钮位置摆。加号在屏幕最底下，说明往上冒（app.js 给的 y 是底边）。
+   和小标签卡片一个样子：没有边框的白卡片、同样的两层投影；只有几行字，圆角取小一档 16px。
+   进出的动画见最后 tip-pop 那段 */
+.now-tip { position: fixed; z-index: 60; max-width: 260px; font-size: 12px; line-height: 1.8; padding: 8px 12px;
+           border-radius: 16px; background: var(--panel); box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+           pointer-events: none; transform: translateY(-100%); transform-origin: var(--tip-origin, 24px) calc(100% + 6px); }
+.now-tip b { color: var(--me-strong); margin-right: 6px; }
+/* 标签页的悬停卡片（代替浏览器自带的黑色路径提示）：和加号的说明一个样子，悬停立刻出来，
+   写这个会话的花费、路径、用户最近说的一句话；路径断不开就硬断，最近一句最多三行 */
+.tab-tip { max-width: 360px; line-height: 1.6; }
+.tab-tip > div { overflow-wrap: anywhere; }
+.tab-tip .pts { margin-right: 0; }
+/* 侧边栏里垂直标签页的卡片（.at-side，不能叫 .side，那是侧边栏本身）：app.js 给的 y 是标签页的中线，卡片在它右边上下居中，从左边中点长出来 */
+.tab-tip.at-side { transform: translateY(-50%); transform-origin: -8px 50%; }
+.tab-tip .tt-said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-line; }
+/* 手机上长按标签页弹菜单：不让浏览器选字、弹自己的长按菜单 */
+.tab { display: flex; align-items: center; gap: 6px; max-width: 240px; border-top: none; white-space: nowrap;
+       user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

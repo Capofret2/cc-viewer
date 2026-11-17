@@ -1,0 +1,62 @@
+/* 【样式分册】会话标签的药丸和颜色、选标签（widgets 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 会话标签：主题色浅底的小药丸，侧边栏、卡片上、选标签的地方都长这样 */
+.tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+/* 颜色只由色相 --h 决定（见 tag-color.js），深浅和饱和度在这里统一压低：浅色模式淡底深字，深色模式暗底浅字 */
+/* 色点自己不带色相，跟着所在的标签走，所以缺省值写在用的地方，不直接给 --h 赋值 */
+.tag, .tag-opt, .tag-item.hued, .menu-dot {
+  --tag-bg: hsl(var(--h, 155) 42% 91%); --tag-fg: hsl(var(--h, 155) 32% 33%); --tag-dot: hsl(var(--h, 155) 40% 62%);
+}
+@media (prefers-color-scheme: dark) {
+  .tag, .tag-opt, .tag-item.hued, .menu-dot {
+    --tag-bg: hsl(var(--h, 155) 20% 25%); --tag-fg: hsl(var(--h, 155) 40% 80%); --tag-dot: hsl(var(--h, 155) 35% 60%);
+  }
+}
+.tag { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 9px; white-space: nowrap;
+       background: var(--tag-bg); color: var(--tag-fg); }
+.menu-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px;
+            vertical-align: 1px; background: var(--tag-dot); }
+/* 全部会话：左边一栏标签，右边卡片墙 */
+.overview-body { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.overview-body .groups { min-width: 0; }
+.tag-side { flex: none; width: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+            padding: 8px 8px 8px 0; border-right: 1px solid var(--line); }
+/* 名字和后面的计数字号不一样，按中线对齐，不然计数会贴着上边 */
+.tag-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left;
+            border-color: transparent; background: none; padding: 5px 10px; border-radius: 6px; }
+.tag-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-item:hover { background: var(--code); border-color: transparent; }
+.tag-item.on { background: var(--me); color: var(--me-strong); font-weight: 600; }
+.tag-item.on small { color: var(--me-strong); }
+.tag-item.hued.on { background: var(--tag-bg); color: var(--tag-fg); }
+.tag-item.hued.on small { color: var(--tag-fg); }
+/* 选标签（tag-picker.js）：新建会话里是下拉栏，编辑标签弹窗里直接摊开（inline）。
+   收着时和工作区输入框一样的浅灰药丸、撑满一行，选了的标签画成彩色小药丸放在里面，箭头靠右；开着时边换主题色。
+   点开是大圆角卡片，一个标签一行药丸：彩色圆点、名字、选中的右边打勾，底下新建标签的输入框也是药丸 */
+.tag-picker { position: relative; }
+.tag-trigger { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 4px 12px 4px 14px; overflow: hidden;
+               border: 1px solid transparent; border-radius: 999px; background: var(--fill); transition: border-color 0.15s, background-color 0.15s; }
+.tag-trigger:hover { background: var(--fill-hi); border-color: transparent; }
+.tag-trigger .placeholder { color: var(--muted); font-size: 13.5px; }
+/* 箭头用正文色，和旁边账号下拉框自带的箭头一样深 */
+.tag-trigger svg { flex: none; width: 14px; height: 14px; margin-left: auto; fill: none; stroke: var(--text); stroke-width: 1.5;
+                   stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.tag-picker.open .tag-trigger, .tag-picker.open .tag-trigger:hover { border-color: var(--me-strong); background: var(--panel); }
+.tag-picker.open .tag-trigger svg { transform: rotate(180deg); }
+.tag-panel { display: flex; flex-direction: column; gap: 8px; }
+.tag-picker:not(.inline) .tag-panel {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30; padding: 6px;
+  background: var(--panel); border-radius: 18px; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+}
+.tag-opts { display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow-y: auto; }
+.tag-opt { display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 8px 14px; border: none; border-radius: 999px;
+           background: none; color: var(--text); text-align: left; }
+.tag-opt:hover { background: var(--fill); }
+.tag-opt .menu-dot { margin: 0; }
+.tag-opt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-opt svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--me-strong); stroke-width: 1.8;
+               stroke-linecap: round; stroke-linejoin: round; }
+.tag-panel .empty { margin: 0; padding: 6px 14px; font-size: 13px; text-align: left; }
+.tag-panel input { font: inherit; font-size: 13px; color: inherit; }
+/* 新建标签那一行：编辑标签弹窗里圈叉排在输入框右边 */
+.tag-new { display: flex; align-items: center; gap: 8px; }
+.tag-new input { flex: 1; min-width: 0; }

@@ -1,0 +1,89 @@
+/* 【样式分册】按字形居中、看板外壳、图标按钮、浮起的小卡片、悬停下拉、设置卡片的分组（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 文字和小圆点按字形中心对齐，不靠写死的像素：各字体在行框里偏上偏下不一样（有的电脑上偏下，测试浏览器里偏上）。
+   小圆点在文字那一行里，按基线往上抬：汉字的字身框是基线下 0.12em 到基线上 0.88em，中心在基线上 0.38em 左右，
+   圆点中心放在基线上 0.37em（大写字母的中心约 0.36em，也差不多）。基线和 em 都是当前字体自己的，所有浏览器都认 */
+.tab .name { overflow: hidden; text-overflow: ellipsis; }
+.tab .name > .dot { display: inline-block; margin-right: 6px; vertical-align: calc(0.37em - 4px); }
+/* 认识 text-box 的浏览器里，文字盒子再按字体度量裁成大写字母顶到基线那一段，整行在标签页外形里也按字形居中；
+   上下各补回（行高 − 大写字母高）÷ 2，和原来一行一样高（不认识的浏览器不加，免得标签页无端变高） */
+@supports (text-box: trim-both cap alphabetic) {
+  .tab .name { text-box: trim-both cap alphabetic; padding-block: calc((1lh - 1cap) / 2); }
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+/* 会话文件在：跟着主题色走（不是表示成功的状态色） */
+.dot.live { background: var(--me-strong); }
+.dot.gone { background: var(--err); }
+
+/* 看板：外壳不占位，两半各自成为 #app 的一行，用 order 排开。上看板没有实体，只剩几颗圆按钮浮在对话上面（见后面「上看板」那段）；
+   下看板（账号额度、模型、权限、上下文这些小标签）搬进正在看的会话输入框底下那一排（见后面「小标签那一排」），没有那一排时留在原处。
+   层级要高过刻度尺，下拉卡片才不会被刻度尺盖住 */
+.bar { display: contents; }
+.bar-head, .bar-tools { display: flex; align-items: center; z-index: 20; }
+.bar-head { order: -1; }
+.bar-tools { order: 1; }
+/* 还没打开会话时没有对话区，中间那句提示代替它占满，下看板才待在底下，不会跟着提示停在半中间 */
+#app > .empty.big { flex: 1; }
+.chips, .chip-grp { display: flex; flex: none; gap: 6px; align-items: center; }
+/* 包着下拉的小标签（权限、模型、账号）：外层也得是 flex，不然里头的按钮按文字基线排，底下多出一截，比上下文那个偏下 */
+.chip-grp > .dd { display: flex; }
+.chip.faint { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+
+/* 只有图标的按钮；悬停半秒后在下方淡入说明 */
+.icon-btn { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; position: relative; }
+.icon-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5;
+                stroke-linecap: round; }
+
+/* 浮起来的小卡片都长一个样：面板底色、一圈细边框、底下一点羽化阴影。
+   下拉面板、刻度尺预览共用这一套，各自只改圆角和阴影的浓淡。
+   以前按钮还有停 0.5 秒冒出来的小字说明（data-tip），用户反馈不是要的、删掉了，界面上也不用浏览器自带的 title 提示；
+   悬停要看东西就做成立刻弹出的卡片（标签页的悬停卡片、小标签的卡片） */
+.dd-panel, .mm-preview {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--float-shadow);
+}
+
+/* 图标按钮悬停时边框和图标用主题深绿 */
+.icon-btn:hover { border-color: var(--me-strong); color: var(--me-strong); }
+
+/* 悬停下拉：按钮下方展开一张小卡片；移开后等 0.2 秒再收起，手抖一下不会关上 */
+.dd { position: relative; }
+.dd:hover > .icon-btn { border-color: var(--me-strong); color: var(--me-strong); }
+.dd-panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; white-space: nowrap;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  border-radius: 10px; box-shadow: 0 6px 20px #0002;
+  opacity: 0; visibility: hidden; transform: translateY(-4px);
+  transition: opacity 0.15s 0.2s, transform 0.15s 0.2s, visibility 0s 0.35s;
+}
+/* 按钮和卡片之间那 6px 空隙用一段透明区连上，鼠标从按钮滑向卡片时不会中途收起 */
+.dd-panel::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.dd.on > .dd-panel { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+/* 悬停展开只给有鼠标的设备：手机会把「悬停」粘在最后点过的按钮上，那样再点一下就收不回去了 */
+@media (hover: hover) {
+  .dd:hover > .dd-panel { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+}
+.dd.on > .icon-btn, .dd.on > .mode-chip { border-color: var(--me-strong); color: var(--me-strong); }
+/* 用键盘切进来时也展开；只认键盘焦点，鼠标点过开关后移开照样收起。
+   单独成一条：不认识 :has 的老浏览器只丢掉这一条，不影响上面的悬停 */
+.dd:has(:focus-visible) > .dd-panel { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.dd-title { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+            font-size: 12px; font-weight: 600; color: var(--muted); }   /* 字号不同的几样（标题、小字、按钮）按中线对齐 */
+.dd-title small { font-weight: normal; }
+/* 设置卡片的两大组（全局设置 / 本地偏好）：比小组标题大一号、用正文色，第二组上面隔一条线 */
+.dd-group { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+            font-size: 13px; font-weight: 700; color: var(--text); }
+.dd-group small { font-size: 11px; font-weight: normal; color: var(--muted); }
+.dd-group:not(:first-child) { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ui-select.global-pick { font: inherit; font-size: 13px; color: var(--text); }
+/* 说明可能很长：自己换行，也不去撑宽整张卡片（卡片整体不换行，宽度由最宽的一项定） */
+.global-note { margin: -4px 0 0; font-size: 12px; color: var(--muted); white-space: normal; width: 0; min-width: 100%; }
+.global-note.error { color: var(--err); }
+/* 不起眼的文字按钮（「管理」、注册登录切换这些） */
+.linkish { padding: 0; border: none; background: none; color: var(--me-strong); font-size: inherit; }
+.linkish:hover { text-decoration: underline; }
+.linkish:disabled { color: var(--muted); text-decoration: none; cursor: default; }
+.neg { color: var(--err); }
+.linkish.neg { color: var(--err); font-weight: 600; }
+/* 气泡头部的模型名：GPT 的推荐模型加粗，不推荐的模型黄色加粗（util.modelTier；黄色和用量提醒的同一个，深浅主题各有一份） */
+.model-gpt { font-weight: 700; }
+.model-warn { color: var(--warn-y); font-weight: 700; }

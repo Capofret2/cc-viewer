@@ -1,0 +1,84 @@
+/* 【样式分册】系统小条、长会话提示、添加会话弹窗、弹窗大卡片、待发的图、传的文件、服务器文件链接（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 系统小条（本轮用时、打断、压缩、后台任务、命令、系统消息、离开时的摘要）：一律居中一行 12 号灰字（
+   以前居中灰字、靠左代码、靠左「▸ 英文名」、虚线框四套写法混着）。有正文的是 .sys，收起时只这一行、箭头跟在字后面，点开在下面摊开灰底框 */
+.line, .sys { margin: 0 auto; max-width: 85%; font-size: 12px; color: var(--muted); text-align: center; }
+.line code, .sys code { font-size: 12px; }
+.sys { width: auto; min-width: 0; }
+/* 通用的 details[open] > summary::before 比 .sys > summary::before 更具体，点开后会把左边的三角又画出来，所以 [open] 也要写上 */
+.sys > summary::before, .sys[open] > summary::before { content: none; }
+/* .sys-head 是要播展开收起动画的小条（子会话汇报，item-row.js）：不用 details，拿按钮当那一行，画法和 summary 一样 */
+.sys > :is(summary, .sys-head)::after { content: " ▸"; font-size: 10px; }
+/* 小条在弹性行里只有字那么大，12 号字点不准：四周垫一圈能点的空白，负外边距抵掉，行距不变；悬停打底告诉人这里能点 */
+.sys > :is(summary, .sys-head) { padding: 5px 14px; margin: -5px 0; border-radius: 8px; }
+.sys > .sys-head { font-size: 12px; color: inherit; background: none; border: none; }
+@media (hover: hover) { .sys > :is(summary, .sys-head):hover { background: var(--hover-fill); } }
+.sys[open] > summary::after, .sys.open > .sys-head::after { content: " ▾"; }
+.sys > pre, .sys-roll pre { text-align: left; font-size: 12px; }
+/* 点开的原文从 0 高长出来、淡入，收起倒过来（网格行从 0fr 到 1fr，里面那层裁掉超出的部分，灰底框的上边距也一起收） */
+.sys-roll { display: grid; grid-template-rows: 1fr; }
+.sys-roll > div { min-height: 0; overflow: hidden; }
+.sys-roll-enter-active, .sys-roll-leave-active { transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.sys-roll-enter-from, .sys-roll-leave-to { grid-template-rows: 0fr; opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .sys-roll-enter-active, .sys-roll-leave-active { transition: none; } }
+.sys.warning, .line.warning { color: var(--wait); }
+.line.limit-line { color: var(--err); }   /* 到达限额（预测拦截让 CLI 停下的那一行） */
+.k-error :is(.sys, .line), .error { color: var(--err); }
+.empty { color: var(--muted); text-align: center; }
+.empty.error { color: var(--err); }   /* 空提示其实是出错的原因（最近会话没取到、内容没取到） */
+.load-err .mini { margin-left: 8px; }
+/* 点下去在等结果的按钮（存待发）：变淡、鼠标转成等待 */
+.icon-btn.busy { opacity: 0.45; cursor: progress; }
+/* 能点的小标签（比如服务器配置没取到，点一下重试）：行高跟着那一排走 */
+button.chip { line-height: inherit; }
+/* 长会话顶上那行提示：再往上还有多少条没取；底下那行（往上翻远了、底下卸掉过）同一个样子，外边距上下对调 */
+.earlier, .later { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; margin: 4px 0 10px; cursor: pointer; }
+.later { margin: 10px 0 4px; }
+.spinner.small { width: 12px; height: 12px; border-width: 1.5px; }
+.empty.big { margin-top: 20vh; font-size: 16px; }
+
+/* 添加会话弹窗 */
+/* 弹窗遮罩要压过看板（看板为了阴影被抬高了一层）和它的下拉 */
+/* 压暗的底慢慢浮现 */
+.mask { position: fixed; inset: 0; z-index: 50; background: #0006; display: grid; place-items: center; animation: fade-in 0.18s ease-out; }
+.mask.over { z-index: 51; }   /* 从另一个弹窗里打开的（用户管理里点「账本」），盖在它上面 */
+/* 弹窗里的那张大白卡片：文件选择、会话信息、新建会话、全部会话看板共用，只有大小不一样；大圆角、没有边线（弹出的动画见后面「各处的控件」那段） */
+.picker, .overview { display: flex; flex-direction: column; gap: 8px;
+                     background: var(--panel); border-radius: 28px; padding: 20px 22px; box-shadow: 0 24px 60px -16px rgb(0 0 0 / 0.35); }
+.picker { width: min(760px, 94vw); max-height: 82vh; }
+.picker.small { width: min(460px, 94vw); }
+/* 还没发出去的图：缩略图排一行，点角上的叉去掉 */
+.attachs { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.attach { position: relative; line-height: 0; }
+.attach img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.attach button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0;
+                 border-radius: 50%; font-size: 12px; line-height: 1; display: grid; place-items: center; }
+.row.sending .bubble img { display: block; max-width: min(70vw, 420px); max-height: 320px; border-radius: 6px; }
+.row.sending .bubble img:not(:last-child) { margin-bottom: 6px; }
+/* 回形针传的文件：一个文件一张小卡片，传的时候底边一条进度，没传成的标红，点角上的叉取消或去掉 */
+.upfiles { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.upfile { position: relative; display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px;
+          font-size: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: visible; }
+.upfile > svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linecap: round; }
+.upfile.done > svg { stroke: var(--me-strong); }
+.upfile.bad { border-color: var(--err); }
+.upfile-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upfile-note { flex: none; color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upfile.bad .upfile-note { color: var(--err); }
+.upfile-bar { position: absolute; left: 0; bottom: 0; height: 2px; border-radius: 0 0 0 8px; background: var(--me-strong);
+              transition: width 0.2s; }
+.upfile > button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0;
+                   border-radius: 50%; font-size: 12px; line-height: 1; display: grid; place-items: center; }
+/* 回复里指向服务器文件的链接（markdown.js）：点了下载，前面一个小箭头和普通网页链接分开 */
+.file-dl::before { content: '↓'; margin-right: 2px; font-weight: 600; }
+.file-dl.busy { opacity: 0.5; cursor: progress; }
+.picker form { display: flex; gap: 8px; }
+.picker input { flex: 1; font: inherit; padding: 4px 8px; color: inherit; background: var(--bg);
+                border: 1px solid var(--line); border-radius: 6px; }
+.crumb { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.crumb code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.entries { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.entries li { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.entries li:hover { background: var(--code); }
+.entries .label { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.entries .label small { overflow: hidden; text-overflow: ellipsis; }
+

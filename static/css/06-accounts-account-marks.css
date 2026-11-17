@@ -1,0 +1,28 @@
+/* 【样式分册】限量号、免费号、限时特惠、号主、按时段计价这些号名旁的记号（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 限量号在账号下拉里的小记号，用户管理里的「管理员」也是这个样子 */
+/* 自己撑成一个定高的小块、字在里面上下居中：当行内元素时描边框的是字体的内容区，中文字会偏上。
+   按行高居中都跟字体有关（用户反馈「我的」「峰」「谷」没居中，按 4 倍像素量过：
+   Noto Sans CJK：行高 1 时字偏上约 1px；行高 normal 时偏下约 1px，用户的截图也是偏下）。
+   认得 text-box 的浏览器（Chrome、Edge 133 起，Safari 18.2 起）把行框裁到大写字母顶和基线之间，上下各留一样的 4px：
+   汉字的字面框大致就落在这段的中间，换字体也差不到哪里去，同样量过上下各空 1.5px、1.75px。不认得的照旧按行高 1 */
+.paid-mark { display: inline-flex; align-items: center; height: 16px; line-height: 1; vertical-align: middle;
+             margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px; font-weight: 600; font-family: system-ui, sans-serif;
+             color: var(--paid); box-shadow: inset 0 0 0 1px var(--paid); }
+@supports (text-box: trim-both cap alphabetic) {
+  .paid-mark { display: inline-block; height: auto; padding: 4px 5px; text-box: trim-both cap alphabetic; }
+}
+.paid-mark.admin-mark { color: var(--me-strong); box-shadow: inset 0 0 0 1px var(--me-strong); }
+/* 账号上的记号只标免费号：有限量号的实例里，免费号挂绿色「免费」，限量号不挂 */
+.paid-mark.free-mark { color: #2e9e5b; box-shadow: inset 0 0 0 1px #2e9e5b; }
+/* 限时特惠（instance.PROMO）：实心橙底白字，比描边的「免」更醒目 */
+.paid-mark.promo-mark { color: #fff; background: #e0620d; box-shadow: none; }
+/* 自己是号主的号（me.owns）：和身份那行的自己同色描边 */
+.paid-mark.mine-mark { color: var(--me-strong); box-shadow: inset 0 0 0 1px var(--me-strong); }
+/* 按时段计价的 API 号（DeepSeek、智谱）此刻的计价时段：号名右上角标，高峰橙色、空闲绿色描边，
+   大小、位置和「免」「Owned」一样（以前是余额后面一个小圆片再跟「到几点」，把列撑宽了） */
+.paid-mark.peak-tag { color: #e0620d; box-shadow: inset 0 0 0 1px #e0620d; }
+.paid-mark.peak-tag.off { color: #2e9e5b; box-shadow: inset 0 0 0 1px #2e9e5b; }
+/* 这个号 Fable 单独那份本周额度用完了（号照常能给别的模型用），和血条上的紫同色 */
+.paid-mark.fable-out { color: #7c3aed; box-shadow: inset 0 0 0 1px #7c3aed; }
+.mark-pop-enter-active, .mark-pop-leave-active { transition: opacity .2s ease, transform .2s ease; }
+.mark-pop-enter-from, .mark-pop-leave-to { opacity: 0; transform: scale(.8); }

@@ -1,0 +1,28 @@
+/* 【样式分册】找话（search.js）的筛选和命中（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 找话 */
+.finder .entries li { align-items: flex-start; }
+.finder-bar { flex-wrap: wrap; }
+/* 找话的来源筛选：勾上的描主题色，后面的小数字是这一类命中几处 */
+.kind-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.kind-chip { display: inline-flex; align-items: baseline; gap: 5px; font-size: 13px; padding: 1px 10px;
+             border-radius: 13px; color: var(--muted); }
+.kind-chip small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.kind-chip.on { background: var(--me); border-color: var(--me-strong); color: var(--me-strong); }
+.kind-chip.on small { color: var(--me-strong); }
+.finder .hit { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap;
+               display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.finder .label small { color: var(--muted); }
+.radio { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.radio input { accent-color: var(--me-strong); }
+.entries li.plain { color: var(--muted); cursor: default; justify-content: center; }
+/* 跳过去之后让那一条闪一下，眼睛好找 */
+.row.flash > * { animation: flash 1.8s ease; }
+@keyframes flash {
+  0%, 60% { box-shadow: 0 0 0 3px var(--me); background-color: var(--me); }
+  100% { box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) { .row.flash > * { animation: none; outline: 2px solid var(--me-strong); } }
+/* 找得到搜的那几个字时只描那几个字（search.js 的 markHits），像荧光笔；颜色写死不用变量：
+   主题色描在用户的绿气泡上看不出来，深色主题下字也要换深色才看得清 */
+::highlight(find-hit) { background-color: #ffd54f; color: #1f2328; }
+

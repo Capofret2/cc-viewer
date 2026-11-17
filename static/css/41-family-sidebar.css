@@ -1,0 +1,28 @@
+/* 【样式分册】侧边栏的滑出、宽屏常驻（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 侧边栏：从左边滑出来，右边留一条缝露出压暗的页面（.side-shade，点它收起）；进出都滑（<transition name="side-in">，
+   动画写在里面两层上，外壳只给 Vue 认时长）。整张一个滚动区，顶上、底下两条固定浮在上面、渐变透明，内容从底下滚过去 */
+/* 侧边栏宽 290px。改了它，sessions.js 里常驻的门槛（wideMq）要跟着改 */
+:root { --side-w: 290px; }
+/* touch-action 同对话区（.log）：横着起手的不让浏览器当成滚动，留给 app.js 的跟手收起和会话行的往右划置顶 */
+.side-wrap { position: fixed; inset: 0; z-index: 50; touch-action: pan-y pinch-zoom; }
+.side-shade { position: absolute; inset: 0; background: #0005; }
+.side { position: absolute; top: 0; bottom: 0; left: 0; width: min(var(--side-w), calc(100vw - 56px)); background: var(--panel);
+        transition: width 0.22s cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* 阴影单独一层，进出时和压暗的那层一起淡入淡出（不然收回去以后右边还留着一条阴影、一下子才没）：
+   阴影伸出侧边栏 24px，侧边栏挪出屏幕（translateX(-100%)）时它还露在屏幕左边，藏起来那一下才消失。
+   外阴影只画在框外，盖不到侧边栏里的内容；app.js 跟手拉的时候按露出的比例写它的透明度 */
+.side-glow { position: absolute; inset: 0; box-shadow: 0 0 24px rgb(0 0 0 / 0.25); pointer-events: none; }
+/* 齿轮点进去的账号页、设置页铺满全屏，从侧边栏往右展开过去；返回会话那一页再收回来 */
+.side.full { width: 100vw; }
+/* 宽屏常驻（html.side-docked，app.js 挂）：不压暗、不盖住页面，页面整个挤到侧边栏右边；只有点两条横线才收。
+   侧边栏自己的样子挂在 html.side-wide（宽屏就一直在）上：收起时 side-docked 先摘、侧边栏还要滑 0.26 秒，
+   挂在 side-docked 上的话这段时间压暗层铺满全屏淡出，整页闪黑 */
+html.side-wide .side-wrap { right: auto; width: var(--side-w); }
+html.side-wide .side-shade { display: none; }
+html.side-wide .side { width: var(--side-w); border-right: var(--hair-w) solid var(--hairline); }
+html.side-wide .side-glow { display: none; }
+html.side-wide .side.full { width: 100vw; }
+/* 页面跟着侧边栏让开、回来的平移在 app.js（挂 side-docked 那段，transform 挪 .logwrap）；这里不过渡 margin-left，那样每帧都要重排整段正文（长会话一帧要几百毫秒） */
+html.side-docked #app { margin-left: var(--side-w); }
+html.side-docked .bar-head { left: var(--side-w); }
+@media (prefers-reduced-motion: reduce) { #app, .bar-head { transition: none; } }

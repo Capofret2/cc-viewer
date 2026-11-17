@@ -1,0 +1,202 @@
+/* 【样式分册】待办页（todos.js）（tools 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 侧边栏「新会话」底下的「待办」（todos.js）：和新会话一样的浅灰实心药丸、一样高，开着待办页时深一档；右边写几条在做。
+   和新会话之间只隔 2px，同垂直标签页、「最近」列表里两行之间的间距（row-gap 2px，要和它们对齐）：顶上那条的 gap 是 8px，往回收 6px。
+   多了这一颗，顶上实心的那块从 104px 变成 142px（加 36 高、2 间距），列表跟着往下让 */
+.side.with-todo:not(.full) .side-scroll { padding-top: 142px; }
+.side-new.side-todo { margin-top: -6px; }
+.side-new.side-todo.on { background: var(--fill-hi); }
+.side-todo small { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+
+/* 待办页：对话区里的一种页面（和新会话页、会话同级），在 .logwrap 里盖住各对话区，
+   z-index 10 压过输入框（7）和底下那排小标签（最高 9），顶上浮着的圆按钮（20）、侧边栏和弹窗（50）照样在它上面；底下让出标签页栏。
+   采用紧凑列表：一条一行，层级 1 多一行现状；下级按层数缩进；内容在中间限宽 760px */
+.todo-page { position: absolute; inset: 0 0 var(--tabbar-h, 0px); z-index: 10; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); }
+.todo-col { max-width: 760px; margin: 0 auto; padding: 0 8px 96px; }
+/* 标题那一行和顶上浮着的圆按钮（40px，离边 12px）同一行、同高；窄屏两边让出圆按钮的位置 */
+/* 这一行不垫实心底，照会话区顶上（.logwrap::before）那样往下渐隐：滚上去的列表从它底下渐渐变淡，贴顶那头是十成底色；
+   标题那一截（上半）还是实的，字不和底下的叠在一起 */
+.todo-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 4px; height: 64px; padding: 12px 4px;
+             background: linear-gradient(var(--bg) 50%, color-mix(in srgb, var(--bg) 0%, transparent)); }
+@media (max-width: 1233.98px) { .todo-head { padding-inline: 52px; } }
+.todo-head strong { margin-right: auto; padding-left: 4px; font-size: 16px; }
+.todo-filters { display: flex; gap: 2px; }
+/* 三个筛选垫一层不透明的底（和顶上浮着的圆按钮一样是页面底色，选中的深一档），列表从底下滚过去也看得清；
+   窄屏离开最顶上时和圆按钮一起淡入那圈细边（html.log-away-top） */
+.todo-fp { padding: 4px 10px; border: none; border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12.5px;
+           box-shadow: inset 0 0 0 var(--hair-w) transparent; transition: background-color 0.15s, box-shadow 0.2s; }
+.todo-fp:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+.todo-fp.on { background: color-mix(in srgb, var(--text) 9.5%, var(--bg)); color: var(--text); font-weight: 600; }
+@media (max-width: 760px) { html.log-away-top .todo-fp { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); } }
+.todo-add { display: flex; align-items: center; gap: 8px; height: 44px; margin-bottom: 6px; padding: 0 6px 0 14px; border-radius: 22px;
+            background: var(--panel); border: 1px solid var(--line); }
+.todo-add:focus-within { border-color: var(--me-strong); }
+.todo-add > svg { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; }
+.todo-add input { flex: 1; min-width: 0; padding: 0; border: none; outline: none; background: none; font-size: 14px; }
+.todo-add-btn { flex: none; padding: 6px 14px; border: none; border-radius: 999px; background: var(--me-strong); color: #fff; font-size: 13px; }
+.todo-msg { padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+/* 分组名和卡片里的字左边对齐（卡片描边 1px + 行的内边距 10px） */
+.todo-gh { display: flex; justify-content: space-between; padding: 8px 11px 4px; color: var(--muted); font-size: 11.5px; cursor: pointer; user-select: none; }
+/* 卡片圆角和里面的东西同心：左上角那颗 18px 圆圈离卡片里边 10px，圆角就是 10 + 9 = 19px */
+/* 不加 overflow: hidden：展开的那条里浮出来的月历、候选要能伸出卡片；行的底色改由第一行、最后一行自己带圆角 */
+.todo-grp { margin-bottom: 4px; border-radius: 19px; background: var(--panel);
+            border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.todo-grp > .todo-row:first-child { border-top-left-radius: 18px; border-top-right-radius: 18px; }
+.todo-grp > .todo-row:last-child { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px; }
+/* 一行：圆圈、标题（和现状）、右边的重要性和剩几天；下级每深一层多缩进 14px */
+.todo-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: 8px; align-items: start;
+            padding: 9px 10px 9px calc(10px + var(--depth, 0) * 14px); border-top: 1px solid var(--fill); }
+.todo-row:first-child { border-top: none; }
+/* 一条进来、出去、挪位置都有动画；分组收起、展开和一条的细项也是 */
+.todo-row-enter-active, .todo-row-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.todo-row-enter-from, .todo-row-leave-to { opacity: 0; transform: translateY(-4px); }
+.todo-row-move { transition: transform 0.2s ease; }
+.todo-fold-enter-active, .todo-fold-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.todo-fold-enter-from, .todo-fold-leave-to { opacity: 0; transform: translateY(-4px); }
+.todo-fade-enter-active, .todo-fade-leave-active { transition: opacity 0.15s ease; }
+.todo-fade-enter-from, .todo-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .todo-row-enter-active, .todo-row-leave-active, .todo-row-move, .todo-fold-enter-active, .todo-fold-leave-active { transition: none; }
+}
+.todo-row.fresh { background: color-mix(in srgb, var(--me) 35%, var(--panel)); }   /* 刚新建的那条，等着点选几样 */
+.todo-row.closed .todo-title { color: var(--muted); font-weight: 400; }
+.todo-ck { display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; padding: 0; border-radius: 50%; background: none;
+           border: 1.5px solid color-mix(in srgb, var(--muted) 60%, transparent); }
+.todo-row.sub .todo-ck { width: 16px; height: 16px; margin: 2px 0 0 1px; }
+.todo-ck svg { width: 10px; height: 10px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.todo-ck.on { background: var(--me-strong); border-color: var(--me-strong); }
+.todo-ck.on svg { opacity: 1; }
+.todo-ck:disabled { visibility: hidden; }   /* 做完的发不了新会话，圆圈不画、位置留着 */
+.todo-main { min-width: 0; cursor: pointer; }
+.todo-tr { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; }
+.todo-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+/* 就地改标题：字号、粗细和标题一样，只多一道主题色的下划线，行高不变 */
+.todo-title-in { flex: 1; min-width: 0; padding: 0; border: none; border-bottom: 1.5px solid var(--me-strong); border-radius: 0; outline: none;
+                 background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; animation: todo-in 0.15s ease; }
+@keyframes todo-in { from { opacity: 0; } }
+.todo-pen { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -2px -4px -2px auto; padding: 0;
+            border: none; border-radius: 50%; background: none; color: var(--muted); }
+.todo-pen:hover { background: var(--hover-fill); color: var(--text); }
+.todo-pen svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.todo-row.sub .todo-title { font-size: 13.5px; font-weight: 400; }
+.todo-row.open .todo-title { white-space: normal; }
+.todo-run { flex: none; font-style: normal; font-size: 10px; color: var(--me-strong); }   /* 有会话正在做它 */
+/* 网页上改过、还没写进清单文件（todos.py 的 pending）：灰字细虚线框，和推断的虚线是一个意思「还没定下来」 */
+.todo-pend { flex: none; font-style: normal; font-size: 10px; line-height: 16px; color: #6b7280; border: 1px dashed #c9cdd3; border-radius: 6px; padding: 0 5px; }
+.todo-fix { margin-left: 8px; }   /* 清单显示不了时的「让 AI 修好」 */
+/* 上级标题右边「几个子项」：没底色的灰字小药丸，箭头朝右是折着、朝下是展开了；点它收起、展开子项 */
+.todo-kids { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 4px 0 8px; border: none; border-radius: 999px;
+             background: var(--fill); color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.todo-kids:hover { background: var(--fill-hi); color: var(--text); }
+.todo-kids svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+                 transition: transform 0.2s ease; }
+.todo-kids.on svg { transform: rotate(90deg); }
+.todo-sum { margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.todo-meta { display: flex; align-items: center; gap: 4px; margin-top: 1px; }
+/* 重要性小标签（五档写全两个字）、剩几天：深浅分档，关键主题色实底白字、重要浅主题色底、一般灰底、次要和可选只有灰字；
+   推断的画虚线框，和用户定了的分开 */
+.todo-im { padding: 0 5px; border-radius: 6px; border: 1px solid transparent; font-size: 11px; line-height: 16px; white-space: nowrap; }
+.todo-im.critical { background: var(--me-strong); color: #fff; }
+.todo-im.high { background: color-mix(in srgb, var(--me-strong) 15%, transparent); color: var(--me-strong); }
+.todo-im.mid { background: var(--fill); color: var(--text); }
+.todo-im.low, .todo-im.minor { color: var(--muted); }
+.todo-im.guess { background: transparent; border: 1px dashed currentColor; }
+.todo-im.critical.guess { color: var(--me-strong); }
+.todo-due { padding: 0 2px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.todo-due.soon { color: var(--warn-o); }
+.todo-due.guess { text-decoration: underline dashed; text-underline-offset: 3px; }
+/* 展开的那一块：改几样、现状、描述、进展、不清楚、挂着的会话 */
+.todo-detail { grid-column: 2 / 4; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 12.5px; cursor: default; }
+.todo-text { margin: 0; line-height: 1.55; }
+.todo-q { display: flex; align-items: center; gap: 8px; }
+.todo-ql { flex: none; width: 3em; color: var(--muted); font-size: 11.5px; }
+/* 状态、重要性、时限：思考强度那种滑动药丸（.effort-seg），在这里撑满一行、最宽 360px，字换成正文字体。
+   重要性、时限没定时滑块淡出；推断的（src 不是 user）滑块是主题色虚线框，和用户定了的分开 */
+.effort-seg.todo-seg { flex: 1; max-width: 360px; margin: 0; }
+/* 药丸高度写死：每段 24px、上下各 2px 的槽，整根 28px；底下分组那颗输入框也是 28px，几行一样高 */
+.todo-seg button { height: 24px; padding: 0; font: 12px system-ui, sans-serif; white-space: nowrap; }
+.todo-seg .effort-thumb { transition: left 0.2s ease, opacity 0.15s ease; }
+.todo-seg .effort-thumb.none { opacity: 0; }
+.todo-seg.guess .effort-thumb { background: transparent; box-shadow: none; border: 1px dashed var(--me-strong); }
+/* 浮出来的月历、分组和父项候选（不把下面往下顶）：挂在那一行（.todo-anchor）底下 4px，压在后面的东西上，
+   白底、细边、和标签选择器卡片一样的阴影。时限那行的月历和药丸左对齐、同宽；归属那两颗的候选和各自的药丸左对齐，至少 220px 宽 */
+.todo-anchor { position: relative; }
+.todo-pop { position: absolute; top: calc(100% + 4px); z-index: 6; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line);
+            box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); }
+.todo-q.todo-anchor > .todo-pop { left: calc(3 * 11.5px + 8px); width: min(360px, calc(100% - 3 * 11.5px - 8px)); }
+.todo-own .todo-pop { left: 0; width: max(100%, 220px); }
+.todo-own .todo-anchor:last-child .todo-pop { left: auto; right: 0; }   /* 右边那颗的候选靠右对齐，窄屏上不伸出屏幕 */
+/* 月历：一周从周一起。日子是 32px 的圆：选中的主题色圆底白字，今天一圈主题色细边，邻月的灰字；底下两颗浅灰药丸 */
+.todo-cal { padding: 8px; border-radius: 16px; }
+.todo-cal-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 4px; }
+.todo-cal-head b { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.todo-cal-nav { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%; background: none; color: var(--muted); }
+.todo-cal-nav:hover { background: var(--hover-fill); color: var(--text); }
+.todo-cal-nav svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.todo-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; row-gap: 2px; }
+.todo-cal-w { padding: 2px 0 4px; color: var(--muted); font-size: 11px; }
+.todo-cal-d { width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: none; color: var(--text);
+              font-size: 12.5px; font-variant-numeric: tabular-nums; transition: background-color 0.15s, color 0.15s; }
+.todo-cal-d:hover { background: var(--hover-fill); }
+.todo-cal-d.out { color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.todo-cal-d.today { border-color: var(--me-strong); color: var(--me-strong); }
+.todo-cal-d.on, .todo-cal-d.on:hover { background: var(--me-strong); border-color: var(--me-strong); color: #fff; font-weight: 600; }
+.todo-cal-foot { display: flex; justify-content: flex-end; gap: 6px; padding-top: 6px; }
+.todo-cal-btn { height: 28px; padding: 0 14px; border: none; border-radius: 999px; background: var(--code); color: var(--text); font-size: 12px; }
+.todo-cal-btn:hover { background: var(--fill-hi); }
+.todo-cal-btn:disabled { color: var(--muted); background: var(--code); opacity: 0.6; }
+.todo-group { flex: 1; max-width: 360px; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 12px; border: 1px solid transparent;
+              border-radius: 999px; outline: none; background: var(--code); color: var(--text); font: 12px system-ui, sans-serif; }
+.todo-group:focus { border-color: var(--me-strong); background: var(--panel); }
+/* 归属：分组、父项两颗一样宽的药丸并排，合起来和上面的药丸一样宽 */
+.todo-own { flex: 1; min-width: 0; max-width: 360px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.todo-own .todo-group { width: 100%; max-width: none; }
+/* 分组、父项候选：一项一行，样子同标签选择器 */
+.todo-gpick { display: flex; flex-direction: column; gap: 2px; max-height: 220px; padding: 4px; overflow-y: auto; border-radius: 16px; }
+.todo-gpick .tag-opt { padding: 6px 12px; font-size: 12.5px; }
+.todo-gpick .muted { color: var(--muted); }
+/* 父项：和分组输入框同一颗药丸，点开浮出候选；没挂父项时灰字写「父项」 */
+.todo-pick-btn { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.todo-pick-btn.empty { color: var(--muted); }
+.todo-pick-btn.on { border-color: var(--me-strong); background: var(--panel); }
+/* 卡片底下的「＋ 添加子项」：没有底色的小按钮，点开换成和新建框一样的输入框（矮一号，28px） */
+.todo-sub-btn { display: flex; align-items: center; gap: 6px; align-self: flex-start; height: 28px; padding: 0 12px 0 8px; border: none;
+                border-radius: 999px; background: none; color: var(--muted); font-size: 12.5px; }
+.todo-sub-btn:hover { background: var(--hover-fill); color: var(--text); }
+.todo-sub-btn svg, .todo-sub-form svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.todo-sub-form { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 3px 0 12px; border-radius: 16px;
+                 background: var(--panel); border: 1px solid var(--me-strong); }
+.todo-sub-in { flex: 1; min-width: 0; padding: 0; border: none; outline: none; background: none; font-size: 13px; }
+.todo-sub-form .todo-add-btn { padding: 4px 12px; font-size: 12px; }
+/* 描述：默认只露三行、底下渐隐，点一下展开全文（最高 60vh、自己滚），再点收起；高度变化有过渡 */
+.todo-body { padding: 8px 12px 6px; border-radius: 12px; background: var(--fill); cursor: pointer; }
+.todo-body pre { max-height: calc(1.55em * 3); margin: 0; overflow: hidden; white-space: pre-wrap; word-break: break-word;
+                 font: inherit; font-size: 12.5px; line-height: 1.55; transition: max-height 0.25s ease;
+                 -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.todo-body.short { cursor: default; }
+.todo-body.short pre { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.todo-body.open pre { max-height: 60vh; overflow-y: auto; -webkit-mask-image: none; mask-image: none; }
+.todo-body small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; text-align: right; }
+.todo-body:hover small { color: var(--text); }
+.todo-sec { display: flex; flex-direction: column; gap: 3px; }
+.todo-sec > small, .todo-more { color: var(--muted); font-size: 11.5px; }
+.todo-sec ul { margin: 0; padding-left: 16px; line-height: 1.55; }
+.todo-sec time { margin-right: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.todo-sec em { margin-left: 6px; font-style: normal; color: var(--muted); }
+.todo-sec code { color: var(--muted); font-size: 11.5px; word-break: break-all; }
+.todo-sess { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border: none; border-radius: 999px;
+             background: var(--fill); font-size: 12.5px; text-align: left; }
+.todo-sess:hover { background: var(--fill-hi); }
+.todo-sess > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-sess > small { color: var(--muted); font-size: 11.5px; }
+.todo-sess.gone { color: var(--muted); }
+/* 勾了几条，底下浮出「发送到新会话」，在待办页正中（侧边栏常驻时让开它） */
+.todo-bar { position: fixed; left: 50%; bottom: calc(16px + var(--tabbar-h, 0px)); z-index: 3; display: flex; align-items: center; gap: 8px; width: min(420px, calc(100% - 20px));
+            height: 48px; padding: 0 6px 0 18px; border-radius: 24px; background: var(--panel); box-shadow: 0 4px 16px rgb(0 0 0 / 0.14);
+            transform: translate(-50%, 80px); opacity: 0; pointer-events: none;
+            transition: transform 0.28s cubic-bezier(0.3, 1.45, 0.55, 1), opacity 0.2s; }
+html.side-docked .todo-bar { left: calc(50% + var(--side-w) / 2); }
+.todo-bar.on { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+.todo-bar > span { margin-right: auto; font-size: 13.5px; }
+.todo-send { padding: 8px 16px; border: none; border-radius: 999px; background: var(--me-strong); color: #fff; font-size: 13.5px; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .todo-bar { transition: none; } }
+

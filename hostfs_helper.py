@@ -66,6 +66,26 @@ def handle(req: dict):
                     continue
                 out[str(p)] = [st.st_size, st.st_mtime]
         return out, None
+    if op == "stats":   # 一次查好几个文件 → 各自 [大小, 修改时间 ns, inode]，查不了的是 null（hostfs.stat_many：侧边栏一页几百张卡片不用一个个来回）
+        out = []
+        for p in req["paths"]:
+            try:
+                st = os.stat(p)
+            except OSError:
+                out.append(None)
+                continue
+            out.append([st.st_size, st.st_mtime_ns, st.st_ino])
+        return out, None
+    if op == "heads":   # 一次读好几个文件的开头 → 各自 [inode, 大小, 开头那么多字节（base64）]，打不开的是 null（hostfs.heads_many：重启后整批核对调用表存盘）
+        out = []
+        for p, n in req["items"]:
+            try:
+                with open(p, "rb") as f:
+                    st = os.fstat(f.fileno())
+                    out.append([st.st_ino, st.st_size, b64(f.read(n))])
+            except OSError:
+                out.append(None)
+        return out, None
     if op == "realpath":
         return os.path.realpath(req["path"], strict=req.get("strict", False)), None
     if op == "readlink":

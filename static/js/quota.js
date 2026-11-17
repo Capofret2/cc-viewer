@@ -16,15 +16,17 @@ import { promoTag as accountPromoTag, promoFactor } from './points.js';
 // 排在能用的号后面（index.html 的两张账号表、app.js 的 accountGroups；官方读数真到 100% 也这么写）。
 // 权威读数的百分比带 q-auth（垫一层淡底），按拟合比例算出来的不带（账号卡片的 QuotaCell 不垫）
 export const AUTH_TIP = '权威读数：来自 /usage、状态栏或限额事件';
-// 套餐比 Pro 大的号（满额 cap 超过 100，Max 5x 是 500%）：文字照写总剩余（340%），血条每 100% 一层，只画剩余所在的最上面那层（view，340% 画 40%）；
-// 下面还有满层时（view.more）血条没填满的底色是浅绿（q-more），只剩最后一层时回到原来的灰。Pro 号的 view 就是原样。
-// 画血条一律用 view，bars、recent 留着整份给排序和文字用。账号卡片（QuotaCell）不画单层，画每层一根的细线（view.lines，见 layer）
+// 套餐比 Pro 大的号（满额 cap 超过 100，Max 5x 是 500%）：文字照写总剩余（340%），血条按格子画（见 layer）：一格是一个普通号的满额，
+// 每行最多 5 格，格与格之间一道细刻度。单根血条（新会话标签页、看板小标签）只画剩余所在的最上面那行（view，20 倍号一行 500%）；
+// 下面还有满行时（view.more）血条没填满的底色是浅绿（q-more），只剩最后一行时回到原来的灰。Pro 号的 view 就是原样。
+// 画血条一律用 view，bars、recent 留着整份给排序和文字用。账号卡片（QuotaCell）把各行都画出来，一行一根（view.lines）
 // 近 30 分钟没用掉的（淡红宽 0）不画那一截：它带一个一直呼吸的动画，账号卡片关着也在页面上，
-// 改成几根细线以后空的淡红多了 5 倍，前端变卡
+// 改成几根细线以后空的淡红多了好几倍（最多 10 倍），前端变卡
 export const QuotaSegs = {
   props: { f: Object },
   template: `<i v-for="s in (f.view || f).bars" :key="s.key" class="q-seg" :class="[s.cls, { end: s.end }]" :style="{ width: s.w + '%' }"></i><i
-    v-if="((f.view || f).recent || 0) > 0.05" class="q-recent" :style="{ width: (f.view || f).recent + '%' }"></i>`,
+    v-if="((f.view || f).recent || 0) > 0.05" class="q-recent" :style="{ width: (f.view || f).recent + '%' }"></i><i
+    v-for="t in (f.view || f).ticks || []" :key="'t' + t" class="q-tick" :style="{ left: t + '%' }"></i>`,
 };
 export const QuotaBar = {
   props: { q: Object },
@@ -42,21 +44,21 @@ export const QuotaBar = {
 
 // 账号卡片里一格额度（c 是 quotaCells 给的 five 或 week）：数字和重置时间在上、细血条在下，5 小时和本周长得一样。
 // 颜色只画在血条上，数字只有快见底（q-low）才变红。重置时间前面不写「in」。
-// 套餐比 Pro 大的号画几根细线（view.lines），别的号照旧一根
+// 套餐比 Pro 大的号一行一根（view.lines，每行最多 5 格），所有号的管子一样粗；r2～r6 是行数，账号表按最多的那个号统一各行高度
 export const QuotaCell = {
   props: { c: Object },
   components: { QuotaSegs },
   template: `<div class="q-cell" :class="c?.cls">
     <span class="q-cell-top"><b :class="[c?.cls, { 'q-own': c?.own }]">{{ c ? c.own || c.value : '–' }}<small v-if="c?.mineShort" class="q-mine">{{ c.mineShort }}</small></b><small
       class="q-in">{{ c?.inText || '' }}</small></span>
-    <span class="q-lines" :class="{ multi: !!c?.view?.lines }"><template v-if="c?.view?.lines"><span v-for="l in c.view.lines" :key="l.key"
-      class="q-bar" :style="{ clipPath: l.clip || null }"><quota-segs :f="l"></quota-segs></span></template><span v-else
+    <span class="q-lines" :class="c?.view?.lines?.length > 1 ? ['multi', 'r' + Math.min(6, c.view.lines.length)] : null"><template v-if="c?.view?.lines"><span v-for="l in c.view.lines" :key="l.key"
+      class="q-bar" :style="{ clipPath: l.clip || null, width: l.len < 99.9 ? l.len + '%' : null }"><quota-segs :f="l"></quota-segs></span></template><span v-else
       class="q-bar" :class="{ 'q-more': c?.view?.more }" :style="{ clipPath: c?.view?.clip || null }"><quota-segs v-if="c" :f="c"></quota-segs></span></span>
   </div>`,
 };
 
 // fallback：新会话标签页没指定账号时，按设置此刻会用哪个号（在 app.js 里接上）
-export function useQuota({ current, readonly, fallback }) {
+export function useQuota({ current, readonly, fallback, accounts }) {
   // busy：正在手动刷新；errors：上次刷新时各号的出错原因；loadError：后台取最新额度失败的原因
   // （每分钟自动取一次，失败了不弹提示条免得刷屏，账号面板里写一行，数字旁本来就标着是几分钟前查的）
   // fiveInWeek：5 小时窗口用满约合本周额度的多少（服务器拟合的，见 server.FIVE_IN_WEEK）；旧版服务器不给是 null。
@@ -66,7 +68,7 @@ export function useQuota({ current, readonly, fallback }) {
   // peak：这些号此刻按高峰还是空闲价算、到几点换（号 → {peak, until}）。旧后端不给就是空的
   // route：新建会话时各号的先后（server.route_rows 按推荐规则排的，号 → 排序键），账号表照它排（rankKey）；旧后端不给就是空的
   // configVersion：服务器热重读配置（加号、下号）认下过改动就变，app.js 看到变了重新要号表；旧后端不给就一直是 null，什么都不做
-  const quota = reactive({ accounts: {}, fiveInWeek: null, fiveInWeekOf: {}, weekOnly: [], expires: {}, balances: {}, peak: {},
+  const quota = reactive({ accounts: {}, fiveInWeek: null, fiveInWeekOf: {}, displayScaleOf: {}, weekOnly: [], expires: {}, balances: {}, peak: {},
                            route: {}, roundUsage: false, busy: false, errors: {}, loadError: '', configVersion: null });
   let at = 0;
   // 读的是服务器上的小文件，很便宜；悬停面板时 10 秒内重复悬停不再取
@@ -77,7 +79,7 @@ export function useQuota({ current, readonly, fallback }) {
       const r = await api('/api/quota?limit=0');
       Object.assign(quota, { roundUsage: r.roundUsage === true, accounts: r.accounts || {}, fiveInWeek: r.fiveInWeek ?? null, fiveInWeekOf: r.fiveInWeekOf || {},
                              weekOnly: r.weekOnly || [], expires: r.expires || {}, balances: r.balances || {}, peak: r.peak || {},
-                             route: r.route || {}, configVersion: r.configVersion ?? null });
+                             displayScaleOf: r.displayScaleOf || {}, route: r.route || {}, configVersion: r.configVersion ?? null });
       quota.loadError = '';
     } catch (e) {
       at = 0;
@@ -93,7 +95,7 @@ export function useQuota({ current, readonly, fallback }) {
       const r = await api('/api/quota/refresh', { method: 'POST' });
       Object.assign(quota, { roundUsage: r.roundUsage === true, accounts: r.accounts || {}, fiveInWeek: r.fiveInWeek ?? null, fiveInWeekOf: r.fiveInWeekOf || {},
                              weekOnly: r.weekOnly || [], expires: r.expires || {}, balances: r.balances || {}, peak: r.peak || {},
-                             errors: r.errors || {}, configVersion: r.configVersion ?? null });
+                             displayScaleOf: r.displayScaleOf || {}, errors: r.errors || {}, configVersion: r.configVersion ?? null });
       at = Date.now();
     } catch (e) {
       quota.errors = { 刷新: e.message };
@@ -113,25 +115,33 @@ export function useQuota({ current, readonly, fallback }) {
   const capOf = w => w?.cap || 100;
   const restOf = w => Math.max(0, (w.reset ? capOf(w) : Math.min(capOf(w), Math.max(0, capOf(w) - w.used_percentage))) - (w.hold || 0));
   // 叠层血条（见 QuotaSegs 上面）：bars 从左到右、宽度按 Pro 的百分点，recent 跟在后面，clipped 是右端按本周砍掉多少。
-  // 满额超过 100 时按 100 一层切开，只留剩余所在的最上面那层 [lo, lo + 100]（剩 340% 画 40%），more 是它下面还有满层；
-  // 右端砍掉的那截落在这层里多少就砍多少。满额 100 的号原样返回
+  // 满额超过 100 时按格子排：一格是一个普通号的满额（100），格数等于这个窗口的倍数（cap ÷ 100，
+  // 服务器照配置的 scale、week_scale 乘好的，见 server.quota），每行最多 5 格，一行装 R = min(5, 倍数) × 100。
+  // 从 0 起先排满最下面一行再往上排，零头那行在最上面、管子短一截（len，占整行宽的百分比）；消耗从右往左、先吃最上面一行。
+  // 5 倍号 1 行 5 格；5 小时 20 倍、本周 10 倍的号，5 小时 4 行、本周 2 行。格与格之间一道细刻度（ticks，这根管子宽度的百分比）。
+  // lines 是各行，从上往下排，账号卡片（QuotaCell）一行一根；单根血条（新会话标签页的 QuotaBar、看板小标签）放不下几行，
+  // 只画剩余所在的那一行（返回值本身），more 是它下面还有满行。右端按本周砍掉的那截落在哪一行就砍哪一行。满额 100 的号原样返回。
+  // 以前一层是满额的十分之一、账号卡片最多画 10 根细线：5 倍号、20 倍号的 5 小时和本周看着都是一样的几根，看不出倍数，
+  // 细线也不好看
   function layer(bars, recent, clipped, cap) {
     if (cap <= 100) return { bars, recent, clip: clipped > 0 ? `inset(0 ${clipped}% 0 0 round 99px)` : '', more: false };
+    const R = Math.min(5, cap / 100) * 100;
     const total = bars.reduce((s, b) => s + b.w, 0), right = cap - (clipped || 0);
-    const n = Math.max(1, Math.ceil((total - 0.05) / 100));
-    // 第 i 层 [100i, 100i + 100] 里各段和近 30 分钟用掉的各占多少；右端按本周砍掉的那截落在这层里多少就砍多少
+    const k = Math.max(1, Math.ceil(cap / R - 1e-6)), n = Math.min(k, Math.max(1, Math.ceil((total - 0.05) / R)));
+    // 第 i 行 [R·i, min(R·i + R, cap)] 里各段和近 30 分钟用掉的各占多少（换成这根管子宽度的百分比）
     const slice = i => {
-      const lo = i * 100, hi = lo + 100, cut = (a, b) => Math.max(0, Math.min(b, hi) - Math.max(a, lo));
+      const lo = i * R, hi = Math.min(cap, lo + R), len = hi - lo, pc = x => x * 100 / len;
+      const cut = (a, b) => pc(Math.max(0, Math.min(b, hi) - Math.max(a, lo)));
       let at = 0;
       const vis = bars.map(b => { const w = cut(at, at + b.w); at += b.w; return { ...b, w, end: false }; }).filter(b => b.w > 0.05);
       if (vis.length) vis[vis.length - 1].end = true;
-      const trim = right < hi ? hi - Math.max(lo, right) : 0;
-      return { bars: vis, recent: cut(total, total + (recent || 0)), clip: trim > 0.5 ? `inset(0 ${trim}% 0 0 round 99px)` : '' };
+      const trim = right < hi ? pc(hi - Math.max(lo, right)) : 0, ticks = [];
+      for (let t = lo + 100; t < hi - 0.5; t += 100) ticks.push(pc(t - lo));
+      return { bars: vis, recent: cut(total, total + (recent || 0)), ticks, len: len * 100 / R,
+               clip: trim > 0.5 ? `inset(0 ${trim}% 0 0 round 99px)` : '' };
     };
-    // 账号卡片的细线（lines）：每层一根、最多 5 根，从上往下排，上面的层先用完。5 倍号一共 5 根，用掉的层在上面空着；
-    // 10 倍号剩得多于 5 层时，只画剩余所在的那层和它下面 4 层（不另写还有几管）
-    const k = Math.max(Math.min(5, Math.ceil(cap / 100)), n), lines = [];
-    for (let i = k - 1; i >= Math.max(0, k - 5); i--) lines.push({ key: i, ...slice(i) });
+    const lines = [];
+    for (let i = k - 1; i >= 0; i--) lines.push({ key: i, ...slice(i) });
     return { ...slice(n - 1), more: n > 1, lines };
   }
   // 这个人在这个号上手里还有没有预定的蓝（余额透支时，有蓝的限量号照样能用，见 users.paid_why）
@@ -197,7 +207,7 @@ export function useQuota({ current, readonly, fallback }) {
     const week = sub ? subWindow(b, b.week, b.week_reset) : windowOf(name, 'seven_day'), weekOnly = quota.weekOnly.includes(name);
     const five = sub ? subWindow(b, b.five, b.five_reset) : weekOnly ? week : windowOf(name, 'five_hour'), mine = quota.accounts[name]?.mine || null;
     // 号在窗口重置之前就到期（订阅到头），「in 2d 5h」改按到期时刻倒数，悬停写明原因；reset 那句「几时重置」照旧写重置时刻
-    const exp = quota.expires[name];
+    const exp = quota.expires[name], gone = !!exp && exp * 1000 <= Date.now();   // gone：已过登记的到期时刻（同服务器 instance.expired）
     const inOf = s => (exp && exp < s ? short(exp) : short(s));
     const inTip = s => (exp && exp < s ? `该账号于 ${when(exp)} 到期，早于本窗口重置时间（${when(s)}），按到期时间倒计时` : '');
     const wk = !week ? null : week.reset ? { value: '已重置', cls: 'q-ok', reset: '', inText: '', rest: capOf(week), isReset: true, auth: true }
@@ -217,6 +227,23 @@ export function useQuota({ current, readonly, fallback }) {
         .filter(b => b[2] > 0.05).map(([key, cls, w]) => ({ key, cls, w }));
       if (wk.bars.length) wk.bars[wk.bars.length - 1].end = true;
       wk.own = `订${mine.lock.toFixed(1)}%`;
+    }
+    // Fable 单独那份本周额度（服务器的 lanes.fable；旧后端没有就不画）：share 是它占本周额度的几成（服务器按额度历史估的），
+    // 那一栏剩的 × share × 本周满额就是 Fable 还能用多少本周百分点。血条左端是 0、从右往左消耗，紫段从左端画起（有自己保底的蓝时接在蓝的右边），
+    // 长度取 Fable 还剩的和整条还剩的里小的那个，从绿的里划出来：紫的 Fable 和 Opus 都能用，右边剩下的绿只有 Opus 能用。
+    // fableOut：那一栏用满了、没过重置时刻，号名旁标「Fable 用完」（号照常能给别的模型用）
+    const fl = quota.accounts[name]?.lanes?.fable;
+    let fableOut = false;
+    if (wk && fl && fl.used_percentage != null && fl.share) {
+      const passed = !!fl.resets_at && fl.resets_at * 1000 < Date.now();
+      fableOut = !passed && fl.used_percentage >= 100;
+      let left = Math.min((passed ? 100 : Math.max(0, 100 - fl.used_percentage)) / 100 * fl.share * capOf(week), wk.rest);
+      wk.bars = wk.bars.flatMap(b => {
+        if (b.key !== 'g' || left <= 0.05) return [b];
+        const p = Math.min(left, b.w);
+        left -= p;
+        return [{ key: 'fable', cls: 'q-fable', w: p }, { ...b, w: b.w - p }];
+      }).filter(b => b.w > 0.05).map((b, i, all) => ({ ...b, end: i === all.length - 1 }));
     }
     if (wk) wk.view = layer(wk.bars, 0, 0, capOf(week));
     let f = null;
@@ -258,12 +285,41 @@ export function useQuota({ current, readonly, fallback }) {
       until: peak && pk.until ? `${peak.label}到 ${when(pk.until)}` : '' };
     const ts = Math.max(five?.ts || 0, week?.ts || 0, b?.ts || 0);
     if (balance) return { five: null, week: null, balance, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: false, weekOut: false };
+    // 订阅已过登记的到期时刻：读数的窗口过了也不是「已重置」，两格都写「已到期」、按 0 算，算用不了（out），
+    // 不算本周用尽（weekOut 是等重置的）。同服务器 account_cells（不这样的话到期的号会一直显示「已重置」）
+    if (gone) {
+      const tip = `该账号已于 ${when(exp)} 到期，订阅已停止，不能使用`;
+      const dead = { value: '已到期', cls: 'q-low', rest: 0, green: 0, bars: [], recent: 0, clipped: 0, reset: '', inText: '', inTip: tip,
+                     capText: tip, auth: true, passed: false, isReset: false, expired: true, at: 0, view: layer([], 0, 0, 100) };
+      return { five: dead, week: { ...dead }, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: true, weekOut: false, fableOut: false };
+    }
     // 按界面上写的那个整数百分比判断，不按原始小数：别人的预定常把一个号吃到只剩 0.004% 这种零头，
     // 写出来是 0%，按小数判断却算还有余量，就留在能用的号里了。本周剩 1% 以内（写出来是 0% 或 1%）就算订完
     // （自己订下的那 1% 也一样）
     const spent = (c, n) => !!c && !c.isReset && Math.round(c.rest) <= n;
     const weekOut = spent(wk, 1);
-    return { five: f, week: wk, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: spent(f, 0) || weekOut, weekOut };
+    return { five: f, week: wk, display: gptDisplay(name, f, wk, mine), peak, ts: ts ? ago(ts) : '', tsAt: ts,
+             out: spent(f, 0) || weekOut, weekOut, fableOut };
+  }
+  // fiveInWeekOf 是既有额度换算单位，历史暂定比例不能证明当前套餐倍率。
+  // 号配置写了 display_scale 的（后端 /api/quota 的 displayScaleOf）按它展示（比如写 10 就按 10× 展示）；
+  // 它的旧比例和计费配置不动。这是配置里写明的展示覆盖，不是从编号猜套餐；没写的号和旧后端照原公式。
+  // 这里只给选号卡片做展示副本，额度判断、排序、预定和其他界面仍拿原始的百分比。
+  function gptDisplay(name, five, week, mine) {
+    if (!quota.weekOnly.includes(name) || !accounts?.value?.some(a => a.name === name && a.gpt)) return null;
+    const k = quota.fiveInWeekOf[name], cap = capOf(windowOf(name, 'seven_day'));
+    if (!(Number.isFinite(k) && k > 0) || cap !== 100) return null;
+    const scale = quota.displayScaleOf[name] ?? Math.round(0.155 / k * 1e6) / 1e6;
+    if (!(scale > 1 && Number.isFinite(scale))) return null;
+    const cell = c => {
+      if (!c) return null;
+      const bars = (c.bars || []).map(b => ({ ...b, w: b.w * scale }));
+      return { ...c, value: c.isReset ? c.value : `${Math.round(c.rest * scale)}%`, cls: tier(c.rest * scale),
+        own: c.own ? `订${(mine.lock * scale).toFixed(1)}%` : c.own,
+        mineShort: c.mineShort ? `订${(((mine?.ff || 0) + (mine?.fb || 0)) * scale).toFixed(1)}` : c.mineShort,
+        view: layer(bars, (c.recent || 0) * scale, (c.clipped || 0) * scale, cap * scale) };
+    };
+    return { five: cell(five), week: cell(week) };
   }
   // 离重置还有多久：几小时几分（不到一小时就只写几分）
   function left(s) {
@@ -301,7 +357,8 @@ export function useQuota({ current, readonly, fallback }) {
     const blue = f ? f.bars.filter(b => b.key === 'ff' || b.key === 'wf').reduce((s, b) => s + b.w, 0) : 0;
     const green = f ? f.rest - (f.recent || 0) / 2 : 0;
     let key;
-    if (!api && quota.route[name]) key = quota.route[name];
+    if (f?.expired) key = [2, 0];   // 已到期的排最后（服务器 route_rows 不挑它，没有 route）
+    else if (!api && quota.route[name]) key = quota.route[name];
     else if (!f) key = !api || (bal && 'five' in bal) ? [2, 0] : q.balance?.low ? [1, 0] : [0, Infinity];
     else if (green > ROOMY) {
       // 已经过了的重置时刻（新的一周还没读到）按 7 天一轮往后推；不知道的排在充裕的里面最后

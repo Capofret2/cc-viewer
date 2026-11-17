@@ -1,0 +1,34 @@
+/* 【样式分册】简洁模式的输入框药丸（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 输入框：一颗药丸（谷歌那种）：左边「＋」，中间文字，右边发送这些按钮，只有一行字时 56px 高、两头正好半圆；
+   字多了变高、按钮让到文字底下（chat.js 的 drop），圆角不变，四个角不会把字切掉。
+   它和底下那一排小标签（.tools-slot）都贴底悬浮在对话区这个滚动区里，回弹时两个一起动。
+   底下那一排从输入框底边一直铺到窗口底边（56px），小标签在正中间：离输入框和离窗口底边一样远。
+   对话区底部有 16px 内边距，贴底悬浮又是从内边距里面算起的，所以这一排往下伸 16px（负的下外边距），贴底的位置也往下挪 16px，
+   输入框贴在它上面（bottom 是这一排的高度减 16px）。
+   正文往下滚过去时只在这一排那里淡掉，输入框上面的正文（收起工作过程、转圈那一行）一点不淡（当天先在输入框上面
+   垫了一圈底色再往上渐变，上面的字都被洗淡了）；输入框的阴影要压在这一排上面，不能被它截断 */
+/* 48px：32px 高的小标签上下各留 8px（先是 64px、各 16px，用户反馈上下太空、紧凑一些）。
+   侧边栏底下那条不跟着变，留 64px（--side-foot-h）：两个 40px 的圆按钮离底边要 12px，和离左右两边一样 */
+/* 开了底部标签页时这一排再加上标签页栏的高度（--tabbar-h，app.js 量的，没有时是 0），小标签留在上面那 48px 里，
+   标签页栏占这一排的最底下，输入框、回到底部这些跟着往上让，谁也不盖住谁（用户反馈开了以后标签页栏被控制区挡住） */
+:root { --tools-slot-h: calc(48px + var(--tabbar-h, 0px)); --side-foot-h: 64px; }
+/* 只认 form：别人的会话只能看时，同一个位置是一行说明（p.composer-off），照旧是原来那种小圆角的框 */
+form.composer { --pad: 10px; --side: 18px; border-radius: 28px; padding-left: calc(var(--pad) + 40px);
+                box-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px -12px rgb(0 0 0 / 0.22);
+                --drop-shift: 32px; }   /* 「＋」让出的宽度（pad + 40 − side），chat.js 的 fitButtons 要用，改了 pad、side 跟着改 */
+/* 先窄后宽（电脑上一开始就铺满显得太长）：起始 640px，打字时按最长那一行往两边变宽（chat.js 的 fitWidth 写 --composer-w，写在输入框和同一页的 .tools-slot 上，不写在整段正文的祖先上），
+   宽到这一栏才折行变高；手机上这一栏比 640 窄，照旧撑满。不做宽度动画：量高度时要按变好的宽度量，动画半路量会先折行再弹回去 */
+:root { --composer-min: 640px; }
+form.composer { width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
+/* 底下那一排小标签和输入框一样宽、左右对齐；淡出的槽本身照旧铺满整栏 */
+.tools-slot > .bar-tools { flex: none; width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
+/* 字多到按钮让到底下以后（drop），「＋」也在底下那一行，文字不用再给它让位：左右一样宽（用户反馈多行时左右边距没对齐） */
+form.composer.drop { padding-left: var(--side); }
+/* 输入框不描边，点进去也不换主题色的边 */
+form.composer { border-color: transparent; }
+/* 后台的标签页也一样让：滑动翻页时邻页先露出来，它的输入框要已经在原位，不然松手切过去那一下才从标签页栏底下跳上来 */
+.log form.composer, .log p.composer-off { bottom: calc(var(--tools-slot-h) - 16px); }   /* 只能看时的那行说明也压在小标签那一排上面 */
+/* 顶上同样淡入淡出：浮着的圆按钮底下，滚上去的正文渐渐变淡，贴边那头是十成底色、正文完全淡没
+   （以前是八成五，最上沿还透出一点正文） */
+.logwrap::before { content: ""; position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: 64px; pointer-events: none;
+                   background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg) 0%, transparent)); }

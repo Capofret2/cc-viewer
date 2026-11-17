@@ -27,6 +27,7 @@ import { spentText, pointsVer, SpentPts, SplitPop, rateKey, yuanRate, callPoints
 import { useUsers } from './users.js';
 import { GrantPlan } from './plan.js';
 import { useStats, LineChart, BarChart } from './stats.js';
+import { useLatency, LatencyChart } from './latency.js';
 import { startScreenClock } from './screen-clock.js';
 import { useQuotaRound, QuotaPie } from './quota-round.js';
 import { useDevices } from './devices.js';
@@ -104,7 +105,7 @@ const pinSwipe = {
 };
 
 createApp({
-  components: { Isle, ComposerText, ItemRow, ContextMenu, TagPicker, FreshRipple, UiSelect, XxlbLive2d, XxlbCredit, XxlbThemes, AcctTag, SpentPts, SplitPop, QuotaBar, QuotaCell, QuotaSegs, QuotaPie, CtxViews, CtxManage, GrantPlan, LineChart, BarChart, ReviewBoard },
+  components: { Isle, ComposerText, ItemRow, ContextMenu, TagPicker, FreshRipple, UiSelect, XxlbLive2d, XxlbCredit, XxlbThemes, AcctTag, SpentPts, SplitPop, QuotaBar, QuotaCell, QuotaSegs, QuotaPie, CtxViews, CtxManage, GrantPlan, LineChart, BarChart, ReviewBoard , LatencyChart },
   setup() {
     // 设置全都记在这台设备的浏览器里，改了自动写回去
     // 思考默认不显示：CC 不把真正的思考写进记录，这些块基本是空的
@@ -116,7 +117,8 @@ createApp({
     watch(theme, v => { document.documentElement.dataset.theme = v; }, { immediate: true });
     // 性能：常驻 = 切换标签不销毁已经渲染好的内容（切换快，内存多）
     // 「屏幕外不跳过渲染」默认开：两个平台向上惯性滚动都会抽搐，所以默认不省这一下
-    const perf = persistReactive('perf', { keepAlive: true, keepMax: 3, noSkip: true }, saved => ({
+    // 常驻默认 5 个
+    const perf = persistReactive('perf', { keepAlive: true, keepMax: 5, noSkip: true }, saved => ({
       keepAlive: saved.keepAlive,
       keepMax: saved.keepMax,
       // 兼容旧设置：以前存的是反过来的「跳过」
@@ -124,7 +126,7 @@ createApp({
     }));
     const KEEP_CHOICES = { 1: '只留当前', 2: '2 个', 3: '3 个', 5: '5 个', 99: '不限' };
     // 常驻几个（含正在看的）：关了常驻就只留当前。没有标签页栏时（没开底部标签页）也按它在后台留着最近打开的几个会话
-    const keepN = () => (perf.keepAlive ? perf.keepMax || 3 : 1);
+    const keepN = () => (perf.keepAlive ? perf.keepMax || 5 : 1);
 
     const { tabs, active, current, scroller, rows, setLog, load, connect, select, close, openTab, openSid,
             loadEarlier, loadLater, loadHead, loadTail, trim, stepTab, ensureLoaded, newFresh, promote, pushQuiet, pushEvery, pushLost,
@@ -248,11 +250,11 @@ createApp({
       };
       const inComposer = el => !!el?.closest?.('form.composer') && el.matches('textarea');
       const atEnd = () => { const el = scroller.value; return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
-      // 要跟着动的几样：输入框、底下那排小标签、回到顶部 / 底部，停在最底下时还有整段对话
+      // 要跟着动的几样：输入框、底下那排小标签和它底下的淡出、回到顶部 / 底部，停在最底下时还有整段对话
       const parts = () => {
         const log = scroller.value, wrap = log?.closest('.logwrap');
         if (!log) return [];
-        return [...log.querySelectorAll(':scope > form.composer, :scope > .tools-slot'),
+        return [...log.querySelectorAll(':scope > form.composer, :scope > .tools-slot, :scope > .tools-fade'),
                 ...(wrap ? wrap.querySelectorAll(':scope > .to-jump') : []),
                 ...(stick ? [log.querySelector(':scope > .log-body')] : [])].filter(Boolean);
       };
@@ -887,6 +889,8 @@ createApp({
                                    rememberPersona: personas.rememberPersona, confirmPersona: personas.confirmPersona,
                                    // 新会话发话时交界面上显示的模型（modelOf 在下面定义，发话时才调，那时早就有了）
                                    shownModel: tab => modelOf(tab).model });
+    // 端到端卡顿指示：纯前端定时探测现有轻量接口，刷新页面即可生效。
+    const latencyMonitor = useLatency();
     // 新会话标签页没点过号时选中的号：服务器按设置挑好的（独立环境另挑一个），挑不出来是空
     const fallbackAccount = (tab = current.value) => sessions.pickedAccount(tab?.environment);
     // 标签页用的号；是不是 GPT 号（经本机翻译层用 ChatGPT 订阅，模型只能选 GPT 的，见服务器 instance.py）
@@ -935,6 +939,7 @@ createApp({
     // 设置里的默认模型常写成别名（opus），按模型写的键是全名（claude-opus-5-5），别名去对全名里的那一段（同服务器 settings_level）。
     // 设置里也没给这个模型写的，服务器拉起 CLI 时带实例的默认档（defaultEffort，server.launch_effort），照它写（dflt），不说「来自 CC 默认设置」
     const effortOf = tab => {
+      if (familyOf(acctOf(tab)) === 'antigravity') return { level: null, set: false };
       const chosen = tab.fresh ? tab.webEffort : tab.effort;
       if (chosen) return { level: chosen, set: true, pending: !tab.fresh && !!tab.effortPending, used: tab.usedEffort };
       if (!tab.fresh && tab.usedEffort) return { level: tab.usedEffort, set: false, actual: true };
@@ -944,7 +949,7 @@ createApp({
       const level = hit || s.level || null, dflt = sessions.defaultEffort.value;
       return level || !dflt ? { level, set: false } : { level: dflt, set: false, dflt: true };
     };
-    const quota = useQuota({ current, readonly, fallback: fallbackAccount });
+    const quota = useQuota({ current, readonly, fallback: fallbackAccount, accounts: sessions.accounts });
     const people = useUsers({ current, openTab, view: sessions.ovView, promoTag: quota.promoTag });   // 身份、登录注册、账本、可见范围
     // 服务器热重读了配置（加号、下号，server.reload_config）：/api/quota 带的版本号变了就重新要号表和身份（限量号名单在 /api/me 里），
     // 不用刷新页面。第一次取到（null 变成数）不算变；旧后端一直不给，什么都不做
@@ -1043,6 +1048,7 @@ createApp({
     // 设置页「新会话默认账号」能选的号：被封、订阅到期的不列；共用的 Claude 订阅号（不是 API 号）只有号主能固定，
     // 别人固定它没有意义，「自动」会挑此刻最宽裕的。已经设了的照旧列着（选择是用户的数据，不悄悄换掉），服务器 set_settings 同一个规矩
     const defaultChoices = computed(() => sortedAccounts.value.filter(a => {
+      if (a.noDefault) return false;
       if (a.name === sessions.globalSettings.mine) return true;
       const exp = quota.quota.expires[a.name];
       if (a.banned || (exp && exp * 1000 < Date.now())) return false;
@@ -1184,25 +1190,16 @@ createApp({
     watch(() => [current.value?.id, freshPage(current.value), narrow.value], ([id, now, thin], [was, then, wasThin]) => {
       if (id !== was || now === then || thin !== wasThin || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const log = document.querySelector(`.log[data-tab="${id}"]`);
+      // 槽底下那层淡出（.tools-fade）跟着槽一起落：它在新会话页上不画、量不到旧位置，直接用槽的位移
+      const fadeEl = log?.querySelector(':scope > .tools-fade');
       const els = [log?.querySelector(':scope > form.composer'), log?.querySelector(':scope > .tools-slot')].filter(Boolean);
       const tops = els.map(e => e.getBoundingClientRect().top);
       nextTick(() => els.forEach((e, k) => {
         const dy = tops[k] - e.getBoundingClientRect().top;
-        if (e.isConnected && Math.abs(dy) > 1) e.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
-                                                          { duration: 460, easing: 'cubic-bezier(0.3, 1.18, 0.5, 1)' });
+        if (e.isConnected && Math.abs(dy) > 1) (e.matches('.tools-slot') && fadeEl ? [e, fadeEl] : [e]).forEach(x => x.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
+                                                          { duration: 460, easing: 'cubic-bezier(0.3, 1.18, 0.5, 1)' }));
       }));
     });
-    // 指着小标签那一排、在里面按 Tab 时，它抬到输入框上面（style.css 的 .tools-slot:hover），底下的淡出也跟着抬上来，会压住输入框底下那一截。
-    // 两者实际叠了多少要看排版，CSS 算不出：抬起来那一下量输入框底边伸进这一排多少，写进 --slot-under，CSS 按它剪掉淡出最上面那段
-    const slotUnder = e => {
-      const slot = e.target.closest?.('.tools-slot');
-      const box = slot?.parentElement?.querySelector(':scope > form.composer');
-      if (!box) return;
-      const d = box.getBoundingClientRect().bottom - slot.getBoundingClientRect().top;
-      slot.style.setProperty('--slot-under', `${Math.max(0, Math.ceil(d))}px`);
-    };
-    document.addEventListener('pointerover', slotUnder);
-    document.addEventListener('focusin', slotUnder);
     const fitSoon = () => nextTick(() => requestAnimationFrame(() => fitAccts()));
     const freshWatcher = new ResizeObserver(fitSoon);
     let freshSeen = null;
@@ -1829,7 +1826,7 @@ createApp({
       authGate, tabs, active, current, setLog, select, close, keepShown, slide, narrow, onTouchStart, onTouchEnd, onSideTouchStart, onSideTouchMove, onSideTouchEnd, onSideTouchCancel, onSideClickCapture, sideSettled, sideHidden, pushLost, retrySync,
       dragOn: { touchmovePassive: onTouchMove, touchcancelPassive: onTouchCancel }, peeks, pagerOn, sideDrag,
       show, filterLabels, follow, mdUser, canFull, full, setFull, perf, KEEP_CHOICES, THEMES, theme,
-      ...minimap, ...chat, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...personas, ...avatar, ...todos, ...stats, ...round, accountRound, ...voice, ...review,
+      ...minimap, ...chat, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review,
       // 侧边栏里挑会话、开新会话、去搜索都先调它：待办页开着就收起（挑的正是眼下这个会话时 active 不变，上面那个 watch 接不到）
       sideDone: () => { todos.closeTodos(); sessions.sideDone(); }, ctxMap, ctxView, loadCtxMap, jumpCtx, ctxManage, sortedAccounts, accountGroups, defaultChoices, deadOpen, acctSections, acctLive, acctWarm, acctCool, priceList, priceRows, priceNum, priceFull, splitPop, rowIn, rowOut, fallbackAccount, effortOf, modelOf, pickFreshAccount, MODE_TIPS, menu, exportMd, exporting,
       acctFit, acctShown, toolsMerged, freshPage, freshGone, toolsTo, modeShort, effortLabel, chipModel, tabMenu, sideMenu, groupMenu, sideStateMenu, sideTagMenu, cardMenu, tagColorMenu, tagStyle, rename, saveRename, readonly, tabTip, showTabTip, lastSaid,
@@ -1859,11 +1856,11 @@ createApp({
     ];
     // 分身、子会话回主会话只是返回键最底下的一层，不是盖在页面上的东西，不进 layers：下面 stay 按 layers 判断，放进去的话在分身里永远收不起界面
     const back = useBack([...layers, { open: () => !!sessions.family.parent, close: () => sessions.openFamily(sessions.family.parent) }]);
-    // 手机上点一下会话区收起全部界面：输入框（或只能看时那行说明）、底下那排小标签、标签页栏、顶上那几颗圆按钮、回到顶部 / 底部，
+    // 触屏上点一下会话区收起全部界面（不分宽窄：折叠屏展开、平板也一样）：输入框（或只能看时那行说明）、底下那排小标签、标签页栏、顶上那几颗圆按钮、回到顶部 / 底部，
     // 连同正文上下两头的渐隐，一起原地淡出（html.ui-hide，样式在 style.css 最后），正文铺满整屏；再点一下全部淡回来，回到顶部 / 底部浮出来停 2.5 秒（peekJump）。
     // 点到能点的东西（链接、按钮、图片，能点开的气泡、工具卡片这些样式上是手形指针）只做它自己的事，不切换；拖动、按住惯性滚动让它停下也不算点一下。
     // 新会话页、开着菜单弹窗侧边栏这些层、输入框报错时不收，收着的淡回来；输入法开着时点一下不切换；换标签页、窄屏宽屏互换也回来
-    // 有鼠标的（窄窗口也算）和宽屏没有点一下，由右上角的沉浸阅读开关（index.html 的 .immerse-btn）切换，收起的是同一批东西；常驻的侧边栏不算这些层，开着就留着
+    // 有鼠标的（窄窗口也算）没有点一下，由右上角的沉浸阅读开关（index.html 的 .immerse-btn）切换；宽屏的触屏开关和点一下都有，收起的是同一批东西；常驻的侧边栏不算这些层，开着就留着
     {
       // 算不算点一下不量时长，看这一下里正文长按菜单弹没弹过（util.js 的 menuPop，和菜单共用 LONG_MS）：
       // 以前按住不到 400ms 就算点一下，菜单 200ms 就弹，按 200～400ms 两件事一起发生。
@@ -1927,7 +1924,7 @@ createApp({
         addEventListener('touchstart', e => {
           g = null;
           const log = scroller.value;
-          if (e.touches.length !== 1 || !narrow.value || !log?.contains(e.target) || stay() || typing()) return;
+          if (e.touches.length !== 1 || !log?.contains(e.target) || stay() || typing()) return;
           g = { x: e.touches[0].clientX, y: e.touches[0].clientY, moved: false, t0: e.timeStamp, stop: e.timeStamp - coast < 100, target: e.target };
         }, opt);
         addEventListener('touchmove', e => {

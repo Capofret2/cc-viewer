@@ -1,0 +1,200 @@
+/* 【样式分册】审稿看板（review-board.js）（tools 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ---------- 审稿看板（review-board.js）：整页的大卡片，自己滚；颜色只用主题色、赢绿输红、待判黄和灰阶。
+   上面是常看的（各工作区总览、现在和通关进度、通关历程），细节（送审版本、时间线、运行日志、AI 说的话、AI 的记录）默认折成一行 ---------- */
+.rb-page { width: min(1040px, 96vw); height: 90vh; max-height: 90vh; gap: 10px; }
+.rb-head { display: flex; align-items: center; gap: 10px; }
+.rb-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.rb-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.rb-head .head-btns { display: flex; gap: 8px; align-items: center; }
+.rb-ws { max-width: 260px; }
+.rb-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+.rb-body { transition: opacity 0.2s ease; }
+.rb-body.rb-busy { opacity: 0.45; }   /* 点了别的工作区、还没取回来 */
+.rb-sec { padding: 14px 0; border-top: 1px solid var(--line); }
+.rb-scroll > .rb-sec:first-of-type, .rb-body > .rb-sec:first-child { border-top: none; padding-top: 4px; }
+.rb-ov-sec + .rb-body > .rb-sec:first-child { border-top: 1px solid var(--line); padding-top: 14px; }
+.rb-sec h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.rb-sec h3 small, .rb-hint { font-weight: normal; font-size: 12px; color: var(--muted); }
+.rb-hint { margin: 8px 0 0; line-height: 1.6; }
+.rb-hint-top { margin: 0 0 8px; }
+.rb-foot { margin: 6px 0 4px; overflow-wrap: anywhere; }
+.rb-link { padding: 0; border: none; background: none; color: var(--me-strong); font-size: inherit; cursor: pointer; }
+.rb-link:disabled { color: var(--muted); }
+
+/* 各工作区总览：一个工作区一张小卡片，选中的描主题色；卡片里一排小方块是各关现在的状态 */
+.rb-ov { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.rb-ov-card { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+              background: var(--panel); color: var(--text); text-align: left; font-size: 13px; cursor: pointer;
+              transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease; }
+.rb-ov-card:hover { border-color: color-mix(in srgb, var(--me-strong) 45%, var(--line)); }
+.rb-ov-card.on { border-color: var(--me-strong); box-shadow: inset 0 0 0 1px var(--me-strong); background: color-mix(in srgb, var(--me-strong) 5%, var(--panel)); }
+.rb-ov-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rb-ov-top b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.rb-set { flex: none; padding: 0 7px; border-radius: 999px; background: var(--bg); color: var(--muted); font-style: normal; font-size: 11.5px; line-height: 18px; }
+.rb-set.test { color: var(--me-strong); background: color-mix(in srgb, var(--me-strong) 10%, var(--panel)); }
+.rb-ov-who, .rb-ov-meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-ov-cells { display: flex; flex-wrap: wrap; gap: 2px; padding: 1px 0; }
+.rb-ov-cells i { width: 8px; height: 8px; border-radius: 2px; background: var(--line); }
+.rb-ov-cells i.pass { background: var(--ok); }
+.rb-ov-cells i.run { background: color-mix(in srgb, var(--ok) 40%, var(--panel)); }
+.rb-ov-cells i.fail { background: color-mix(in srgb, var(--err) 50%, var(--panel)); }
+.rb-ov-cells i.fail.cleared { background: color-mix(in srgb, var(--err) 50%, var(--panel)); box-shadow: inset 0 0 0 1.5px var(--ok); }
+/* 状态点：在审呼吸，AI 在干活实心主题色，可能中断黄，停着灰 */
+.rb-sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.rb-sdot.run, .rb-sdot.busy { background: var(--me-strong); }
+.rb-sdot.run { animation: work-breathe 1.6s ease-in-out infinite; }
+.rb-sdot.warn { background: var(--wait); }
+
+/* 现在在干什么 + 通关进度：宽屏一行，窄屏折下去 */
+.rb-top { display: flex; flex-wrap: wrap; gap: 10px; }
+.rb-now { flex: 2 1 340px; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--bg); }
+.rb-now p { margin: 0; line-height: 1.7; font-size: 14px; }
+.rb-now p.dim { font-size: 13px; }
+.rb-dot { flex: none; width: 9px; height: 9px; margin-top: 8px; border-radius: 50%; background: var(--muted); }
+.rb-now.warn .rb-dot { background: var(--wait); }
+.rb-total { flex: 1 1 230px; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; }
+.rb-total small { color: var(--muted); font-size: 12px; }
+.rb-total b { font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.rb-total b span { font-size: 15px; color: var(--muted); font-weight: normal; }
+.rb-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rb-bar i { display: block; height: 100%; background: var(--me-strong); border-radius: 3px; transition: width 0.4s; }
+
+/* 这个工作区的开销：和通关进度同样的卡片，组成条一段一块（审稿各家主题色深浅、会话本身灰），点它展开底下的开销明细 */
+.rb-cost { align-items: stretch; background: none; color: var(--text); text-align: left; font: inherit; cursor: pointer; transition: border-color 0.2s ease; }
+.rb-cost:hover { border-color: color-mix(in srgb, var(--me-strong) 45%, var(--line)); }
+.rb-stack { display: flex; gap: 2px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rb-stack i { flex: 0 1 0; min-width: 0; transition: flex-grow 0.4s ease; }
+.rb-cost-parts { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.rb-cost-parts span { white-space: nowrap; }
+.rb-cost-parts i, .rb-cost-row i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; vertical-align: 0; }
+.rb-cost-rows { display: flex; flex-direction: column; gap: 4px; max-width: 520px; font-size: 13.5px; }
+.rb-cost-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 90px; align-items: baseline; gap: 8px; }
+.rb-cost-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-cost-row small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rb-cost-row b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.rb-cost-row.sum { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* 图例：方块是格子的底色，圆点是一次结果，短竖线是连胜，空心圈是通关，虚线是停了很久 */
+.rb-legend { display: flex; flex-wrap: wrap; column-gap: 12px; margin: -4px 0 10px; font-size: 12px; color: var(--muted); line-height: 2; }
+.rb-legend > span { white-space: nowrap; }
+.rb-legend i { display: inline-block; margin-right: 4px; vertical-align: -1px; }
+.rb-legend i.sq { width: 11px; height: 11px; border-radius: 3px; border: 1px solid var(--line); background: var(--panel); vertical-align: -2px; }
+.rb-legend i.pt { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.rb-legend i.pt.win { background: var(--ok); } .rb-legend i.pt.lose { background: var(--err); } .rb-legend i.pt.pend { background: var(--wait); }
+.rb-legend i.pt.wait { background: var(--panel); box-shadow: inset 0 0 0 1.5px var(--me-strong); }
+.rb-legend i.pt.ring { width: 12px; height: 12px; background: none; box-shadow: inset 0 0 0 1.5px var(--ok); vertical-align: -2px; }
+.rb-legend i.ln { width: 3px; height: 13px; border-radius: 2px; background: var(--ok); vertical-align: -2px; }
+.rb-legend i.br { width: 18px; height: 0; border-top: 1px dashed var(--muted); vertical-align: 3px; }
+.rb-legend b.tg { margin-right: 3px; font-size: 11px; color: var(--text); }
+/* 格子的底色（顶上那排、图例共用） */
+:is(.rb-cell, .rb-legend i.sq).pass { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 45%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).fail { background: color-mix(in srgb, var(--err) 9%, var(--panel)); border-color: color-mix(in srgb, var(--err) 30%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).run { background: color-mix(in srgb, var(--ok) 7%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 30%, var(--panel)); }
+:is(.rb-cell, .rb-legend i.sq).cleared { border-style: dashed; border-color: var(--ok); }   /* 通关过、后来又输了：进度还算 1 */
+.rb-cell.pend { box-shadow: inset 0 0 0 1.5px var(--wait); }
+
+/* 通关历程：左边一列是每次送审的时刻和版本，右边一关一列；顶上那排格子和下面的点按同样的等宽列对齐 */
+.rb-track { overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 2px; }
+.rb-track-in { --gut: 64px; display: grid; grid-template-columns: var(--gut) minmax(0, 1fr); min-width: calc(var(--gut) + var(--n) * 28px); }
+.rb-heads { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+.rb-cell { display: flex; flex-direction: column; align-items: center; gap: 1px; margin: 0 2px; padding: 5px 0 4px; min-width: 0; border: 1px solid var(--line);
+           border-radius: 8px; background: var(--panel); color: var(--text); font-variant-numeric: tabular-nums; cursor: pointer;
+           transition: background-color 0.3s ease, border-color 0.3s ease, outline-color 0.2s ease; outline: 2px solid transparent; outline-offset: 1px; }
+.rb-cell b { font-size: 12.5px; line-height: 1.2; }
+.rb-cell small { font-size: 9.5px; line-height: 1.2; color: var(--muted); }
+.rb-cell.pick { outline-color: var(--me-strong); }
+.rb-gut, .rb-plot { position: relative; transition: height 0.3s ease; }
+.rb-row-lab { position: absolute; left: 0; right: 8px; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
+              padding: 0; border: none; background: none; color: var(--text); line-height: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
+              transition: top 0.3s ease; }
+.rb-row-lab b { font-size: 11.5px; font-weight: 600; }
+.rb-row-lab small { font-size: 10px; color: var(--muted); white-space: nowrap; transition: color 0.15s ease; }
+.rb-row-lab:hover small { color: var(--me-strong); }
+.rb-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.rb-col-hl { fill: color-mix(in srgb, var(--me-strong) 9%, transparent); }
+.rb-ln { stroke: var(--line); stroke-width: 1.5; }
+.rb-ln.win { stroke: color-mix(in srgb, var(--ok) 70%, var(--panel)); stroke-width: 3; stroke-linecap: round; }
+.rb-pt { cursor: pointer; transform-box: fill-box; transform-origin: center; }
+.rb-pt-dot { fill: var(--muted); stroke: var(--panel); stroke-width: 1.5; transition: fill 0.3s ease; }
+.rb-pt-dot.win { fill: var(--ok); } .rb-pt-dot.lose { fill: var(--err); } .rb-pt-dot.pend { fill: var(--wait); }
+.rb-pt-dot.wait { fill: var(--panel); stroke: var(--me-strong); stroke-width: 1.8; animation: work-breathe 1.6s ease-in-out infinite; }
+.rb-pt-dot.miss { fill: var(--panel); stroke: var(--muted); stroke-dasharray: 2 2; }   /* 送了但没回来（被中断） */
+.rb-ring { fill: none; stroke: var(--ok); stroke-width: 1.6; }
+.rb-break { position: absolute; left: calc(-1 * var(--gut)); right: 0; height: 0; border-top: 1px dashed color-mix(in srgb, var(--muted) 55%, transparent); transition: top 0.3s ease; }
+.rb-break span { position: absolute; left: calc(var(--gut) + 50%); top: 0; transform: translate(-50%, -50%); padding: 0 8px; border-radius: 999px;
+                 background: var(--panel); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.rb-track-empty { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; }
+.rb-pop-enter-active { transition: opacity 0.25s ease, transform 0.4s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.rb-pop-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.rb-pop-enter-from, .rb-pop-leave-to { opacity: 0; transform: scale(0.3); }
+.rb-fade-enter-active, .rb-fade-leave-active { transition: opacity 0.3s ease; }
+.rb-fade-enter-from, .rb-fade-leave-to { opacity: 0; }
+
+/* 点开一关的详情、折着的几块：高度从 0 展开（grid 0fr → 1fr），收起时同样收回去 */
+.rb-roll { display: grid; grid-template-rows: 1fr; }
+.rb-roll > * { min-height: 0; overflow: hidden; }
+.rb-roll-enter-active, .rb-roll-leave-active { transition: grid-template-rows 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.rb-roll-enter-from, .rb-roll-leave-to { grid-template-rows: 0fr; opacity: 0; }
+.rb-cp { margin-top: 10px; padding: 10px 14px; border-radius: 12px; background: var(--bg); font-size: 13.5px; }
+.rb-cp p { margin: 0 0 4px; line-height: 1.6; }
+.rb-res { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.rb-res li { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.rb-res i, .rb-events i { position: relative; top: -1px; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+:is(.rb-res, .rb-events) i.win { background: var(--ok); }
+:is(.rb-res, .rb-events) i.lose { background: var(--err); }
+:is(.rb-res, .rb-events) i.pend { background: var(--wait); }
+.rb-fold { border-top: 1px solid var(--line); }
+.rb-fold-head { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 2px; border: none; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.rb-fold-head b { flex: none; font-size: 14.5px; }
+.rb-fold-head small { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-chev { flex: none; width: 7px; height: 7px; margin-right: 4px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+           transform: translateY(-2px) rotate(45deg); transition: transform 0.26s ease; }
+.rb-fold.open .rb-chev { transform: translateY(2px) rotate(225deg); }
+.rb-fold-head:hover .rb-chev { border-color: var(--text); }
+.rb-fold-body { padding: 0 0 14px; }
+
+/* 送审版本：一版一行，点开看和上一版的差异 */
+.rb-ver { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; overflow: hidden; scroll-margin-top: 8px; transition: border-color 0.2s ease; }
+.rb-ver.open { border-color: var(--me-strong); }
+.rb-ver-row { width: 100%; display: grid; grid-template-columns: auto auto 1fr 110px auto auto; align-items: center; gap: 10px;
+              padding: 9px 12px 2px; border: none; background: none; text-align: left; color: var(--text); font-size: 13.5px; }
+.rb-ver-res { display: flex; gap: 6px; }
+.rb-ver-res em { font-style: normal; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--bg); }
+.rb-ver-res em.win { color: var(--ok); } .rb-ver-res em.lose { color: var(--err); } .rb-ver-res em.pend { color: var(--wait); } .rb-ver-res em.fail { color: var(--muted); }
+.rb-change { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rb-change i { display: block; height: 100%; background: var(--me-strong); }
+.rb-change i.low { background: var(--err); }   /* 不到一成：规则第六节的底线都没过 */
+.rb-num { font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rb-ver-sub { margin: 0; padding: 0 12px 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-diff-box { border-top: 1px solid var(--line); padding: 10px 12px; }
+.rb-diff-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+.rb-diff { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.7; max-height: 60vh; overflow-y: auto; }
+.rb-diff del { background: color-mix(in srgb, var(--err) 16%, transparent); color: color-mix(in srgb, var(--err) 75%, var(--text)); text-decoration: line-through; }
+.rb-diff ins { background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration: none; }
+.rb-gap { display: block; margin: 4px 0; color: var(--muted); font-style: normal; font-size: 12px; text-align: center; }
+
+/* 时间线、运行日志、AI 说的话、AI 的记录 */
+.rb-said { padding: 8px 12px; border-left: 3px solid var(--line); margin-bottom: 8px; font-size: 13.5px; }
+.rb-said small { display: block; margin-bottom: 2px; }
+.rb-notes { font-size: 13.5px; padding: 10px 14px; border-radius: 12px; background: var(--bg); max-height: 70vh; overflow-y: auto; }
+.rb-events { margin: 0; padding: 0; list-style: none; font-size: 13px; display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow-y: auto; }
+.rb-events li { display: flex; align-items: baseline; gap: 8px; }
+.rb-events .rb-t { flex: none; font-variant-numeric: tabular-nums; min-width: 64px; }
+.rb-events li.k-提交 { font-weight: 600; }
+.rb-log { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-family: var(--mono); font-size: 12px;
+          white-space: pre-wrap; word-break: break-all; max-height: 50vh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .rb-pop-enter-active, .rb-pop-leave-active, .rb-fade-enter-active, .rb-fade-leave-active, .rb-roll-enter-active, .rb-roll-leave-active,
+  .rb-gut, .rb-plot, .rb-row-lab, .rb-break, .rb-chev { transition: none; }
+  .rb-sdot.run, .rb-pt-dot.wait { animation: none; }
+}
+@media (max-width: 760px) {
+  .rb-page { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
+  .rb-head { flex-wrap: wrap; }
+  .rb-ov { grid-template-columns: 1fr; }
+  .rb-track-in { --gut: 50px; }
+  .rb-ver-row { grid-template-columns: auto 1fr auto; row-gap: 4px; }
+  .rb-ver-row > .dim:nth-child(2) { grid-column: 2 / 4; }
+  .rb-change { grid-column: 1 / 3; }
+}
+

@@ -1,0 +1,64 @@
+/* 【样式分册】整页不滚、输入法和键盘、点按水波的层、主题色、选字高亮、字体（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* Vue 挂起来之前先藏着，不然模板里那几个弹窗会被浏览器照原样画出来闪一下。
+   #app 自己带 display，ID 的优先级压过属性选择器，所以这里必须连 #app 一起写 */
+[v-cloak], #app[v-cloak] { display: none; }
+/* 整页不滚动，只有对话区自己滚。body 只写 hidden 不够：它会转到窗口上，窗口没有滚动条，脚本却照样滚得动，
+   没打开的下拉面板（只是 visibility: hidden）伸出窗口下沿几百像素，Vimium C 的 d/u 就把整页连看板、标签栏一起滚走了。
+   所以 html 自己写上 hidden（body 的就不再转给窗口），body 用 clip 直接裁掉伸出去的部分，整页根本没有可滚的余量 */
+html { overflow: hidden; }
+body {
+  margin: 0; height: 100vh; height: 100dvh;   /* 手机地址栏伸缩时不会被挡掉一截 */
+  overflow: clip; overscroll-behavior: none;
+  background: var(--bg); color: var(--text);
+  font: 14px/var(--lh) system-ui, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
+/* 输入法弹出时浏览器直接压缩页面高度，这里不加过渡，跟浏览器同步、不落后 */
+#app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+/* 例外：手机上在弹出的卡片里打字时，主界面钉在键盘弹出前的高度不动，被键盘盖住的那截由 body 裁掉，只有卡片跟着上移
+   （app.js 的 kb-freeze；钉在底边的标签页栏按键盘高度往下补，见简洁模式标签页栏那段） */
+html.kb-freeze #app { height: var(--app-h); }
+/* 手机上点输入框（app.js 的 kb-lift）：主界面的高度由脚本写死，动画期间只动输入框那几样的 transform，
+   推到位再一次性改高度；body 照旧按视口裁，主界面比视口高的那一会儿被输入法盖住的那截裁掉 */
+html.kb-lift #app { height: var(--app-h); }
+/* 手机 Chrome 点到可交互元素时自己画的蓝色半透明方块不要：按下的反馈由点按水波（ripple.js）和振动（util.js 的 buzz）给 */
+* { -webkit-tap-highlight-color: transparent; }
+/* 点按水波（ripple.js）：画在整页最上面单独一层里（不插进按钮，免得打乱按钮里按位置选的规则），每帧贴着按钮的位置、圆角裁出一块，
+   里面一个灰色圆从按下的点放大到铺满再淡出；不挡点击 */
+.tap-ripple-layer { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+.tap-ripple { position: fixed; overflow: hidden; pointer-events: none; }
+.tap-ripple > i { position: absolute; border-radius: 50%; background: color-mix(in srgb, var(--text) 12%, transparent); transform: scale(0); }
+button {
+  font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 2px 10px; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button.danger:hover { border-color: var(--err); color: var(--err); }
+/* 主题色：--me 是用户气泡的底色，--me-strong 是它同色相的深色版，页面上的强调色都跟着它们走。
+   工具调用的状态色（成功绿、出错红、运行中黄）不受影响，那是在表达含义。 */
+/* --paid 是限量号花的点数用的对位色：色相大致转半圈（绿配红、蓝配橙、紫配黄、青配红、粉配绿、橙配蓝），一眼和主题色分得开 */
+:root[data-theme="blue"]   { --me: #d9e8f7; --me-strong: #2f7bc4; --paid: #c9742a; }
+:root[data-theme="purple"] { --me: #e6ddf7; --me-strong: #7a55c9; --paid: #a8861a; }
+:root[data-theme="pink"]   { --me: #f9dde8; --me-strong: #c2497f; --paid: #2f9a5a; }
+:root[data-theme="teal"]   { --me: #d5f0ef; --me-strong: #22857f; --paid: #c9453b; }
+:root[data-theme="amber"]  { --me: #fae4d3; --me-strong: #b8672c; --paid: #2c72b8; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="blue"]   { --me: #1e3a52; --me-strong: #6bb0e8; --paid: #e8a063; }
+  :root[data-theme="purple"] { --me: #33294d; --me-strong: #a98ae8; --paid: #d8bf5a; }
+  :root[data-theme="pink"]   { --me: #4a2233; --me-strong: #e88ab5; --paid: #6bc48c; }
+  :root[data-theme="teal"]   { --me: #1d3d3c; --me-strong: #5fc8c2; --paid: #ec7b6e; }
+  :root[data-theme="amber"]  { --me: #4a2f1e; --me-strong: #e79a63; --paid: #6aa8e8; }
+}
+/* 拖选文字的高亮跟着主题色走。用半透明的深色版，不用 --me：用户的气泡底色就是 --me，选中了会看不出来；
+   半透明叠在白底、气泡底、深色模式上都看得出一块，字色不动 */
+::selection { background: color-mix(in srgb, var(--me-strong) 32%, transparent); }
+
+/* 全站统一的无衬线等宽字体：从前往后找，系统里有哪个用哪个 */
+:root { --mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
+                "Ubuntu Mono", "Noto Sans Mono", "Liberation Mono", monospace; }
+pre, code { font: 12.5px/1.5 var(--mono); }
+pre { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius: 6px;
+      white-space: pre-wrap; word-break: break-all; max-height: 480px; overflow: auto; }
+/* code 是行内元素，它的盒子按最宽那一行算，窄屏上会比 pre 的内容区还宽一点点 */
+pre code { display: block; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+small { color: var(--muted); }
+

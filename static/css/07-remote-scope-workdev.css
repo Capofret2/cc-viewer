@@ -1,0 +1,22 @@
+/* 【样式分册】会话可见范围卡片、工作设备的小标签和小红点、所属用户那一行（remote 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 会话可见范围的卡片：面板里的开关一行一个 */
+.dd-panel.modes.share-panel { width: min(320px, 92vw); }
+.dd-panel.modes.share-panel .switch { padding: 2px 6px; }
+.dd-panel.modes.share-panel .global-pick { margin: 0 6px; }
+.dd-panel.modes.share-panel .dd-title + .global-pick { margin-top: -2px; }
+/* 工作设备（devices.js、服务器 workdev.py）：下看板那一格的卡片一台一行开关，名字后面淡淡写在线状态；新会话页里排成一行、放不下就折行 */
+.dd-panel.modes.work-panel { width: min(300px, 92vw); }
+.dd-panel.modes.work-panel .switch { padding: 2px 6px; }
+.dd-panel.modes.work-panel .empty { margin: 0 6px; white-space: normal; font-size: 12px; }
+.work-state { margin-left: 4px; font-size: 11px; color: var(--muted); }
+.work-state.on { color: #2e9e5b; }
+.work-state.bad { color: var(--err); }
+/* 小红点：一台自己的设备都没有时，从「＋ 添加设备」一路往外点到侧边栏按钮上（devices.js 的 devDot）。
+   跟在字后面的是行内的一颗；corner 钉在图标按钮的右上角（按钮自己要是定了位的，.icon-btn、.side-round 都是） */
+.rdot { display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 50%; background: #e5484d;
+        vertical-align: super; flex: none; }
+.rdot.corner { position: absolute; top: 7px; right: 7px; margin: 0; }
+.side-round { position: relative; }
+/* 全部会话卡片上的所属用户那一行；「私有」是管理员才看得到的别人的私有会话 */
+/* 账本和用户管理两个弹窗 */
+.picker.ledger { width: min(560px, 94vw); }

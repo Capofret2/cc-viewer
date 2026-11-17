@@ -1,0 +1,49 @@
+/* 【样式分册】本轮额度饼图、号主的接受预定和折扣设置（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 本轮额度：灰色用量块靠编号和列表对应，剩余固定绿，选中蓝，不为会话生成一整圈近似颜色。 */
+.picker.round-panel { --round-selected: #2a78d6; --round-left: #1baf7a; --round-used: #c4c9d0;
+  width: min(480px, 94vw); display: flex; flex-direction: column; gap: 10px; min-height: 210px; }
+.round-panel .info-head { flex-wrap: wrap; }
+.round-panel .info-head strong { margin-right: auto; }
+.round-panel .head-btns { margin-left: auto; }
+.round-body { overflow-y: auto; min-height: 100px; transition: opacity .18s ease; }
+.round-body.busy { opacity: .5; }
+.round-note { margin: 6px 0; color: var(--muted); font-size: 12px; text-align: center; }
+/* 号主的两样设置（接受他人预定、折扣）：饼图下面、「预定额度」上面，不滚动 */
+.round-owner { flex: none; overflow: visible; }
+.round-pie { display: block; width: min(240px, 100%); height: auto; margin: 12px auto; }
+.round-slice { fill: var(--round-used); stroke: var(--panel); stroke-width: 2; stroke-linejoin: round; cursor: pointer;
+  transition: fill .18s ease; }
+.round-slice.remaining { fill: var(--round-left); }
+.round-slice.on:not(.remaining) { fill: var(--round-selected); }
+.round-label { fill: var(--text); text-anchor: middle; dominant-baseline: middle; font-size: 11px; font-weight: 600;
+  paint-order: stroke; stroke: var(--panel); stroke-width: 3; stroke-linejoin: round; pointer-events: none; }
+.round-read { min-height: 24px; text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+.round-legend { display: grid; margin: 10px 0; gap: 2px; }
+.round-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  width: 100%; min-height: 40px; border: 0; background: transparent; text-align: left; padding: 8px;
+  transition: background .18s ease; }
+.round-row.on, .round-row:hover { background: var(--fill-hi); }
+.round-row:focus-visible { outline: 2px solid var(--round-selected); outline-offset: -2px; }
+.round-name { overflow-wrap: anywhere; }
+.round-row b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.round-key { display: grid; place-items: center; border-radius: 50%; width: 24px; height: 24px; background: var(--round-used);
+  color: #1f2328; font-size: 11px; }
+.round-key.remaining { background: var(--round-left); }
+.round-mask.round-pop-enter-active, .round-mask.round-pop-leave-active { transition: opacity .18s ease; }
+.round-pop-leave-active .round-panel { transition: transform .18s ease; }
+.round-mask.round-pop-enter-from, .round-mask.round-pop-leave-to { opacity: 0; }
+.round-pop-leave-to .round-panel { transform: scale(.96) translateY(8px); }
+@media (prefers-color-scheme: dark) {
+  .round-panel { --round-selected: #3987e5; --round-left: #199e70; --round-used: #77818e; }
+}
+@media (forced-colors: active) {
+  .round-slice { fill: Canvas; stroke: CanvasText; }
+  .round-slice.on { fill: Highlight; }
+  .round-label { fill: CanvasText; stroke: Canvas; }
+  .round-key { border: 1px solid CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-panel, .round-mask, .round-mask > .round-panel, .round-row, .round-slice, .round-body { animation: none !important; transition: none !important; }
+}
+
+* { box-sizing: border-box; }

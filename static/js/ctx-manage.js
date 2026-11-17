@@ -106,7 +106,7 @@ export const CtxManage = {
       <header class="info-head">
         <strong>管理上下文</strong>
         <small v-if="st.data">现在约 {{ kilo(st.data.total) }}</small>
-        <span class="head-btns"><button @click="$emit('close')">关闭</button></span>
+        <span class="head-btns"><button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="$emit('close')"></button></span>
       </header>
       <div class="ctxm-body">
         <p class="ctxm-note">把思考、工具调用、工具结果从往后的上下文里隐藏，Claude 之后就看不到这些内容了。用户和 Claude 说的话不能隐藏。

@@ -1,0 +1,83 @@
+/* 【样式分册】这一轮走到哪一步的状态行、细进度条、正在工作的点（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 对话列表末尾的「正在工作」：和 Claude 气泡左边对齐的转圈 */
+.working { align-items: center; gap: 8px; padding: 4px 2px; }
+/* 状态那句话前面的链路段名（phase.js），不加框线、只靠颜色区分，免得药丸框把这一行撑高：查看器、Claude Code、工具灰，出网黄、上游主题色、网络红；出错重试、推送断了时整句标黄 */
+/* 字号、行高和右边那句话（small）一样，上下才对得齐 */
+.work-src { flex: none; font-size: smaller; color: var(--muted); white-space: nowrap; margin-right: -4px; }
+/* 段名后面一个灰点和那句话隔开，和秒数前面的「·」一样：点前后各空 4px（抵掉一半的 gap） */
+.work-src:not(:empty)::after { content: '·'; margin-left: 4px; color: var(--muted); }
+.work-src.up { color: var(--me-strong); }
+.work-src.out { color: var(--wait); }
+.work-src.net { color: var(--err); }
+.working small { min-width: 0; color: var(--muted); }
+.working small.work-warn { color: var(--wait); }
+/* 额度恢复后自动继续：开关和后台任务那几行一样居中，后面一行小字说明打算几点发。
+   开关用界面上统一的拨动开关（.switch，用户反馈别再用浏览器自带的方框），字照旧 12px */
+.auto-go-switch { flex: none; font-size: 12px; }
+.auto-go-switch:has(input:disabled) { cursor: default; opacity: 0.6; }
+.spinner { width: 16px; height: 16px; border-radius: 50%; flex: none;
+           border: 2px solid var(--line); border-top-color: var(--me-strong); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+/* 这一轮的状态（不转圈）：上面一行段名和那句话居中，下面一行细进度条居中。整块固定两行高：
+   话再长也只占一行、末尾省略号，换句、换长短都不改高度，会话区不会跟着跳；全文在悬停或点开的卡片里 */
+.row.working { position: relative; }
+/* 上边多留 6px：下面的进度条只有 3px 高、看着轻，上下留得一样多时，离上面正文反而显得近 */
+.row.working.work-now { flex-direction: column; gap: 6px; padding-top: 10px; }
+.work-line { position: relative; width: 100%; cursor: default; }
+/* 换句时旧的往上滑走、新的从下面滑上来，两句叠在同一格里，滑出这一格的部分裁掉 */
+.work-clip { position: relative; height: 16px; overflow: hidden; }
+.work-say { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 4px; line-height: 16px; }
+.work-say .work-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-say .work-sec { flex: none; white-space: nowrap; margin-left: -4px; }   /* 秒数挨着那句话，空一格字的距离就够 */
+.work-roll-enter-active, .work-roll-leave-active { transition: transform 0.32s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.32s ease; }
+.work-roll-enter-from { transform: translateY(100%); opacity: 0; }
+.work-roll-leave-to { transform: translateY(-100%); opacity: 0; }
+/* 全文卡片：和标签页的悬停卡片（.now-tip）一个样子，没有边框的白卡片、同样的两层投影；在这一行正上方居中，从底边中点长出来。
+   太长时卡片限高、自己滚；能点能选字，所以不像 .now-tip 那样放过鼠标 */
+.work-tip { position: absolute; left: 50%; bottom: calc(100% + 6px); z-index: 30; box-sizing: border-box;
+            width: max-content; max-width: min(560px, calc(100% - 16px)); max-height: min(40vh, 240px); overflow-y: auto;
+            font-size: 12px; line-height: 1.8; padding: 8px 12px; border-radius: 16px; background: var(--panel);
+            box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3);
+            white-space: pre-wrap; overflow-wrap: anywhere; transform: translateX(-50%); transform-origin: 50% calc(100% + 6px); }
+.work-tip b { color: var(--me-strong); margin-right: 6px; }
+/* 这一行和卡片之间那 6px 空隙用一段透明区连上，鼠标从这一行滑向卡片时不会中途收起 */
+.work-tip::before { content: ''; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px; }
+/* 进出的动画和标签页卡片（tip-pop）同一套曲线：长出来末尾稍微冲过头再收回，收起时干脆地缩回 */
+.work-tip-enter-active { transition: opacity 0.14s ease-out, transform 0.42s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.work-tip-leave-active { transition: opacity 0.12s ease-in, transform 0.16s cubic-bezier(0.4, 0, 1, 1); }
+.work-tip-enter-from, .work-tip-leave-to { opacity: 0; transform: translateX(-50%) translateY(8px) scale(0.86); }
+@media (prefers-reduced-motion: reduce) {
+  .work-roll-enter-active, .work-roll-leave-active { transition: opacity 0.32s ease; }
+  .work-roll-enter-from, .work-roll-leave-to { transform: none; }
+  .work-tip-enter-active, .work-tip-leave-active { transition: none; }
+}
+/* 细进度条（phase.js 的 STEPS）：在那句话底下居中，存在感弱。
+   走过的淡绿、当前这格一道绿光来回扫、没到的灰；出状况标黄，推送断了标红 */
+.work-steps { width: min(260px, calc(100% - 28px)); height: 3px; display: flex; gap: 2px; }
+.work-steps i { flex: 1; position: relative; overflow: hidden; border-radius: 2px; background: var(--line);
+                transition: background 0.3s ease; }
+.work-steps i.done { background: color-mix(in srgb, var(--me-strong) 50%, var(--line)); }
+.work-steps i.now { --c: var(--me-strong); background: color-mix(in srgb, var(--c) 22%, var(--line)); }
+.work-steps i.now.warn { --c: var(--wait); }
+.work-steps.lost i.now { --c: var(--err); }
+.work-steps i.now::after { content: ''; position: absolute; inset: 0; width: 60%;
+                           background: linear-gradient(90deg, transparent, var(--c), transparent);
+                           animation: step-sweep 1.4s ease-in-out infinite; }
+@keyframes step-sweep { from { transform: translateX(-100%); } to { transform: translateX(170%); } }
+@media (prefers-reduced-motion: reduce) { .work-steps i.now::after { animation-duration: 4s; } }
+/* 后台任务、约好叫醒那两行：16px 的静止小钟，一看就知道这一轮已经结束了。
+   和这一轮的状态（work-now）一样在正文那栏居中，额度恢复后自动继续那行跟着一起居中 */
+.row.working:is(.bg-work, .auto-go) { justify-content: center; text-align: center; }
+.bg-mark { width: 16px; height: 16px; border-radius: 50%; flex: none; position: relative; border: 2px solid var(--line); }
+.bg-mark::before, .bg-mark::after { content: ''; position: absolute; left: calc(50% - 0.75px); background: var(--muted); border-radius: 1px; }
+.bg-mark::before { top: 18%; width: 1.5px; height: 34%; }
+.bg-mark::after { top: calc(52% - 0.75px); width: 30%; height: 1.5px; }
+
+/* Claude 正在工作的点（.dot.run）：呼吸的实心点，写在后面「工作中的点」那条（work-breathe），各处统一 */
+
+.mini { font-size: 12px; padding: 0 8px; margin-left: auto; }
+.picker textarea { font: inherit; color: inherit; resize: vertical; }
+.picker-foot { display: flex; justify-content: space-between; align-items: center; }
+.picker-foot label, .picker-foot .field { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.picker-foot .ui-select { font: inherit; color: var(--text); }

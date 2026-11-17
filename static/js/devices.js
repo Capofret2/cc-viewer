@@ -183,7 +183,9 @@ export function useDevices({ askClaude, meReady }) {
       await loadDevices();
     } catch (e) { dev.msg[d.name] = { ok: false, text: e.message }; }
   });
-  function startEdit(d) {
+  // 不能叫 startEdit：待办页（todos.js）也导出这个名字，app.js 合并各页的函数时后面的盖掉前面的，
+  // 「修改名称和备注」点下去调到的就成了待办页改标题的那个，表单出不来
+  function startDevEdit(d) {
     Object.assign(dev.edit, { name: d.name, to: d.name, note: d.note || '' });
     dev.confirm = '';
   }
@@ -322,7 +324,7 @@ export function useDevices({ askClaude, meReady }) {
   return {
     workMine, workShown, workOn, workText, workCount, toggleWork, devDot, CLOUD,
     dev, loadDevices, openDevices, openDevice, addDevice, closeDevices, devBack, addPc, openLink, linkCmd, linkLeft, linkOk, linkBad, linkSteps, copyCmd,
-    devState, devDesc, histWho, lastText, addedText, pendingIcon, pendingText, toggleDev, testDev, pauseDev, startEdit, saveEdit, askDelete, doDelete,
+    devState, devDesc, histWho, lastText, addedText, pendingIcon, pendingText, toggleDev, testDev, pauseDev, startDevEdit, saveEdit, askDelete, doDelete,
     copyUninstall, addServer, keyCmd, copyKeyCmd, saveServer, askLink, askClaudeDev, devTitle, HOWTO, OS_LABEL, UNINSTALL,
   };
 }

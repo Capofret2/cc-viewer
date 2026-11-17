@@ -1,0 +1,60 @@
+/* 【样式分册】小标签弹出的账号卡片（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 卡片现在在对话区这个滚动区里，伸出对话区顶上会被裁掉：手机上限高，里面自己滚 */
+@media (max-width: 760px) {
+  .bar-tools .dd-panel { max-height: calc(100dvh - 200px); overflow-y: auto; overscroll-behavior: contain; }
+  /* 账号卡片省列宽：重置时间不写 in（还是两个单位，「2h 13m」），代理端口只写最后一位（「-4」） */
+  .acct-panel :is(.q-in-pre, .port-long) { display: none; }
+  .acct-panel .port-short { display: inline; }
+}
+/* 账号卡片里写「已重置」的那格后面没有重置时间：把右边那格空的收掉，它自己跨两列，不撑宽百分比那一列 */
+.acct-panel .q-reset { grid-column: span 2; }
+.acct-panel .q-reset + .q-in { display: none; }
+/* 账号卡片的 5 小时、本周各一格（quota.js 的 QuotaCell）：两格一样宽，数字和重置时间在上、细血条在下。
+   颜色只画在血条上（够用绿、过半黄、快见底红，分档同 quota.js 的 tier），数字用正文色，只有快见底才变红；不垫权威读数的淡底 */
+/* 代理那一列整列不要（各号都走同一个端口）：表头和各行的代理格都藏掉，少一列轨道。
+   按类名藏、不按最后一格藏：点一行时水波（ripple.js）临时塞进行里当最后一个，按位置藏的话代理格会露出来闪一下 */
+.acct-panel .acct-table { grid-template-columns: auto minmax(104px, 1fr) minmax(104px, 1fr) auto; }
+.acct-panel .acct-head > .acct-head-proxy, .acct-panel .acct-row > .acct-proxy-cell { display: none; }
+/* 查询列靠右：表头（代理那格藏着，它是倒数第二个）和各行几分钟前 */
+.acct-panel .acct-head > span:nth-last-child(2), .acct-panel .acct-row > .acct-dim { justify-self: end; text-align: right; }
+/* 表头这一行的内边距比下面各行小 4px，靠右后要补上才和几分钟前对齐 */
+.acct-panel .acct-head > span:nth-last-child(2) { margin-right: 4px; }
+.acct-panel :is(.acct-table, .acct-body) > .acct-row > .acct-balance { grid-column: span 2; }
+.q-cell { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.q-cell-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.acct-panel .q-cell b { color: var(--muted); font-size: 12px; font-weight: normal; font-variant-numeric: tabular-nums; }
+.acct-panel .q-cell b.q-low { color: #d0453a; }
+/* 本周那格写自己订的「订x%」时用周预定的深蓝（同血条上的 q-blue-w），整号快见底也不变红：这份是自己的 */
+.acct-panel .q-cell b.q-own { color: #2f6fd0; }
+.q-cell .q-in { margin-left: 0; }
+.q-cell .q-bar { --r: 3px; height: 6px; border-radius: 3px; }
+.q-cell .q-bar .q-seg { transition: width 0.3s ease, background-color 0.3s ease; }
+.q-cell.q-mid .q-bar .q-rest { background: #c79a1e; }
+.q-cell.q-low .q-bar .q-rest { background: #d0453a; }
+@media (prefers-reduced-motion: reduce) { .q-cell .q-bar .q-seg { transition: none; } }
+/* 账号卡片里套餐比 Pro 大的号（满额超过 100%）按格子画（quota.js 的 layer、view.lines）：一格是一个普通号的满额，
+   每行最多 5 格、格间一道细刻度，排满一行再往上排一行，最上面一行先用完；所有号的管子都是上面那 6px，行与行隔 2px。
+   5 倍号 1 行 5 格，和普通号一样高；5 小时 20 倍、本周 10 倍的号 5 小时 4 行、本周 2 行，零头那行（最上面）短一截。
+   有两行以上时（multi，r2～r6 是行数）百分比那行和血条贴紧：字的行高收到 12px、隔 2px，一格高 12 + 2 + 行数 × 8 - 2；
+   表里有这样的号时，每个号的两格都按行数最多的那个定高，行数少的号字和血条整体上下居中，各行一样高；没有就照旧 */
+.q-lines { display: flex; flex-direction: column; gap: 2px; }
+.q-cell:has(> .q-lines.multi) { gap: 2px; }
+.q-cell:has(> .q-lines.multi) > .q-cell-top { height: 12px; line-height: 12px; }
+.acct-table:has(.q-lines.multi) .q-cell { justify-content: center; }
+.acct-table:has(.q-lines.r2) .q-cell { height: 28px; }
+.acct-table:has(.q-lines.r3) .q-cell { height: 36px; }
+.acct-table:has(.q-lines.r4) .q-cell { height: 44px; }
+.acct-table:has(.q-lines.r5) .q-cell { height: 52px; }
+.acct-table:has(.q-lines.r6) .q-cell { height: 60px; }
+@media (max-width: 760px) { .acct-panel .acct-table { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; } }
+/* 只写最后一位的端口：平时不露，手机上的账号卡片才换上 */
+.port-short { display: none; }
+/* 卡片里的选项：圆角大一号，选中的垫主题色浅底 */
+.bar-tools .dd-panel .dd-item { border-radius: 14px; padding: 7px 12px; border-color: transparent; }
+.bar-tools .dd-panel .dd-item.on { background: color-mix(in srgb, var(--me) 70%, transparent); }
+.bar-tools .dd-panel div.dd-item.acct-row { border-radius: 999px; }
+.bar-tools .dd-panel .dd-title { padding: 2px 12px 0; }
+@media (prefers-reduced-motion: reduce) {
+  .bar-tools .dd-panel, .bar-tools .dd.on > .dd-panel, .bar-tools .dd:hover > .dd-panel { transition: none; }
+}
+

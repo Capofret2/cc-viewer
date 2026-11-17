@@ -1,0 +1,71 @@
+/* 【样式分册】查看器端到端卡顿生命值和最近十分钟延迟曲线（core 域）。 */
+.bar-tools .latency-dd { flex: none; }
+/* 定宽、文字靠左：毫秒数从两位变成四位时不再挤动顶栏别的东西 */
+.bar-tools .latency-chip { gap: 5px; padding-inline: 8px; font-variant-numeric: tabular-nums; min-width: 78px; justify-content: flex-start; }
+.latency-chip.good, .latency-summary.good { color: var(--ok); }
+.latency-chip.warn, .latency-summary.warn { color: var(--warn-y); }
+.latency-chip.bad, .latency-chip.disconnected, .latency-summary.bad, .latency-summary.disconnected { color: var(--err); }
+.latency-chip.pending { color: var(--muted); }
+.latency-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--muted); transition: background-color .2s, box-shadow .2s; }
+.latency-dot.good { background: var(--ok); }
+.latency-dot.warn { background: var(--warn-y); }
+.latency-dot.bad, .latency-dot.disconnected { background: var(--err); }
+.latency-dot.pending { background: var(--muted); animation: latency-pulse 1.2s ease-in-out infinite; }
+.latency-chip.good .latency-dot { background: var(--ok); }
+.latency-chip.warn .latency-dot { background: var(--warn-y); }
+.latency-chip.bad .latency-dot, .latency-chip.disconnected .latency-dot { background: var(--err); }
+.latency-chip.pending .latency-dot { background: var(--muted); }
+@keyframes latency-pulse { 50% { opacity: .35; } }
+
+.latency-summary.good .latency-dot { background: var(--ok); }
+.latency-summary.warn .latency-dot { background: var(--warn-y); }
+.latency-summary.bad .latency-dot, .latency-summary.disconnected .latency-dot { background: var(--err); }
+.bar-tools .latency-panel { width: min(360px, calc(100vw - 24px)); white-space: normal; gap: 8px; padding: 14px; }
+.latency-panel .dd-title b { color: var(--text); font-size: 13px; }
+.latency-summary { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; }
+.latency-summary small { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: normal; }
+.latency-chart { min-width: 0; }
+.latency-read { min-height: 18px; display: flex; align-items: baseline; gap: 8px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.latency-read b { color: var(--text); font-weight: 600; }
+.latency-read .good { color: var(--ok); }
+.latency-read .warn { color: var(--warn-y); }
+.latency-read .bad { color: var(--err); }
+.latency-svg { display: block; width: 100%; height: 128px; overflow: visible; }
+.latency-grid { stroke: var(--line); stroke-dasharray: 2 3; stroke-width: 1; }
+.latency-axis-label { fill: var(--muted); font-size: 9px; }
+.latency-line { fill: none; stroke: var(--me-strong); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: d .2s ease; }
+.latency-point { stroke: var(--panel); stroke-width: 1.5; transition: cx .2s, cy .2s, fill .2s; }
+.latency-point.good { fill: var(--ok); }
+.latency-point.warn { fill: var(--warn-y); }
+.latency-point.bad { fill: var(--err); }
+.latency-focus { fill: var(--panel); stroke-width: 2; }
+.latency-focus.good { stroke: var(--ok); }
+.latency-focus.warn { stroke: var(--warn-y); }
+.latency-focus.bad { stroke: var(--err); }
+/* 只在看得见时接鼠标（visible）：卡片收起时只是 visibility: hidden，这块还悬在小标签上方、压着正文；
+   SVG 的 all 不管可不可见都接，光标成了十字、正文选不中 */
+.latency-hit { fill: transparent; pointer-events: visible; cursor: crosshair; }
+.latency-axis { display: flex; justify-content: space-between; margin: -2px 1px 0; color: var(--muted); font-size: 10px; }
+.latency-recent { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.latency-recent > span { white-space: nowrap; }
+.latency-mini { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--muted); }
+.latency-mini.good { background: var(--ok); }
+.latency-mini.warn { background: var(--warn-y); }
+.latency-mini.bad { background: var(--err); }
+.latency-error { margin: 0; color: var(--err); font-size: 11px; white-space: normal; }
+.latency-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 10px; }
+.latency-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.latency-legend .latency-dot { width: 6px; height: 6px; }
+@media (max-width: 760px) {
+  .bar-tools .latency-chip { padding-inline: 7px; font-size: 12px; min-width: 72px; }
+  .bar-tools .latency-panel { width: min(360px, calc(100vw - 20px)); padding: 12px; }
+}
+/* 这颗悬停就弹卡片的话，弹出来一大片还粘着鼠标，很恼人；所以点圆点才弹。
+   悬停展开是 05、39 里小标签那排通用的规则，这里用更高的优先级盖掉：悬停时保持收起的样子；
+   点开（.on）和键盘焦点（:focus-visible）照旧能展开 */
+@media (hover: hover) {
+  .bar-tools .latency-dd:not(.on):hover > .dd-panel {
+    opacity: 0; visibility: hidden; transform: translateY(8px) scale(0.86);
+    transition: opacity 0.12s ease-in 0.08s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0.08s, visibility 0s 0.24s;
+  }
+}

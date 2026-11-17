@@ -1,0 +1,87 @@
+/* 【样式分册】全部会话的卡片墙、已归档、标签栏、弹窗外壳（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 卡片上的金额：同侧边栏那一列（等宽、前面的零灰、「¥」在后面），固定在标题右上角 */
+:is(.card-cost, .card-recent, .group-recent) .pts { margin-right: 0; font-family: var(--mono); font-size: 11.5px; }
+.card-recent { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.recent-short { display: none; }
+/* 列表上方的合计：字靠左、数靠右，右边和卡片里的金额对齐（13px 是电脑卡片的内边距加边框，手机上见「手机上一行一个会话」） */
+.group h3 .group-recent { flex: 1 0 auto; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-right: 13px; }
+/* 别人的私有会话：标题前的红色小锁，提醒查看器账号非必要不看 */
+.card-lock { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; fill: none; stroke: var(--err); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* 卡片墙上标题、标签、下面的两行照旧竖着排，标题底下的空挤在标题后面，别的贴底（手机上的一行两行见「手机上一行一个会话」） */
+.card-top { display: contents; }
+.overview .card > :nth-child(2) { margin-top: 0; }
+.overview .card-top > .card-title { margin-bottom: auto; }
+.card-sub { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--muted); }
+.card-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-gone > span { flex: 1; min-width: 0; }
+/* 已归档默认收成一行 */
+/* 已归档、他人的会话那两行紧贴上面的「展开其余」，下面的卡片隔开一点 */
+.group:is(.archived, .others) h3 { margin: 2px 0 0; }
+.group:is(.archived, .others) h3 .group-more { margin-top: 0; }
+.arch-inner, .others .cards { padding-top: 6px; }
+.arch-note { margin: 0 2px 8px; color: var(--muted); font-size: 12px; text-align: center; }
+/* 展开、收起：高度跟着内容长（同申请卡的按钮那样用网格的 0fr、1fr），不会一下子顶开 */
+.arch-body { display: grid; grid-template-rows: 1fr; }
+.arch-inner { min-height: 0; overflow: hidden; }
+.arch-body-enter-active, .arch-body-leave-active { transition: grid-template-rows 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease; }
+.arch-body-enter-from, .arch-body-leave-to { grid-template-rows: 0fr; opacity: 0; }
+/* 筛选、取消归档时：走的钉在原位淡出（sessions.js 的 pinLeave），剩下的滑过去补位，不是等它走完才跳 */
+.overview .cards { position: relative; }
+.ov-card-move { transition: transform 0.25s cubic-bezier(0.3, 1.18, 0.5, 1); }
+.tag-side .tag-item { transition: background-color 0.15s ease, color 0.15s ease; }
+.card-lock { transition: opacity 0.15s ease; }
+/* 标签的外层：电脑上不占位（左边竖着一列），手机上是能横滑的两行（宽度由 sessions.js 的 fitTagRows 算） */
+.tag-rows { display: contents; }
+@media (max-width: 760px) {
+  /* 手机上一行一个会话：不要卡片框，也不要分割线，靠间距和圆角的底色分开 */
+  .overview .cards { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .overview .cards > .card, .overview .archived .cards > .card { min-height: 0; padding: 8px; gap: 3px; border: none; border-radius: 12px; background: none; }
+  /* 压成两行。第一行：小锁、标题（一行放不下省略）、标签、金额；第二行：所有者、谁能看、工作区（省略），时间和大小不换行，和金额右对齐 */
+  .overview .card-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .overview .card-top > .card-title { display: contents; }
+  .overview .card-lock { flex: none; align-self: center; margin-right: 0; }
+  .overview .card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .card-top > .tags { order: 1; flex: 0 1 auto; max-width: 38%; flex-wrap: nowrap; overflow: hidden; }
+  .overview .card-top > .tags > .tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .card-cost { order: 2; flex: none; float: none; margin-left: 0; }
+  .overview .card-sub { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .overview .card-who { flex: 1; min-width: 0; }
+  .overview .card-when { flex: none; white-space: nowrap; }
+  .overview .card-recent { flex: none; gap: 0; }
+  .overview .recent-label { display: none; }
+  .overview .recent-short { display: inline; }
+  .group h3 .group-recent { flex: 1 0 auto; padding: 0 8px; }
+  /* 已归档：归档人和时间优先留全，放不下先省略前面的所有者 */
+  .overview .card-gone > span { display: flex; gap: 0.35em; overflow: hidden; }
+  .overview .gone-owner { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .overview .gone-by { flex: none; white-space: nowrap; }
+  .overview .cards > .card.on { background: var(--fill); }
+  .overview .cards > button.card:hover { background: var(--fill); }
+  .groups { padding-right: 0; scrollbar-width: none; }
+  .groups::-webkit-scrollbar { display: none; }
+  /* 标签：两行药丸一起横滑。每行按药丸自己的宽度等间距排，上下不对齐；选中的不加粗，免得变宽挤出第三行 */
+  .tag-side { display: block; flex: none; width: auto; overflow: auto hidden; padding: 0; border: none; scrollbar-width: none; }
+  .tag-side::-webkit-scrollbar { display: none; }
+  .tag-rows { display: flex; flex-wrap: wrap; gap: 6px; width: max-content; }
+  .tag-side .tag-item { flex: none; gap: 6px; padding: 5px 12px; border: none; border-radius: 999px; font-size: 13px; }
+  .tag-side .tag-item:not(.on) { background: var(--fill); }
+  .tag-side .tag-item.on { font-weight: normal; }
+  .tag-side .tag-item > span { display: inline-flex; align-items: center; gap: 6px; }
+  .tag-side .menu-dot { flex: none; margin: 0; }
+}
+/* 弹窗（账本、预定、设备、重命名这些）：压暗的底慢慢浮现，卡片由小变大弹出来；里面列表的一项圆角也放大 */
+.mask > :is(.picker, .overview) { animation: pop-in 0.42s cubic-bezier(0.3, 1.45, 0.55, 1); transform-origin: 50% 60%; }
+/* 关掉时（外面包了 <transition name="card-mask"> 的：全部会话、人设卡）：底淡出，卡片缩一点往下沉着淡掉 */
+.card-mask-leave-active { transition: opacity 0.2s ease; }
+.card-mask-leave-active > * { transition: transform 0.2s ease; }
+.card-mask-leave-to { opacity: 0; }
+.card-mask-leave-to > * { transform: scale(0.95) translateY(10px); }
+/* 多行文字框不是药丸：999px 的圆角在几行高的框上成了一个大椭圆，四角的字全被挡住；
+   :not([type]) 只为把具体度抬到和上面那条一样（文字框没有 type），写在后面才盖得住 */
+:is(.picker, .overview, .side-settings, .fresh-form, .dd-panel, .tag-panel) textarea:not([type]) { border-radius: 14px; padding: 10px 14px; line-height: 1.6; }
+/* 全部会话：最近 N 分钟的数字框也是药丸，内边距收一点，五位数加上下箭头放得下（以前 300 被截成「30」） */
+.overview .ov-ctrl input { padding: 4px 10px; width: calc(5ch + 56px); }
+/* 卡片墙：会话卡片圆角放大到和弹窗里其他块一样；一张张进出（换筛选、展开收起、刷新）缩放淡入淡出 */
+.overview .card { border-radius: 16px; transition: background-color 0.15s, border-color 0.15s; }
+.ov-card-enter-active, .ov-card-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.ov-card-enter-from, .ov-card-leave-to { opacity: 0; transform: scale(0.96); }

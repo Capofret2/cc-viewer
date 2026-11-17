@@ -1,0 +1,83 @@
+/* 【样式分册】上下文组成卡片（环形图、两种视角）、会话信息弹窗（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 上下文组成卡片（ctx-ring.js）：左边环形图，右边这一层的各块；底下一行悬停说明、一段灰字说明怎么算的 */
+.dd-panel.ctx-panel { width: min(620px, 94vw); white-space: normal; gap: 6px; }
+/* 用网格摆：电脑上路径一行、图在左表在右、悬停说明一行、灰字一行。表和灰字包在 ctx-scroll 里，
+   电脑上这层不占位（display: contents），手机上它是中间单独滚的那一块（见窄屏那一段） */
+/* align-content: start：两种视角叠在同一格、矮的那张被撑到和高的一样高时，多出来的高度留在最底下；
+   不然网格把它摊给各行，悬停说明那块淡底被拉高、字贴在上面，看着下边距比别的三边大 */
+.ctx-map { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 8px 14px; min-width: 0; align-content: start;
+           grid-template-areas: "crumbs crumbs" "ring list" "line line" "note note"; }
+.ctx-crumbs { grid-area: crumbs; }
+.ctx-ring { grid-area: ring; }
+.ctx-scroll { display: contents; }
+.ctx-list { grid-area: list; }
+.ctx-note { grid-area: note; }
+.ctx-line { grid-area: line; }
+/* 上下文 / 花费两种视角的切换：思考强度那种滑动药丸，两档、正文字体 */
+.effort-seg.ctx-views { margin: 0; width: 140px; flex: none; }
+/* 两种视角叠在同一格：卡片高度取两份里高的，切换时不变；不在看的那份藏起来，也不接鼠标 */
+.ctx-stack { display: grid; min-width: 0; }
+.ctx-stack > .ctx-map { grid-area: 1 / 1; }
+.ctx-stack > .ctx-map.off { visibility: hidden; }
+/* 还没取到、取失败时的那一行撑到和图一样高：切视角时卡片不缩，鼠标还在卡片里 */
+.ctx-map > .empty, .ctx-map > .error { grid-column: 1 / -1; min-height: 250px; margin: 0; display: grid; place-items: center; }
+.effort-seg.ctx-views button { font: 12px system-ui, sans-serif; padding: 2px 0; }
+.ctx-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 12px; min-height: 22px; }
+.ctx-crumbs button { padding: 1px 6px; border: none; border-radius: 6px; background: none; color: var(--me-strong); font-size: 12px; }
+.ctx-crumbs button:hover:not(:disabled) { background: var(--code); }
+.ctx-crumbs button:disabled { color: var(--text); font-weight: 600; cursor: default; }
+.ctx-crumbs .sep { color: var(--muted); }
+.ctx-crumbs small { margin-left: auto; color: var(--muted); }
+.ctx-ring { width: 250px; height: 250px; touch-action: manipulation; }
+/* 扇形之间留一道和卡片同色的细缝，相邻的块分得开 */
+.ctx-ring path { stroke: var(--panel); stroke-width: 1; cursor: pointer; transition: opacity 0.12s; }
+.ctx-ring path.dim { opacity: 0.32; }
+.ctx-ring path.rest { cursor: default; }
+.ctx-hole { fill: var(--panel); stroke: var(--line); }
+.ctx-hole.up { cursor: pointer; }
+.ctx-hole.up:hover { fill: var(--code); }
+.ctx-hole-num, .ctx-hole-sub { text-anchor: middle; pointer-events: none; }
+.ctx-hole-num { font-size: 17px; font-weight: 700; fill: var(--text); }
+.ctx-hole-sub { font-size: 10.5px; fill: var(--muted); }
+.ctx-list { min-width: 0; max-height: 250px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px;
+            overscroll-behavior: contain; }
+.ctx-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto 40px; align-items: center; gap: 6px;
+           padding: 3px 6px; border: none; border-radius: 6px; background: none; text-align: left; font-size: 12.5px; color: var(--text); }
+.ctx-row:hover, .ctx-row.on { background: var(--code); }
+.ctx-row i { width: 10px; height: 10px; border-radius: 3px; }
+.ctx-row .ctx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-row b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+/* 含按字数分摊的数：虚线下划线，和 API 准数分开 */
+.ctx-row b.guess { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.ctx-row small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
+.ctx-line { display: flex; flex-direction: column; gap: 1px; min-height: 38px; padding: 4px 8px; border-radius: 8px;
+            background: var(--code); font-size: 12px; color: var(--muted); }
+.ctx-line .ctx-trail { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-line b { color: var(--text); }
+.ctx-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+/* 花费视角：派出去的任务（ctx-ring.js 的 runs）摆在悬停说明和灰字之间，只在有的时候多出这一行 */
+.ctx-map.has-runs { grid-template-areas: "crumbs crumbs" "ring list" "line line" "runs runs" "note note"; }
+.ctx-runs { grid-area: runs; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px; background: var(--bg); font-size: 12px; }
+.ctx-runs-head { margin: 0 0 2px; color: var(--muted); line-height: 1.5; }
+.ctx-runs-head b { color: var(--text); font-variant-numeric: tabular-nums; }
+.ctx-run { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; align-items: baseline; gap: 2px 8px; }
+.ctx-run .ctx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-run small { color: var(--muted); font-size: 11px; }
+.ctx-run b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.ctx-run .ctx-run-label { grid-column: 1 / -1; margin-top: -2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-runs .error { margin: 0; }
+/* 切换、总数、会话信息入口那一行：悬停卡片里放在最底下（foot），和上面的图之间不画线（用户反馈去掉）；会话信息弹窗里在图上面 */
+.ctx-views-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ctx-views-box.foot { flex-direction: column-reverse; }
+.ctx-switch { justify-content: flex-start; }
+/* 总数太长时自己截；「会话信息…」不许折成两行 */
+.ctx-switch small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-switch .mini { margin-left: auto; flex: none; white-space: nowrap; }
+/* 会话信息弹窗：环形图在最上面，原来的各项在下面，整个一起滚；图和下面的信息隔一条线 */
+.info-scroll { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.info-scroll > .info-body { overflow: visible; }
+.info-scroll > .ctx-views-box { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+/* 血条和字放在同一行里（不是两个并排的弹性盒子各自按盒子居中）：字形落在行框里偏上还是偏下随字体变，
+   按盒子居中就会和字错开。血条按这一行的基线往上抬到字形中心：大写字母和数字的中心在基线上半个 cap 高，
+   cap 是当前字体自己的度量；不认 cap 单位的浏览器按 0.35em 估（常见字体 cap 约 0.7em） */
+.acct-chip { display: inline-block; white-space: nowrap; }

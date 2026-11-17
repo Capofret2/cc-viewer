@@ -1,0 +1,97 @@
+/* 【样式分册】侧边栏的子会话卡片、分组、冷了的分界线（family 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 子会话卡片（index.html「最近」里的 side-subs，只靠缩进看不出归属，照输入框上的指令卡片做）：
+   点父会话第二行开头那个数（.side-kids）展开收起，展开着那个数垫主题色浅底。展开时父会话那行（.fam-open）变成一颗白药丸，
+   底色、细边、阴影同输入框；卡片和侧边栏同一个白底，靠外投的影子勾出轮廓，一样宽，上面那截（--tuck，行高的一半）藏在白药丸后面，往下长出来，
+   两边是竖直的直线、正好和药丸两头的半圆相切，下面两个角是同药丸的圆角。长出、缩回、内容变了长高变矮的动画在 sessions.js 的 subsGrow / subsShrink。
+   卡片跟着外面的网格（subgrid）共用点、名字、时间三列，时间那一列和外面的行一样宽，花费、时间才和父会话那行对齐（自己一套网格时差了 5px）。
+   卡片左右各垫 4px，行的左右内边距相应少 4px：subgrid 里卡片和行的内边距都算进两头那列，加起来和外面的行（左 10、右 12，手机上右 48）一样，
+   两头的列不会被撑宽（以前缩进 18px 时撑宽了第一列、所有行一起往右挪）。多了或少了一个子会话、数变了都有淡入淡出 */
+/* 一行连同它的卡片包在 .side-fam 里（index.html）：跟着外面的列（subgrid），里面没有行距。卡片缩没了（高度等于藏在药丸后面那截、
+   上外边距负这么多）就占 0 高，外面的行一点不动；直接排在列表里时卡片前后各占一份行距，缩没了还多 2px，删掉那一下下面的会话往上跳。
+   药丸和卡片在同一层：药丸不加框线、自己不投影，不然它的影子落在卡片上；影子画在 .side-fam 的 ::before 上，
+   沿药丸加卡片整个轮廓（上面两角同药丸的半圆，下面同卡片的圆角），只有外投的影子没有底，不画在盒子里面，药丸和卡片上都没有影子。
+   它跟着卡片的实际高度走，不受卡片长高时截行的 clip-path 管（以前画在卡片自己身上，长高途中底下那截影子被截掉，长完一下冒出来）；
+   展开时（lit）淡入，一点收起就跟着卡片缩回去淡出 */
+.side .side-fam { position: relative; z-index: 0; display: grid; grid-template-columns: subgrid; }
+.side .side-fam > * { grid-column: 1 / -1; }
+.side .side-fam::before { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: 24px; pointer-events: none;
+                          box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.22); opacity: 0; transition: opacity 0.26s ease; }
+.side .side-fam.lit::before { opacity: 1; }
+@media (hover: none) { .side .side-fam::before { border-radius: 26px 26px 24px 24px; } }
+@media (prefers-reduced-motion: reduce) { .side .side-fam::before { transition: none; } }
+.side .side-sess.fam-open { z-index: 1; }
+.side .side-sess.fam-open:not(.on) { background: var(--panel); }
+@media (hover: hover) { .side .side-sess.fam-open:not(.on):hover { background: color-mix(in srgb, var(--text) 4%, var(--panel)); } }
+.side .side-subs { --tuck: 24px; position: relative; z-index: 0; display: grid; grid-template-columns: subgrid; row-gap: 2px; align-content: start;
+                   margin-top: calc(-1 * var(--tuck)); padding: calc(var(--tuck) + 4px) 4px 4px; border-radius: 0 0 24px 24px;
+                   background: var(--panel); }   /* 上沿正好在父会话那行的半高处；底色同侧边栏，轮廓靠 .side-fam 的影子 */
+.side .side-subs > * { grid-column: 1 / -1; }
+/* 卡片里一个子会话一行：36px 高，点、名字、它自己下面还有几个（有才画）、花费（右边和父会话的花费对齐）、时间 */
+.side .side-subs .side-child { grid-template-rows: auto; height: 36px; padding: 0 8px 0 6px; }
+.side-child .side-kid-line { grid-area: 1 / 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.side-child .side-kid-line .side-title { flex: 0 1 auto; min-width: 0; font-size: 13px; }
+.side-child .side-kid-line .side-kids { flex: none; }
+.side-child .side-kid-line .pts { flex: none; margin: 0 0 0 auto; font-family: var(--mono); font-size: 11.5px; }
+.side-child .side-time { grid-area: 1 / 3; }
+.side-child .side-more { top: 4px; right: 4px; width: 28px; height: 28px; }
+.side .side-subs .side-cold-head { margin: 2px 0 0; }
+@media (hover: none) {
+  .side .side-subs { --tuck: 26px; }   /* 手机上父会话那行 52px 高 */
+  /* 手机上「⋯」一直在、时间让到它左边：右边让出的和父会话那行一样（48px，减去卡片的 4px），时间和父会话的时间右边对齐，花费排在时间前面 */
+  .side .side-subs .side-child { padding-right: 44px; }
+  .side-child .side-more { top: 4px; right: 8px; width: 28px; height: 28px; }
+}
+.side-subs-row-enter-active, .side-subs-row-leave-active { transition: opacity 0.18s ease; }
+.side-subs-row-enter-from, .side-subs-row-leave-to { opacity: 0; }
+.side-subs-text-enter-active, .side-subs-text-leave-active { transition: opacity 0.12s ease; }
+.side-subs-text-enter-from, .side-subs-text-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .side-subs-row-enter-active, .side-subs-row-leave-active,
+  .side-subs-text-enter-active, .side-subs-text-leave-active { transition: none; }
+}
+.side-stale { margin: 0 12px 6px; font-size: 12px; text-align: left; }
+/* 分组（index.html「最近」里的 side-grp-head、side-grp-body，sessions.js 的 sideSections）：置顶的、各组、其余的「最近」三段。
+   置顶和其余的两段是 .side-plain（display: contents），行照旧排在外面的网格里；组的标题是一行 36px 的药丸（小箭头、文件夹、组名、会话数，
+   「⋯」同会话行，电脑上悬停才出来、盖住会话数），展开后的内容自己一套三列网格（理由同子会话那块），整体往里缩一截。
+   拖会话的时候（side-drag.js）指到的组垫主题色浅底（展开着连内容一起），指到「最近」里的行也垫；拖着的那一行变淡，鼠标旁边浮一颗写着会话名的药丸 */
+.side .side-plain { display: contents; }
+.side .side-plain > * { grid-column: 1 / -1; }
+.side .side-grp-head { position: relative; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px 0 8px; border: 0;
+                       border-radius: 999px; background: none; color: var(--text); font-size: 13.5px; text-align: left; cursor: pointer;
+                       transition: background-color 0.15s; }
+.side .side-grp-head:hover { background: var(--hover-fill); }
+.side-grp-arrow { flex: none; width: 12px; height: 12px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round;
+                  stroke-linejoin: round; transition: transform 0.18s ease; }
+.side-grp-head.open .side-grp-arrow { transform: rotate(90deg); }
+.side-grp-ico { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linejoin: round; }
+.side-grp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.side-grp-n { flex: none; min-width: 16px; color: var(--muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.side-grp-head .side-more { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; visibility: hidden; }
+.side-grp-head:hover .side-more { visibility: visible; }
+.side-grp-head:hover .side-grp-n { visibility: hidden; }
+@media (hover: none) {
+  .side .side-grp-head { padding-right: 36px; }
+  .side-grp-head .side-more { visibility: visible; }
+  .side-grp-head:hover .side-grp-n { visibility: visible; }
+}
+.side .side-grp-body { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; padding-left: 14px; border-radius: 18px;
+                       transition: background-color 0.15s; }
+.side .side-grp-body > * { grid-column: 1 / -1; }
+.side-grp-empty { margin: 0; padding: 4px 12px 6px 10px; color: var(--muted); font-size: 12px; }
+/* 「最近」末尾冷了的那一段上面的分界线（index.html 的 side-cold-head）：两边细线，中间小箭头和一行小字，点它折起、展开那一段 */
+.side .side-cold-head { display: flex; align-items: center; gap: 6px; height: 28px; margin: 4px 0 2px; padding: 0 10px; border: 0; border-radius: 999px;
+                        background: none; color: var(--muted); font-size: 12px; cursor: pointer; transition: color 0.15s; }
+.side .side-cold-head:hover { color: var(--text); }
+.side-cold-line { flex: 1; height: 1px; background: var(--line); }
+.side-cold-head.open .side-grp-arrow { transform: rotate(90deg); }
+.side .side-grp-head.drop-on, .side .side-sess.drop-on, .side .side-grp-head.drop-on.open + .side-grp-body { background: var(--me); }
+.side-sess.side-dragging { opacity: 0.4; }
+.side-drag-on, .side-drag-on * { cursor: grabbing !important; user-select: none; }
+.side-drag-ghost { position: fixed; left: 0; top: 0; z-index: 60; max-width: 220px; padding: 6px 12px; border-radius: 999px; pointer-events: none;
+                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--panel); color: var(--text); font-size: 13px;
+                   box-shadow: 0 4px 16px #0002, 0 0 0 1px var(--line, #e3e5e8); }
+@media (prefers-reduced-motion: reduce) {
+  .side-grp-arrow, .side .side-grp-head, .side .side-grp-body { transition: none; }
+}
+.side-body { min-width: 0; }
+.side-settings { display: flex; flex-direction: column; gap: 6px; }

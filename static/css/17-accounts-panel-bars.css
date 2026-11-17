@@ -1,0 +1,152 @@
+/* 【样式分册】看板账号面板的表格、自绘下拉框、登录卡片、5 小时和本周血条（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 账号面板是一张表，一个号一行，每样东西各占一列：账号、代理、5 小时血条、5 小时剩余、本周剩余、查询，表头一律靠左。
+   各行用 subgrid 共用外层的列，列宽跟着这一列最宽的那格走，血条定宽；面板跟着表的宽度走，放不下（手机上）整张表左右滑 */
+.dd-panel.modes.acct-panel { width: max-content; max-width: 94vw; }
+/* 列：账号、5 小时血条、5 小时剩余、5 小时 in、本周剩余、本周 in、查询、代理。in 单独成列才能上下左对齐，
+   再用负的左边距把它拉回到离百分比 0.4em 的地方（--gap 是列距） */
+.acct-table { --gap: 10px; display: grid; grid-template-columns: auto 96px auto auto auto auto auto auto; column-gap: var(--gap);
+              overflow-x: auto; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* gap: normal 跟着表格的列距走：下拉按钮自带 1px 的 gap，subgrid 会把两者之差的一半当成格子的外边距，各行就和表头错开几像素 */
+:is(.acct-table, .acct-body) > .acct-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; gap: normal; align-items: center; }
+/* 账号卡片的表身（表头下面各个号连同墓碑）：也是 subgrid，各行再套一层照样共用表格的列；墓碑那一行和展开的说明占满整行 */
+.acct-body { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.acct-body > :not(.acct-row) { grid-column: 1 / -1; }
+/* 列宽不许压到比字还窄（压了就成省略号），放不下就让整张表左右滑。下拉按钮里的 span、small 本来带着
+   overflow: hidden，网格会把这种格子的最小宽度当成 0，所以要放开（血条自己要裁圆角，不放） */
+.acct-row > * { white-space: nowrap; line-height: 1.35; }
+:is(.acct-table, .acct-body) > .acct-row > *, .acct-table .q-bar-row > :not(.q-bar) { overflow: visible; }
+/* 看板账号面板的行是 div（以前里面放过「预定」按钮），按钮自带的 1px 边框、手指光标补回来，表头才和各列对齐 */
+div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
+/* 自己画的下拉框（js/ui-select.js，页面上不用原生下拉）：实心浅底的药丸，开着时边换主题色；各处另写的（.global-pick、.rv-acct 等）只管字体和字色。
+   侧边栏设置页里那一行本身垫着浅底，下拉框垫白，指上去也不变 */
+.ui-select { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; text-align: left;
+             font: inherit; color: var(--text); background: var(--fill); border: 1px solid transparent; border-radius: 999px; padding: 6px 12px 6px 14px;
+             transition: border-color 0.15s, background-color 0.15s; }
+.ui-select:not(:disabled):hover { background: var(--fill-hi); border-color: transparent; }
+.side-settings > :is(.switch-pick, .set-pick) .ui-select { background: var(--panel); }
+.ui-select.open, .ui-select.open:hover { border-color: var(--me-strong); background: var(--panel); }
+.ui-select-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-select.empty .ui-select-text { color: var(--muted); }
+.ui-select svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; opacity: 0.6; }
+.ui-select.open svg { transform: rotate(180deg); }
+.ui-select:disabled { opacity: 0.5; cursor: default; }
+/* 选单挂在 body 上、按按钮位置固定摆，压在弹窗和看板面板上面：大圆角卡片，一项一颗药丸，选中的垫主题色浅底；
+   从按钮那头由小变大弹出来，收起时缩回去（ui-select.js 的 Transition，动画是后面的 ui-pop） */
+.ui-select-list { position: fixed; z-index: 100; margin: 0; padding: 6px; list-style: none; overflow-y: auto; overscroll-behavior: contain;
+                  max-width: calc(100vw - 8px); box-sizing: border-box; background: var(--panel); border: none; border-radius: 18px;
+                  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 16px 40px -12px rgb(0 0 0 / 0.3); font-size: 13.5px; transform-origin: 50% 0; }
+.ui-select-list.up { transform-origin: 50% 100%; }
+.ui-select-list li { padding: 8px 14px; border-radius: 999px; cursor: pointer; white-space: nowrap; color: var(--text); }
+.ui-select-list li.hi { background: var(--fill); }
+.ui-select-list li.on { color: var(--me-strong); font-weight: 600; background: color-mix(in srgb, var(--me) 70%, transparent); }
+.ui-select-list li.off { color: var(--muted); opacity: 0.6; cursor: default; }
+/* 没登录时整页只有登录 / 注册卡片（index.html 最上面），放在页面正中 */
+.login-page { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; }
+.login-page .login-card { width: min(360px, 100%); border: 1px solid var(--line); }
+/* 账号表上面那行「右键（手机上长按）账号可以预定额度」：灰色小字（看板面板和新会话标签页共用） */
+/* 下拉面板给按钮里的 span 统一套了等宽字，表里各格自己定 */
+.dd-panel.modes .acct-table .acct-row span { font-family: inherit; font-size: inherit; }
+.dd-panel.modes .acct-table .acct-row .acct-name, .dd-panel.modes .acct-table .acct-row .acct-proxy { font-family: var(--mono); }
+/* 端口号和同一行的小字一样大、一样灰，只留等宽字体（以前是正文的字号和颜色，比旁边又黑又大） */
+.dd-panel.modes .acct-table .acct-row .acct-proxy { font-size: 11px; color: var(--muted); }
+.acct-row small, .acct-row .acct-dim { font-size: 11px; font-weight: normal; color: var(--muted); }
+/* 账号名和后面的记号排成一排各自上下居中：记号是定高的小块，按行内文字排会把基线撑歪，整格就和同一行别的格子对不齐 */
+.acct-table .acct-name, .fresh-acct .acct-name { display: inline-flex; align-items: center; }
+/* 百分比单独一格，不能被拉满整列（不然权威读数的淡底跟着变宽），贴左 */
+.acct-table .q-bar-pct, .acct-table .acct-row > b { justify-self: start; }
+/* 百分比后面的「in 2h 13m」：多久后重置，灰色小字，和百分比隔开一个空格宽；两个单位中间的空格不折行 */
+.q-in { margin-left: calc(0.4em - var(--gap, 0px)); font-size: 11px; font-weight: normal; color: var(--muted); white-space: nowrap; }
+/* 账号行是按钮，带 1px 透明边框，表头左右多让 1px 才和下面各列对齐 */
+.acct-head { padding: 0 9px 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line);
+             font-size: 12px; font-weight: 600; color: var(--muted); }
+.acct-head .acct-span3 { grid-column: span 3; }
+/* 账号卡片的「代理」表头单独靠右，下面的端口照旧靠左 */
+.acct-head .acct-head-proxy { justify-self: end; }
+.acct-head .acct-span2 { grid-column: span 2; }
+/* 选中的号只把名字描成主题色，数字照常，灰色的小字（「剩」、本周用完了）还是灰的 */
+.dd-item.acct-row.on span:not(.acct-name, .q-week-out) { color: inherit; }
+/* 不可用的号留在横线下说明原因，不做成能点的账号项，也不显示旧额度 */
+.acct-unavailable { margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--line); }
+.acct-note { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; color: var(--muted); font-size: 12px; }
+.acct-note span { font-family: var(--mono); flex: none; }
+.acct-note small { text-align: right; white-space: normal; }
+/* 服务器热重读配置以后新冒出来的号、能不能用变了的号（sessions.js 的 arrived）：那一行淡入、从上面滑下来一点，主题色底慢慢褪掉 */
+.acct-arrive { animation: acct-arrive 0.9s ease-out; }
+@keyframes acct-arrive {
+  from { opacity: 0; transform: translateY(-4px); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  40% { opacity: 1; transform: none; }
+  to { background: transparent; }
+}
+/* 「另有 N 个号用不了」「另有 N 个号待重置」：看板账号卡片里小一号、贴着表（新会话账号表照 .acct-more 原样） */
+.acct-panel :is(.acct-dead, .acct-wait) { margin: 2px 0 0; font-size: 12px; }
+.acct-panel :is(.acct-dead, .acct-wait) svg { width: 12px; height: 12px; }
+/* 剩余百分比按多少上色：一半以上绿、两成以上黄、再少红 */
+.acct-row b, .fresh-acct b { font-weight: 600; }
+.q-ok { color: #2e9e5b; }
+.q-mid { color: #c79a1e; }
+.q-low { color: #d0453a; }
+.q-own { color: #2f6fd0; }   /* 本周那格写自己订的「订x%」（quota.js 的 own） */
+/* 权威读数（/usage、状态栏、限额事件，或由它们直接算出来的）的百分比：垫一层同色的淡底，像个小徽章；
+   按拟合比例算出来的不垫。不加符号（不要勾之类的） */
+.q-auth { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, currentColor 12%, transparent); }
+/* 5 小时血条：总长是 100%，左边绿的是还能用的（固定绿色，分档的颜色只给百分比），
+   接着淡红的是近 30 分钟用掉的，右边空着的是更早用掉的。淡红那截和绿的一样高、实心，慢慢呼吸闪烁
+   （以前是矮一截的红色斜纹）：颜色淡、会闪，和实心的绿血分得开（这截不会回来，30 分钟后就变成空的）；
+   本周不够时右端被 clip-path 砍掉一截，血条变短。
+   外层不占位，血条和百分比直接是账号表的两格（看板账号面板、新会话标签页）；本周剩 0% 的号不画它（见 .acct-week-out） */
+.q-bar-row { display: contents; }
+.q-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+.q-bar > i { height: 100%; flex: none; }
+/* 绿的和红的右端都是圆头，和血条两头一样。红的那截往左多伸出一个圆角半径（--r，血条高度的一半）垫在绿的圆头底下，
+   绿圆头两侧不会露出底色；它多出来的这截用左内边距补上，右端还在原来的位置 */
+/* 底槽用实心浅灰，不描边：描边在 125% 这类缩放下上下两条取整不一样，绿的盖住一条、露出另一条，看着就不居中 */
+.q-bar { --r: 5px; background: var(--line); box-shadow: none; }
+/* 套餐比 Pro 大的号（Max 5x 满额 500%）单根血条只画剩余所在的那行（一行最多 5 格），下面还有满行时没填满的底槽换成浅绿，表示下面还有；
+   只剩最后一行时回到灰（quota.js 的 layer、view.more）。底色跟着变要有过渡。账号卡片不用这个，各行都画（见 .q-lines） */
+.q-bar { transition: background-color 0.3s ease; }
+.q-bar.q-more { background: color-mix(in srgb, #2e9e5b 42%, var(--panel)); }
+@media (prefers-reduced-motion: reduce) { .q-bar { transition: none; } }
+/* 还能用的分几段（quota.js 的 QuotaSegs）：绿的大家共用；自己预定的是蓝的，周预定深蓝，5 小时预定浅一点、
+   在更浅的蓝和浅蓝之间呼吸（这个窗口不用就没了）。最右边那段带圆头 */
+.q-bar .q-seg { position: relative; z-index: 1; }
+/* 那个 z-index 只在血条里面比：血条自成一层，账号卡片里往上滚时才不会浮到吸顶的表头上面（以前会盖住「5小时」） */
+.q-bar { isolation: isolate; }
+.q-bar .q-seg.end { border-radius: 0 999px 999px 0; }
+.q-bar .q-rest { background: #2e9e5b; }
+/* 格与格之间的细刻度（quota.js 的 layer、ticks；一格是一个普通号的满额）：一道 1px、和卡片底色一样的竖缝，盖在各段和底槽上面，
+   不挡点击。看板小标签在手机上是绝对定位的（.bar-tools .acct-chip .chip-bar），那条规则更具体，不受这里的 relative 影响 */
+.q-bar { position: relative; }
+.q-bar > .q-tick { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: var(--panel); z-index: 2; pointer-events: none; }
+/* 本周血条里 Fable 单独那份还能用的部分（紫）：Fable 和 Opus 都能用，右边剩下的绿只有 Opus 能用（quota.js 的 quotaCells）。
+   紫选得和绿、两种蓝、淡红都分得开；快见底时绿变黄、变红，紫不跟着变 */
+.q-bar .q-fable { background: #8b5cf6; }
+.q-bar .q-blue-w { background: #2f6fd0; }
+/* 呼吸只动透明度：底下垫最浅的蓝，上面叠一层浅蓝忽隐忽现，颜色和直接在两种蓝之间变一样；直接动背景色每一帧都要重画（不然手机卡） */
+.q-bar .q-blue-5 { background: #cfe3fb; }
+.q-bar .q-blue-5::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: #8fbdf2;
+                           animation: q-blue-breathe 2.4s ease-in-out infinite; }
+@keyframes q-blue-breathe { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .q-bar .q-blue-5::before { animation: none; } }
+/* 本周那格：剩的里面有多少是自己订下的，只给自己看，深蓝小字 */
+.q-mine { margin-left: 3px; font-size: 10.5px; font-weight: normal; color: #2f6fd0; }
+/* 淡红那截和血条一样高，右端的圆头用 border-radius 画，和绿血、底槽一样做抗锯齿（不用 clip-path 裁，clip-path 按整像素裁：
+   血条落在半个物理像素上时，上沿或下沿那一排整排被裁掉，露出底槽，多管血时是一条浅绿，旁边绿圆头还多出一排深绿）。颜色是低档那个红（#d0453a）冲淡的不透明色：
+   半透明的红叠在灰底槽上会发灰发脏。伸到血条最右边时放不下就让它自己缩（绿的不缩） */
+.q-bar .q-recent { flex: 0 1 auto; background: #f2aba5;
+                   box-sizing: content-box; margin-left: calc(-1 * var(--r)); padding-left: var(--r);
+                   border-radius: 0 999px 999px 0; position: relative; }
+/* 呼吸不再让整段变透明：以前透明到露出底槽，底槽是灰的还好，套餐更大的号底槽是浅绿（q-more），淡红叠浅绿混成土黄。
+   改成整段一直是实心淡红，上面叠一层更浅的实心粉红只动它的透明度（只动透明度，手机上不卡），两种底槽上看起来一样 */
+.q-bar .q-recent::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: #fbe4e1; opacity: 0;
+                          animation: q-recent-breathe 2.4s ease-in-out infinite; }
+@keyframes q-recent-breathe { 50% { opacity: 1; } }   /* 最浅时是更浅的粉红，不露出底槽 */
+@media (prefers-reduced-motion: reduce) { .q-bar .q-recent::after { animation: none; } }
+.q-week-out { color: var(--muted); }
+/* 本周用完的号：号名后面一句灰字「本周用完了，几时重置」占满这一行剩下的列，别的格子都不画 */
+:is(.acct-table, .acct-body) > .acct-row > .acct-week-out { grid-column: 2 / -1; }
+/* API 号（DeepSeek）的余额占掉 5 小时、本周那五格，后面照旧是查询时间和代理；平台说没钱了标红 */
+:is(.acct-table, .acct-body) > .acct-row > .acct-balance { grid-column: span 5; white-space: nowrap; }
+.acct-balance.low { color: var(--paid); }
+/* 订完的号挨得紧一点：新会话标签页相邻两张订完的卡片往上收掉一截表格的行距 */
+.fresh-acct.week-out + .fresh-acct.week-out { margin-top: -4px; }
+

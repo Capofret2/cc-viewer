@@ -1,0 +1,78 @@
+/* 【样式分册】预定额度面板、价目表弹窗（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 预定额度的面板（reserve.js）：窗口一行一个，时间、上限、输入框三格；整块中间部分滚动，标题和付款那行固定 */
+.picker.reserve { width: min(620px, 94vw); }
+/* 价目表弹窗（app.js 的 priceRows）：表格照回复里 Markdown 表格的样子（整张垫浅底、表头深一层、行间一道淡线、大圆角），
+   数字列等宽好比大小；手机上表比屏幕宽就自己左右滑 */
+.picker.price-list { width: min(720px, 94vw); }
+.price-scroll { overflow-x: auto; border-radius: 12px; background: var(--fill); scrollbar-width: thin; }
+.price-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+.price-table :is(th, td) { padding: 7px 12px; text-align: left; white-space: nowrap; }
+.price-table th { background: var(--fill); font-weight: 600; }
+.price-table td:not(.price-name) { font-variant-numeric: tabular-nums; }
+/* 数字格写两位小数，完整的数悬停（手机上点一下，靠 tabindex 拿到焦点）立刻浮在这一格上，不用 title 那种停一会儿才冒的小字。
+   卡片和格子同高、只往右长，不会被表格外面那层横向滚动裁掉上下；最后一列往左长，免得顶出右边 */
+.price-num { position: relative; cursor: default; outline: none; }
+.price-num[data-full]:focus::after { content: attr(data-full); }
+@media (hover: hover) { .price-num[data-full]:hover::after { content: attr(data-full); } }   /* 手机没有悬停，只认点一下 */
+.price-num::after { position: absolute; top: 2px; bottom: 2px; left: 4px; display: flex; align-items: center; padding: 0 8px; z-index: 1;
+                    background: var(--panel); color: var(--text); border-radius: 8px; box-shadow: var(--float-shadow), 0 0 0 1px var(--line);
+                    white-space: nowrap; pointer-events: none; }
+.price-num:last-child::after { left: auto; right: 4px; }
+.price-table tr + tr > td { border-top: 1px solid var(--line); }
+.price-name { display: flex; align-items: center; gap: 6px; }
+.price-now { font-size: 11px; font-weight: 600; color: var(--me-strong); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; line-height: 1.5; }
+.price-note { display: flex; flex-direction: column; gap: 2px; color: var(--muted); line-height: 1.6; }
+/* 标题里换号的下拉：和标题同一行、同样粗的字 */
+.rv-title { display: inline-flex; align-items: center; gap: 6px; }
+.picker .rv-acct { font: inherit; font-family: var(--mono); color: var(--text); }
+.rv-body { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; }
+.rv-body .dd-title small { margin-left: 8px; font-weight: normal; color: var(--muted); }
+/* 小标题和上一块隔开，靠左排；第一个不用空 */
+.rv-body .dd-title { justify-content: flex-start; margin-top: 12px; }
+.rv-body > .dd-title:first-child { margin-top: 0; }
+.rv-wins { display: flex; flex-direction: column; gap: 2px; }
+.rv-win { display: grid; grid-template-columns: 1fr auto 200px; gap: 10px; align-items: center; padding: 4px 8px;
+          border-radius: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.rv-win.now { background: var(--code); }
+.rv-wins .rv-more { align-self: flex-start; margin: 2px 8px; }   /* 展开、收起以后的窗口（压过 .mini 的靠右） */
+.rv-win.bad .rv-input input { accent-color: var(--err); }
+.rv-win.bad .rv-val { color: var(--err); }
+.rv-when small { margin-left: 8px; font-size: 11px; color: var(--muted); }
+.rv-max { color: var(--muted); font-size: 12px; }
+.rv-input { display: flex; align-items: center; gap: 4px; }
+/* 订百分之几、号主的折扣都是 0～100 的进度条，右边跟着拖到的数；收回 .picker input 给文字框的边框和内边距 */
+.picker .rv-input input { flex: 1; min-width: 0; margin: 0; padding: 0; border: none; background: none; accent-color: var(--accent); }
+.rv-val { flex: none; width: 3.6em; text-align: right; font-weight: 600; }
+.rv-front { display: flex; align-items: center; gap: 6px; padding: 2px 8px; font-size: 13px; }
+/* 号主的「接受别人预定」开关：只占自己那么宽，点空白处不误触 */
+.rv-open { align-self: flex-start; padding: 2px 8px; }
+.picker.reserve .rv-front { flex: none; padding: 3px 8px; margin: 0; }
+/* .picker input 给文字框写了 flex: 1，单选框也会被拉宽占掉空余，圆点居中、文字被挤到右边，这里收回去 */
+.picker .rv-front input { flex: none; margin: 0; padding: 0; }
+/* 前置、后置的说明平时不占地方，悬停那一项时立刻在右边露出来 */
+.rv-front .rv-hint { display: none; margin-left: -6px; color: var(--muted); }
+.rv-front:hover .rv-hint { display: inline; }
+.rv-expire { color: var(--err); }
+.rv-batch .label small { white-space: normal; }
+/* 每一批的头一行和下面几行一样大小，只用颜色分开 */
+.picker.reserve .rv-batch .label { font-size: 13px; }
+.picker.reserve .rv-batch .label small { font-size: 12px; color: var(--muted); }
+/* 管理员撤销预定：撤销按钮靠右不被挤扁，撤销了的那行写一句红字 */
+.rv-batch .label { flex: 1; min-width: 0; }
+.rv-batch > button { flex: none; }
+.rv-batch .rv-cancelled { color: var(--err); }
+/* 最底下：左边是这一批的合计和大字的价格，右边是付款按钮 */
+.rv-foot { display: flex; align-items: center; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.rv-sum { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rv-sum > small, .rv-price-line small, .rv-confirm-price small { color: var(--muted); font-size: 12px; }
+.rv-price-line, .rv-confirm-price { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.rv-price { font-size: 26px; font-weight: 700; color: var(--paid); font-variant-numeric: tabular-nums; }
+.rv-pay { flex: none; padding: 6px 16px; font-weight: 600; color: #fff; background: var(--accent); border-color: var(--accent); }
+.rv-pay:disabled { opacity: 0.45; }
+.picker.rv-confirm { width: min(420px, 94vw); }
+.rv-confirm-list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
+.rv-confirm-price .rv-price { font-size: 32px; }
+.rv-warn { margin: 0; font-size: 13px; color: var(--err); }
+.picker.reserve .entries { max-height: none; overflow: visible; }
+@media (max-width: 760px) { .rv-win { grid-template-columns: 1fr minmax(150px, 55%); } .rv-win .rv-max { grid-row: 2; } }
+.picker.admin { width: min(640px, 94vw); }

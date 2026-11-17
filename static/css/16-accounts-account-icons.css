@@ -1,0 +1,44 @@
+/* 【样式分册】号名的家族图标、看板提醒色、小标签字形居中（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 号名写成家族图标加编号（acct-tag.js）：图标和字排在同一行里，按基线往上抬到字形中心（和血条一样的算法，图标高 1.1em）。
+   在弹性盒子里会被当成块，下拉按钮里的 span 带着 overflow: hidden，放开免得图标被裁 */
+.acct-tag { white-space: nowrap; overflow: visible; }
+/* 账号表里各行的编号右对齐：短的编号前面补「这张表最宽的编号（表格上的 --num-w，acct-tag.js 的 acctNumWidth）
+   减自己的宽（--n）」个字宽。两个宽度都由 acct-tag.js 拿 canvas 照 --mono 字体量出来（数字一个字一个宽，汉字站名宽一截，数字数算不对）。
+   编号照旧是行内的字，不做成 inline-block：那样它自己另算行高和基线，号名那一行上下挪了位置。
+   没给 --num-w 的地方算出来是负数，内边距不收负数，就是 0 */
+.acct-row > .acct-name > .acct-tag > span { padding-left: calc((var(--num-w, 0) - var(--n, 0)) * 1ch); }
+.acct-tag svg { width: 1.1em; height: 1.1em; margin-right: 0.25em; vertical-align: calc(0.35em - 0.55em); vertical-align: calc(0.5cap - 0.55em); }
+/* 单色图标和字同一个颜色，但它是实心的一整块，比细笔画的字看着黑，调淡到和字差不多深 */
+.acct-tag svg.mono { opacity: 0.7; }
+/* OpenAI 的标志是镂空的细线，同样调淡就比字浅，它单独不调淡 */
+.acct-tag svg.mono.fam-gpt { opacity: 1; }
+/* 彩色那种里 OpenAI 的「官方色」就是黑：写死 #000 的话深色模式下黑底黑标看不见，改用正文的字色，
+   浅色模式下照旧近黑、深色模式下是白的。样式里的 fill 压得过 acct-tag.js 写在 path 上的 fill 属性 */
+.acct-tag svg.fam-gpt:not(.mono) path { fill: var(--text); }
+/* 看板上的提醒色：上下文用多了、当前号额度剩得少了，字变黄、橙、红（分档见 chat.js、quota.js）。
+   只给字上色，有颜色时稍微加粗；黄色用深一点的，白底上要看得清。
+   最严重那一档（warn-pulse）和普通红色一样不动，不呼吸闪烁 */
+.warn-y { color: var(--warn-y); font-weight: 600; }
+.warn-o { color: var(--warn-o); font-weight: 600; }
+.warn-r { color: var(--warn-r); font-weight: 600; }
+/* 流量面板里某个小时传得特别多的会话 */
+.traffic-alert .label > span, .traffic-alert b { color: var(--warn-r); }
+/* 字变色时小标签的边框也跟着变：只换颜色、还是 1px 细线，不加粗，免得看成选中了。
+   展开或悬停时不管它，照旧是原来的绿框（账号标签是 2px 粗绿框），一眼分得清哪个是打开着的 */
+.bar .dd:not(.on, :hover) > .chip:has(.warn-y) { box-shadow: inset 0 0 0 1px var(--warn-y); }
+.bar .dd:not(.on, :hover) > .chip:has(.warn-o) { box-shadow: inset 0 0 0 1px var(--warn-o); }
+.bar .dd:not(.on, :hover) > .chip:has(.warn-r) { box-shadow: inset 0 0 0 1px var(--warn-r); }
+/* 字在外形里按字形居中，不按行框：字形在行框里偏上还是偏下随字体变。
+   认识 text-box 的浏览器把行裁成大写字母顶到基线那一段（下看板留在原处时的小标签本身是定高、上下居中的，只裁不补）；
+   不认识的浏览器：glyph.js 在页面里按这几处实际的字号、行高排一行字，量出字形中心偏离行框中心多少像素
+   （--glyph-小标签/标签页-*），这里把行高减掉两倍偏差、空出来的高度补成一侧的内边距，字（连同标签页的小圆点）整体挪回中心，外形高度不变。
+   原来的行高：小标签、标签页名字继承正文的行高系数 × 自己的字号（不能用 1lh：写在行高里它指父元素的行高）。
+   字号、行高改了要连 glyph.js 的 SPOTS 一起改 */
+@supports (text-box: trim-both cap alphabetic) {
+  .bar .chip { text-box: trim-both cap alphabetic; }
+}
+.fix-glyph .bar .chip { line-height: calc(var(--lh) * 1em - var(--glyph-chip-cut)); }
+.fix-glyph .tab .name { line-height: calc(var(--lh) * 1em - var(--glyph-tab-cut));
+                        padding-top: var(--glyph-tab-pt); padding-bottom: var(--glyph-tab-pb); }
+.q-bar.chip-bar { --r: 3px; display: inline-flex; margin-left: 6px; width: 48px; height: 6px; border-radius: 3px;
+                  vertical-align: calc(0.35em - 3px); vertical-align: calc(0.5cap - 3px); }

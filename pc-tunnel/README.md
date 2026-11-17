@@ -16,7 +16,7 @@
 
 ## 要准备的东西
 
-1. 查看器开着 ssh 门卫：`instance.json` 写了 `gw_socket`（见 `instance.py`），设备页才有「添加设备」。
+1. 查看器开着 ssh 门卫：`instance.json` 写了 `gw_socket`（见 `core/instance.py`），设备页才有「添加设备」。
 2. 一个电脑访问得到的 HTTPS 查看器地址（下面叫 `BASE`）。电脑要从这里下载安装脚本、报告安装进度。`/pc-setup/` 这一路不能要网页登录
    （链接名是 128 位随机数，60 分钟过期），其余路径照常要登录。只有隔离的本机测试才使用 HTTP。
 3. 电脑连得到服务器的 SSH：

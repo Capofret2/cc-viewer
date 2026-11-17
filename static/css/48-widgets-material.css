@@ -1,0 +1,102 @@
+/* 【样式分册】各处控件统一成 Material 样子：药丸、输入框、下拉、按钮（widgets 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ---------- 各处的控件统一成 Material 那种样子（侧边栏第一层已经是新样式，
+   再往里一层的设置、弹窗、下拉框、右键菜单、预定面板还是原来的细框线加小圆角，对不上）。
+   规矩：不描细框线，用实心的浅底（--fill）分出一块；单行的东西（输入框、下拉框、按钮、列表里的一项）做成药丸，
+   多行的卡片、弹窗用大圆角；弹出来的东西由小变大、带一点弹性。侧边栏会话列表一项两行，做成药丸左右太占地方，不改。
+   下拉框、选标签、新会话页的账号表这几样直接写在各自那段里 ---------- */
+/* 手机上一个号压成两行，照样是整颗药丸（和输入框一样圆，替掉以前那种三行、血条单独一行的排法）。
+   五列：号、5 小时血条、小标签（5h / 周）、剩余、in；第一行号、血条、5 小时，第二行代理、查询时间（18m ago）、本周。
+   各个号用 subgrid 共用表格的列，上下对齐；小标签写在数字前面，所以表头藏起来。小标签是卡片自己的 ::before / ::after。
+   格子按倒数第几个认（和上面窄屏那段一样），模板里加减一格要回来看这里。本周用完的号（week-out）只有一行，API 号（acct-bal）没有小标签 */
+@media (max-width: 760px) {
+  /* 血条那列至少放得下第二行的「18m ago」，不然会压到「周」上 */
+  .acct-table.fresh-table { --gap: 6px; grid-template-columns: auto minmax(64px, 1fr) auto auto auto; row-gap: 8px; }
+  .fresh-table .acct-head { display: none; }
+  /* 前面带上 .fresh-table：只写 .fresh-acct 的话压不过表格那条 gap: normal，两行之间的 3px 就没了 */
+  .fresh-table .fresh-acct { padding: 9px 22px; row-gap: 3px; }
+  .fresh-table .fresh-acct > .acct-name { grid-row: 1; grid-column: 1; }
+  .fresh-table .fresh-acct > .acct-balance { grid-row: 1; }
+  .fresh-table .fresh-acct .q-bar { grid-row: 1; grid-column: 2; height: 8px; --r: 4px; }
+  .fresh-table .fresh-acct .q-bar-pct { grid-row: 1; grid-column: 4; }
+  .fresh-table .fresh-acct .q-bar-row > .q-in { grid-row: 1; grid-column: 5; }
+  .fresh-table .fresh-acct:not(.week-out, .acct-bal)::before { content: '5h'; grid-row: 1; grid-column: 3; }
+  .fresh-table .fresh-acct:not(.week-out, .acct-bal)::after { content: '周'; grid-row: 2; grid-column: 3; }
+  .fresh-table .fresh-acct::before, .fresh-table .fresh-acct::after { font-size: 11px; color: var(--muted); }
+  .fresh-table .fresh-acct:not(.week-out, .acct-bal) > :nth-last-child(4) { grid-row: 2; grid-column: 4; }
+  .fresh-table .fresh-acct:not(.week-out, .acct-bal) > :nth-last-child(3) { grid-row: 2; grid-column: 5; }
+  .fresh-table .fresh-acct:not(.week-out) > :nth-last-child(2) { grid-row: 2; grid-column: 2; }
+  .fresh-table .fresh-acct:not(.week-out) > :last-child { grid-row: 2; grid-column: 1; font-size: 12px; color: var(--muted); }
+  /* 手机上不写代理（同看板账号卡片）：第二行号名底下那格空着 */
+  .fresh-table .fresh-acct:not(.week-out) > :last-child { display: none; }
+  .fresh-table .fresh-acct:not(.week-out) > :nth-last-child(-n+2)::before { content: none; }
+  .fresh-acct .ts-long { display: none; }
+  .fresh-acct .ts-short { display: inline; }
+  .fresh-table .q-bar-pct, .fresh-table .acct-row > b { font-size: 14px; }
+  .fresh-table small, .fresh-table .acct-dim, .fresh-table .q-in { font-size: 12px; }
+  .fresh-acct .q-in-pre { display: none; }
+}
+/* 特别窄的手机（不到 360）：药丸两头和各列之间收紧一点才放得下 */
+@media (max-width: 359px) {
+  .acct-table.fresh-table { --gap: 4px; grid-template-columns: auto minmax(56px, 1fr) auto auto auto; }
+  .fresh-acct { padding: 9px 12px; }
+  .fresh-acct .acct-name { font-size: 15px; }
+  .fresh-table .q-bar-pct, .fresh-table .acct-row > b { font-size: 13px; }
+  .fresh-table small, .fresh-table .acct-dim, .fresh-table .q-in { font-size: 11px; }
+}
+/* 账号表里（新会话页、权限栏账号悬停卡片）号名后面的记号（Owned、50%off、免）做成编号右上方的小角标，比原来写在行里的字窄
+   （GPT 号挂着「特惠半价」，各个号共用列宽，别的号的号名那列都空出一截）。
+   这一列只占宽度、不占高度（两行轨道都是 0 高，分别贴着号名这一行的顶和底，角标从轨道往外画）：挂几个角标行高都和别的号一样。
+   上面那格往上提 4px，贴着编号右上方，又不贴着药丸的顶；第二个记号竖着放在下面那格、贴着行底，横向的地方金贵，不并排；
+   下面那格让给了回环（.loop-mark）时，第二个上角标才排到第一个右边（grid-auto-flow: column 自己挪过去）。
+   角标照样占宽度，下一列（血条、本周用完了、余额）跟着往右让，不压在角标底下。
+   悬停卡片的格子默认裁掉溢出的部分（.dd-item small），这里放开，不然提上去的那截会被裁掉 */
+.acct-name > small { position: relative; z-index: 2; margin-left: 2px; align-self: stretch; overflow: visible;
+                     display: grid; grid-template-rows: 0 0; grid-auto-flow: column; align-content: space-between; justify-items: start; column-gap: 2px; }
+.acct-name > small > .marks-up { display: contents; }
+.acct-name > small .paid-mark { align-self: start; transform: translateY(-4px); margin: 0; height: auto; padding: 1px 4px; font-size: 8.5px; line-height: 9px;
+                                border-radius: 6px; white-space: nowrap; text-box: none; background: var(--panel); }
+.acct-name > small .paid-mark.promo-mark { background: #e0620d; }/* 只有回环：在下面那格，底边贴着号名这一行的底 */
+.acct-name > small > .loop-mark { align-self: end; transform: none; }
+/* 挂了两个及以上（两个上角标，或者上角标加回环）：竖着排在同一列，彼此隔开 3px，整摞以号名这一行的中线居中，
+   伸进上下两行的地方也不要紧（一个贴顶一个贴底时，矮的行里两个粘在一起，难看）。
+   这一列高 0、居中放，几个从中线往上下两边匀开，照样不撑高这一行。
+   数个数：v-if 掉的只留注释节点，nth-child 只数元素；特惠那个总在、没有时 v-show 写着 display: none，不算数 */
+.acct-name > small:is(:has(> .marks-up > :nth-child(2):not([style*="none"])), :has(> .loop-mark):has(> .marks-up > :not([style*="none"]))) {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; height: 0; align-self: center; }
+.acct-name > small:is(:has(> .marks-up > :nth-child(2):not([style*="none"])), :has(> .loop-mark):has(> .marks-up > :not([style*="none"]))) :is(.paid-mark, .loop-mark) {
+  align-self: flex-start; transform: none; }
+/* 回环的号：「API回环」写在下面那格，当右下角标，和右上角标左边对齐（acct-tag 的 loopOut） */
+/* 行和列都写死：竖着优先排（column）时只定了行的照样按先后排，第二个上角标会先占掉下面那格 */
+.acct-name > small > .loop-mark { grid-row: 2; grid-column: 1; font-size: 8px; line-height: 8px; font-weight: normal; color: var(--muted); white-space: nowrap; }
+/* 放不下时先挤角标，不让表格左右滑（手机上挂着 Owned 的号把号名那列撑宽，整张表比卡片宽，
+   「另有 N 个号待重置」的药丸右边被截）。号名格子的最小宽度放成 0，这一列就只拿别的列分剩下的地方；
+   号名（图标加编号）不缩，后面的角标缩到剩下的宽度，字从右边裁掉。地方够时照旧按角标全宽排 */
+:is(.acct-table, .acct-body) > .acct-row > .acct-name { min-width: 0; }
+.acct-name > .acct-tag { flex: none; }
+.acct-name > small { flex: 0 1 auto; min-width: 0; }
+/* flex: none：挂两个的那摞是 0 高的竖排弹性盒，角标一裁切，最小高度就成了 0，会被压成一道线 */
+.acct-name > small :is(.paid-mark, .loop-mark) { flex: none; max-width: 100%; overflow: hidden; text-overflow: clip; }
+/* 输入框：实心浅底的药丸，点进去换成白底、主题色的边加一圈淡光 */
+:is(.picker, .overview, .side-settings, .fresh-form, .dd-panel, .tag-panel) :is(input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea) {
+  border: 1px solid transparent; border-radius: 999px; background: var(--fill); padding: 6px 14px; outline: none;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+:is(.picker, .overview, .side-settings, .fresh-form, .dd-panel, .tag-panel) :is(input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea):focus {
+  border-color: var(--me-strong); background: var(--panel); box-shadow: 0 0 0 3px color-mix(in srgb, var(--me-strong) 16%, transparent);
+}
+/* 下拉选单的进出（ui-select.js 的 Transition）：从按钮那头由小变大弹出来，收起时缩回去 */
+.ui-pop-enter-active { transition: opacity 0.14s ease-out, transform 0.38s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.ui-pop-leave-active { transition: opacity 0.1s ease-in, transform 0.12s cubic-bezier(0.4, 0, 1, 1); }
+.ui-pop-enter-from, .ui-pop-leave-to { opacity: 0; transform: translateY(-6px) scale(0.9); }
+.ui-select-list.up.ui-pop-enter-from, .ui-select-list.up.ui-pop-leave-to { transform: translateY(6px) scale(0.9); }
+/* 按钮（弹窗、设置里没有专门样式的那些，和 .mini、.danger 这几种）：实心浅底的药丸，不描边。
+   带类名的那几种指上去时边也写成透明：不然 button:hover 那条比它们具体，会描出主题色的边 */
+:is(.picker, .overview, .side-settings, .fresh) button:not([class]),
+:is(.mini, .danger, .dev-add, .rv-pay) {
+  border: 1px solid transparent; border-radius: 999px; background: var(--fill); padding: 5px 16px; transition: background-color 0.15s, color 0.15s;
+}
+.mini { padding: 2px 12px; }
+:is(.mini, .dev-add, .rv-pay):hover { border-color: transparent; }
+:is(.picker, .overview, .side-settings, .fresh) button:not([class]):not(:disabled):hover,
+:is(.mini, .dev-add, .rv-pay):not(:disabled):hover { background: var(--fill-hi); border-color: transparent; }
+button.danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); border-color: transparent; }

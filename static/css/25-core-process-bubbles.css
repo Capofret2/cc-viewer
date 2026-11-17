@@ -1,0 +1,76 @@
+/* 【样式分册】收起和展开的过程、请求气泡、思考跳数（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 用户话里的图片单独占一块：当成一个字排在行里的话，底下会空出字的下沿那截（约 7px），气泡下边距看着比上边宽。
+   后面还有字时隔 6px，和以前那截空差不多。
+   大小和发送中那张（.row.sending）一样：高不过 320px、宽不过 min(70vw, 420px)，等比缩，想看全图点开看大图（img-view.js）。
+   宽度上限不能写百分比：气泡是按内容收窄的，算内容宽时百分比的上限不算数，气泡按图的原宽撑开、图却只画 160px，
+   右边空出一大块，四边距不等；vw 和 px 算内容宽时照样生效 */
+.bubble.me .fold-body > img { display: block; max-width: min(70vw, 420px); max-height: 320px; }
+.bubble.me .fold-body > img:not(:only-child) { margin-bottom: 6px; }
+/* 收起只露四行（一整套规则见 item-row.js 开头）：用户的话、Claude 的汇报、单独一个气泡都一样，
+   内容照原样排，只留前四行高、往下渐隐，底下一颗「展开全文」（后面写多少字、几个工具），整个气泡点哪里都展开。
+   .fold-body 没收起时不占位，气泡里的排版和原来一样 */
+.fold-body { display: contents; }
+.bubble.folded { cursor: pointer; }
+.bubble.folded > .fold-body { display: block; max-height: calc(4em * var(--lh)); overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent); mask-image: linear-gradient(to bottom, #000 45%, transparent); }
+.bubble.call.folded > .fold-body { display: flex; flex-direction: column; gap: 6px; }
+.fold-more { display: block; margin: 2px auto 0; padding: 0 8px; border: 0; background: none; font-size: 12px; line-height: 20px; cursor: pointer; color: var(--accent); }
+/* 标题栏收着过程时的汇报（.bubble.tail）：和展开时一样写自己的头部（汇报那次的花费不再算进标题栏），
+   上内边距也和展开时一样（连成一块那段的减半），以前单独写的 9px 去掉了：收起动画结束时汇报会因为这几像素往下跳 */
+/* 一轮回复的标题栏（item-row.js 的 foldPrefixes）：过程长的那几轮顶上一行，左边箭头、用时、几次请求、几次工具调用，
+   右边整轮的总价；点它收起 / 展开中间的过程（长相见后面「工作过程」那段） */
+.bubble.thead { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 8px;
+  cursor: pointer; user-select: none; -webkit-user-select: none; }
+/* 过程展开时过程末尾、汇报前面那行「收起工作过程」：和标题栏一头一尾，同样的箭头（朝上），只是细一些、字小一些、居中 */
+.bubble.tfoot { display: flex; align-items: center; justify-content: center; gap: 4px;
+  font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; -webkit-user-select: none; }
+.bubble.tfoot .th-chev { width: 12px; height: 12px; transform: rotate(-90deg); }
+@media (hover: hover) { .bubble.tfoot:hover { color: var(--text); } }   /* 手机上点过以后 :hover 会一直挂着，只给有鼠标的设备 */
+.th-chev { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--muted); stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; transform: rotate(90deg); transition: transform 0.15s; }
+.bubble.thead.shut .th-chev { transform: none; }
+.th-title { flex: none; font-weight: 600; }
+.th-meta { min-width: 0; font-size: 13px; color: var(--muted); }
+/* 用时、次数和它们的说明字同一个灰、不加粗，整行只有「工作过程」和总价加粗（用户反馈以前一行三个灰度两种加粗） */
+.th-meta b { font-weight: normal; color: inherit; }
+/* 「几次请求花了多少」整组靠右，和过程里每一步最右边那列花费、点开后右上角的花费对齐；
+   总价和用时、次数那些数一样大（用户反馈不用比它们大）；颜色照花费的规矩 */
+.th-meta.th-cost { margin-left: auto; white-space: nowrap; }
+.th-meta b.th-price { margin: 0; font-size: 13px; font-weight: 600; color: var(--accent); }
+.th-meta b.th-price.paid { color: var(--paid); }
+.th-meta b.th-price.blue { color: var(--reserved); }
+.th-meta.th-cost .pts-zero { opacity: 1; }   /* 标题栏这一行只用一种灰（用户要求）：总价前面的「0.0」不再另外调淡，和左边用时、次数、增量同一个灰 */
+/* 标题栏那一行自成一层（以前背后垫着错开的纸边，现在不画了），里面的东西不和别的行叠在一起比层级 */
+.row.k-thead { isolation: isolate; }
+/* 请求气泡：一次 API 请求的正文和工具装在一个气泡里，带工具的才撑到整宽（工具卡片要地方） */
+.bubble.call { display: flex; flex-direction: column; gap: 6px; }
+.bubble.call:has(.p-tool) { width: 85%; }
+.call-part { min-width: 0; }
+.call-part .tool-wrap { max-width: 100%; }
+.call-part.side { padding-left: 10px; border-left: 2px dashed var(--line); }
+.call-part.flash { animation: flash 1.8s ease; border-radius: 6px; }
+/* 紧凑排法：头部小字到第一段只留 2px（.fold-body 是 display: contents，第一段就是弹性布局里头部的下一项）；
+   挨着的工具细条连成一块：抵掉 6px 间隔再叠 1px 透明边框，左边的状态色线接成一条。子代理的只和子代理的连 */
+.bubble.call > small + .fold-body > :first-child { margin-top: -4px; }   /* 没有头部的（收着过程时的汇报）不往上挪 */
+:is(.call-part.p-tool:not(.side) + .call-part.p-tool:not(.side), .call-part.p-tool.side + .call-part.p-tool.side) {
+  margin-top: -7px; }
+/* 思考跳数：一串连续思考进度一颗药丸（数法同观察台）。展开时接在气泡头部的时间后面，有几串排几颗，不另占一行；
+   收起时正文前那颗「思考共 N 跳」也是同一套样式。药丸一律是行内的一颗：不用弹性布局排，那样每颗会变成块、按行高算 */
+.think-run { font-size: 12px; color: var(--muted); background: var(--code); border-radius: 10px; padding: 1px 9px; }
+/* 头部里的跟着小字的字号走、去掉上下内边距，和头部的字一样高，不把头部那行撑高 */
+.bubble small .think-run { margin-left: 6px; font-size: inherit; padding: 0 7px; }
+/* 有明文思考的（API 号）药丸能点：字左边一颗主题色小三角，点开时朝下，思考原文摊在气泡最上面 */
+.think-btn { cursor: pointer; user-select: none; }
+@media (hover: hover) { .think-btn:hover { background: var(--fill-hi); } }
+.think-tri { width: 7px; height: 7px; margin-right: 4px; fill: var(--accent); vertical-align: 0.05em; transition: transform 0.15s; }
+.think-btn.open .think-tri { transform: rotate(90deg); }
+/* 对话里花费数字左边的小三角（item-row.js 的 PTS_TRI）：同思考药丸那颗，跟着花费的颜色、淡一点，告诉人点它（悬停）有分项卡片；
+   卡片开着（.split-open）时转成朝上、颜色加深。
+   平时不显示，点一下气泡（.picked）或悬停时才淡入；只淡不收，位置照样占着，花费那一列不跟着挪 */
+.pts-tri { width: 6px; height: 6px; margin-right: 3px; fill: currentColor; opacity: 0; vertical-align: 0.08em;
+           transition: transform 0.15s, opacity 0.18s; }
+.bubble.picked .pts-tri { opacity: 0.55; }
+@media (hover: hover) { .bubble:hover .pts-tri { opacity: 0.55; } }
+.split-open > .pts-tri { transform: rotate(-90deg); opacity: 1; }
+.pts:has(> .pts-tri) { cursor: pointer; }
+.call-part > .md.think-body { color: var(--muted); font-size: 13px; margin: 4px 0 6px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }

@@ -31,12 +31,20 @@ export function setRates(r) {
 // 号自己配了价的（单价表里有「…@account=号」的行），回包里不管是哪个模型都只查这个号的价：没有就是没有单价，
 // 不按同名模型退回订阅号的单价（同服务器 rates.billing_model：这种号的回包里可能出现别的模型名）
 const ownPriced = account => !!account && Object.keys(rates).some(k => k.endsWith(`@account=${account}`));
+// 号自己的价只在「…@account=这个号」的行里找，模型名取最长前缀，前缀后面必须正好是结尾或「-」「[」：
+// 中转站回包常接着自己的后缀（foo-1-high、日期），整串对不上也要查得到；不认 foo-1x，也不拿别的号的价（同服务器 rates._edge）
+const edge = (name, key) => name.startsWith(key) && (name.length === key.length || '-['.includes(name[key.length]));
+function ownKey(bare, account) {
+  const tail = `@account=${account}`;
+  return Object.keys(rates).filter(k => k.endsWith(tail) && !k.slice(0, -tail.length).includes('@account=')
+    && edge(bare, k.slice(0, -tail.length))).sort((a, b) => b.length - a.length)[0] || null;
+}
 export function rateKey(model, account) {
-  const tagged = `${(model || '').split('[')[0]}@account=${account}`;
-  if (account && rates[tagged]) return tagged;
-  if (ownPriced(account)) return null;
-  const own = (model || '').includes('@account=');   // 服务器给的汇总按「模型@account=号」分：只在号自己的价里找
-  return Object.keys(rates).filter(k => (model || '').startsWith(k) && k.includes('@account=') === own)
+  const name = model || '';
+  const at = name.indexOf('@account=');
+  if (at >= 0) return ownKey(name.slice(0, at), name.slice(at + '@account='.length));   // 服务器给的汇总按「模型@account=号」分
+  if (ownPriced(account)) return ownKey(name.split('[')[0], account);
+  return Object.keys(rates).filter(k => name.startsWith(k) && !k.includes('@account='))
     .sort((a, b) => b.length - a.length)[0] || null;
 }
 function rateOf(model, account) {
@@ -62,7 +70,7 @@ export function yuanRate(model, account) {
 }
 
 function missingHourRate(use, model, account, r) {
-  const tagged = (model || '').includes('@account=') || (account && rates[`${(model || '').split('[')[0]}@account=${account}`]);
+  const tagged = (model || '').includes('@account=') || ownPriced(account);   // 号自己的价（含按前缀查到的）
   return tagged && use?.cw1h && r?.cw1h == null && !r?.estimate_only;
 }
 
@@ -157,35 +165,44 @@ export function setCallAccounts(calls) {
 }
 export const accountOf = mid => (mid && callAccounts.get(mid)) || '';
 // ts 是这次调用的时间：免费号改成限量号（me.paidSince，号 → unix 秒）以前发的，照旧算免费号的，和账本一致
-export const isPaid = (mid, ts) => {
-  const a = accountOf(mid);
+// 会话记录里的时间字符串 → unix 秒，没有就是 null；callCharge 只解析一次，下面几项都拿它用
+const tsSec = ts => (ts ? Date.parse(ts) / 1000 : null);
+const paidAt = (a, t) => {
   if (!a || !me.paid.includes(a)) return false;
   const since = me.paidSince?.[a];
-  return !since || !ts || Date.parse(ts) / 1000 >= since;
+  return !since || t == null || t >= since;
 };
-watch(() => [me.paid, me.paidSince, me.promo, me.autoPromo], () => pointsVer.value++);   // 限量号名单、特惠取到得晚，到了要重画
+export const isPaid = (mid, ts) => paidAt(accountOf(mid), tsSec(ts));
+watch(() => [me.paid, me.paidSince, me.promo, me.autoPromo, me.priceSteps], () => pointsVer.value++);   // 限量号名单、特惠取到得晚，到了要重画
 
 // 限时特惠（服务器 instance.PROMO，me.promo 是 号 → [{from, until, factor, label}]，一个号可以有好几段；旧服务器给的是单独一条）：
 // 特惠时段里在这个号上的花费照单价算，只有 factor 那几成进账本（红的，有预定就由预定付），其余免掉（绿的），和账本一致。
 // t 是 unix 秒；不知道时刻的按原价。几段重叠取低的
-// 自动特惠（me.autoPromo 是 号 → {factor, label, windows: [[开始, 结束]]}，服务器 reserve.auto_promo_view）也算，两个都在取低的
+// 自动特惠（me.autoPromo 是 号 → {factor, label, windows: [[开始, 结束, 收几成, 标签]]}，服务器 reserve.auto_promo_view）也算，两个都在取低的；
+// 分段的特惠每个时段折扣可以不一样，按时段自己的算，旧服务器的时段只有开始、结束，用外面那层 factor、label
+const autoAt = (acc, t) => {
+  const a = me.autoPromo?.[acc];
+  return (a?.windows || []).filter(([x, y]) => x <= t && t < y)
+    .map(([, y, k, label]) => ({ until: y, factor: k ?? a.factor, label: label ?? a.label }))
+    .reduce((best, w) => (!best || w.factor < best.factor ? w : best), null);
+};
 const fixedAt = (acc, t) => [].concat(me.promo?.[acc] || []).filter(p => p.from <= t && t < p.until)
   .reduce((best, p) => (!best || p.factor < best.factor ? p : best), null);
 export function promoFactor(acc, t) {
   if (!acc || t == null) return 1;
-  const p = fixedAt(acc, t), a = me.autoPromo?.[acc];
+  const p = fixedAt(acc, t), a = autoAt(acc, t);
   const f = p ? p.factor : 1;
-  return a?.windows.some(([x, y]) => x <= t && t < y) ? Math.min(f, a.factor) : f;
+  return a ? Math.min(f, a.factor) : f;
 }
 // 这次调用按原价的几成收（ts 是会话记录里的时间字符串）
-export const promoOf = (mid, ts) => promoFactor(accountOf(mid), ts ? Date.parse(ts) / 1000 : null);
+export const promoOf = (mid, ts) => promoFactor(accountOf(mid), tsSec(ts));
 // 这个号此刻在特惠里就给标签上写的字和截止时刻（选号的地方挂「特惠 1折」「特惠半价」），不在就是 null；
 // 手写的和自动的同时在，按折扣低的那个写
 export function promoTag(acc) {
   const now = Date.now() / 1000, f = promoFactor(acc, now);
   if (f === 1) return null;
-  const p = fixedAt(acc, now), fixed = p && p.factor === f, a = me.autoPromo?.[acc];
-  const label = fixed ? p.label : a.label, until = fixed ? p.until : a.windows.find(([x, y]) => x <= now && now < y)[1];
+  const p = fixedAt(acc, now), fixed = p && p.factor === f, a = autoAt(acc, now);
+  const label = fixed ? p.label : a.label, until = fixed ? p.until : a.until;
   const d = new Date(until * 1000), pad = n => String(n).padStart(2, '0');
   // badge：简洁模式账号表里号名右上角的角标，按折扣写「50%off」（小写、和百分比不空格）
   return { label, badge: `${Math.round((1 - f) * 100)}%off`, title: `限时特惠：该账号按原价的 ${f * 10} 成收费，${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())} 截止` };
@@ -214,7 +231,29 @@ export function setCallFree(free) {
   }
   if (changed) pointsVer.value++;
 }
-export const freeOf = (mid, ts) => (mid && callFree.has(mid) ? callFree.get(mid) : 1 - promoOf(mid, ts));
+const freeAt = (mid, a, t) => (mid && callFree.has(mid) ? callFree.get(mid) : 1 - promoFactor(a, t));
+export const freeOf = (mid, ts) => freeAt(mid, accountOf(mid), tsSec(ts));
+
+// 按时间生效的调价（服务器 instance.PRICE_STEPS，me.priceSteps 是 [{since unix 秒, factor, accounts 正则}]，旧后端不给）：
+// since 以后在号名开头对得上 accounts 的号上的调用，进账本的那份乘 factor，几段都对得上就连乘，和账本 users._charge_rows 一致。
+// 服务器只对 Claude 模型乘；这里拿不到模型，cc 号上本来只有 Claude 模型，所以不再分。t 是 unix 秒
+// 每条气泡每次重画都要问：正则只在服务器换了一份 priceSteps 时编译一次，号对得上哪几段按号记住
+let stepSrc = null, stepRes = [], stepsByAcc = new Map();
+function stepsOf(acc) {
+  const src = me.priceSteps || null;
+  if (src !== stepSrc) {
+    stepSrc = src;
+    stepRes = (src || []).map(s => ({ since: s.since, factor: s.factor, re: new RegExp(`^(?:${s.accounts})`) }));
+    stepsByAcc = new Map();
+  }
+  let hit = stepsByAcc.get(acc);
+  if (!hit) stepsByAcc.set(acc, hit = stepRes.filter(s => s.re.test(acc)));
+  return hit;
+}
+export function priceStep(acc, t) {
+  if (!acc || t == null || Number.isNaN(t)) return 1;
+  return stepsOf(acc).reduce((k, s) => (t >= s.since ? k * s.factor : k), 1);
+}
 
 // 界面上直接写出来的花费只能是余额实际扣掉的钱：限量号照常扣钱的和由预定付掉的合成一个数
 // （预定只对号主开放、用来给自己的号留额度，下单时已经从余额扣过），免费号、特惠和号主折扣免掉的不算进去；
@@ -223,9 +262,11 @@ export const freeOf = (mid, ts) => (mid && callFree.has(mid) ? callFree.get(mid)
 export function callCharge(p0, mid, ts) {
   const remote = callPrices.get(mid);
   if (remote?.remote) return { pay: p0, red: p0, blue: 0, free: 0, remote: p0, error: remote.error, why: '远端结算，本地不重复扣费' };
-  if (!isPaid(mid, ts)) return { pay: 0, red: 0, blue: 0, free: p0, why: accountOf(mid) ? '免费号，不扣钱' : '没有账号记录，不扣钱' };
-  const p = p0 * (1 - freeOf(mid, ts)), f = coveredOf(mid);
-  return { pay: p, red: p * (1 - f), blue: p * f, free: p0 - p, why: '特惠或折扣免掉' };
+  const acc = accountOf(mid), t = tsSec(ts);   // 号和时刻只取一次，限量号、调价、特惠都拿它用
+  if (!paidAt(acc, t)) return { pay: 0, red: 0, blue: 0, free: p0, why: acc ? '免费号，不扣钱' : '没有账号记录，不扣钱' };
+  const p1 = p0 * priceStep(acc, t);   // 调价以后的全价，免掉的照它算
+  const p = p1 * (1 - freeAt(mid, acc, t)), f = coveredOf(mid);
+  return { pay: p, red: p * (1 - f), blue: p * f, free: p1 - p, why: '特惠或折扣免掉' };
 }
 // 分项卡片的内容（SplitPop 照它排版）：{ full 按单价全价, rows 各项 [{label, value, free}], notes 出错说明 }，
 // 一项一行，不到 0.05 分的不写；有免掉的才写全价，写在最上面、底下各项加起来对得上。一项都没有、也没有说明就是 null（不弹卡片）。

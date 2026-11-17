@@ -1,0 +1,75 @@
+/* 【样式分册】标签页悬停卡片的动画、收起全部界面（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* ---------- 标签页的悬停卡片（.tab-tip，长相见最前面的 .now-tip）进出的动画 ----------
+   从标签页那里由小变大长出来、末尾稍微冲过头再收回，收起时干脆地缩回。
+   卡片是 v-if 加 <transition name="tip-pop">：本身靠 translateY(-100%) 把底边摆到 y，进出的变形都要带着它 */
+.tip-pop-enter-active { transition: opacity 0.14s ease-out, transform 0.42s cubic-bezier(0.3, 1.45, 0.55, 1); }
+.tip-pop-leave-active { transition: opacity 0.12s ease-in, transform 0.16s cubic-bezier(0.4, 0, 1, 1); }
+.tip-pop-enter-from, .tip-pop-leave-to { opacity: 0; transform: translateY(-100%) translateY(8px) scale(0.86); }
+.tab-tip.at-side.tip-pop-enter-from, .tab-tip.at-side.tip-pop-leave-to { transform: translateY(-50%) translateX(-8px) scale(0.86); }
+@media (prefers-reduced-motion: reduce) {
+  .tip-pop-enter-active, .tip-pop-leave-active { transition: none; }
+}
+
+/* 标签页栏没有自己的底色，和小标签那一排的渐隐连成一片：那一排本来就从输入框底边铺到窗口底边、把标签页栏垫在里面，
+   渐隐从上往下一路加深，到窗口最底下才是十成底色。新会话页上那一排没有渐隐，照旧（手机上本来就透明，见 .tabbar.clear） */
+.tabbar.see-through { background-color: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  .log > form.composer { transition: none; }
+}
+/* 收起全部界面（html.ui-hide，app.js 里「点一下会话区收起全部界面」那段挂；手机上点一下会话区，电脑上点沉浸阅读开关）：输入框、小标签那一排、标签页栏、顶上的圆按钮、
+   回到顶部 / 底部和右边的刻度盘（.mm）原地淡出，正文顶上那段渐隐（.logwrap::before）也撤掉，底下那段画在小标签那一排上、跟着一起没了，正文铺到屏幕上下边；
+   淡掉的点不到（子元素也不接，顶上那排的按钮自己写了 pointer-events: auto）。
+   回到顶部 / 底部在手机上是实心的页面底色圆底（电脑上照旧半透明，见 .to-jump 那段） */
+@media (max-width: 760px) { .to-jump { background: var(--bg); } }
+.log > form.composer { transition: padding-bottom 0.18s ease, opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.log > p.composer-off, .tools-slot, .tools-fade, .logwrap::before, .mm { transition: opacity 0.22s ease; }
+.log > p.composer-off { transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }   /* 跟着标签页栏降下去（html.tab-tuck） */
+.tools-slot > .bar-tools { transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.tabbar { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), background-color 0.4s linear, opacity 0.22s ease; }
+.bar-head { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.22s ease; }
+/* 收起时正文连位置也让出来（不然淡掉以后上下还空着界面那么高）：顶上给圆按钮留的 64px 收成和底下一样的 16px，
+   正文底下给输入框和小标签那排让的位置（输入框上面 10px + 输入框 + 那一排 − 伸出去的 16px）用负的下外边距收回去，最小高度同步补上，
+   不然短会话的输入框会在淡出的半路跟着往上跑。这几项一步到位、不做过渡（过渡的话每帧都要把整段正文重新排版，长会话卡），
+   看到的平滑是 app.js 的 fill 做的：排版一次、定好滚动位置，再让正文从原来的位置平移过去（只挪画面）；滚在顶上、底上时正文跟着铺过去，滚在中间时原地不动 */
+/* 留白放不下刻度盘（正文区不到 1112px，见 .mm 前面）就淡出藏起来，放得下再淡回来；回到顶部/底部跟着挪到右边 16px（.to-jump） */
+html:not(.mm-room) .mm { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.22s ease, visibility 0s 0.22s; }
+html.ui-hide .logwrap .log { padding-top: 16px; }
+html.ui-hide .log > .log-body { margin-bottom: calc(6px - var(--composer-h, 56px) - var(--tools-slot-h)); min-height: 100%; }
+html.ui-hide .logwrap::before,
+html.ui-hide :is(.log > form.composer, .log > p.composer-off, .tools-slot, .tools-fade, .tabbar, .bar-head, .to-jump, .mm) { opacity: 0; }
+/* pointer-events 会往下传，只有顶上那排的按钮自己写了 auto，单独压回去。不写成「这几块 *」：最右边是通配的选择器，
+   html 一挂类名浏览器就把整页每个元素的样式都重算一遍（长会话几千行，手机上卡一下） */
+html.ui-hide :is(.log > form.composer, .log > p.composer-off, .tools-slot, .tabbar, .bar-head, .to-jump, .mm),
+html.ui-hide .bar-head > :is(div, button, nav, a) { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .log > form.composer, .log > p.composer-off, .tools-slot, .tools-fade, .tools-slot > .bar-tools, .logwrap::before, .tabbar, .bar-head, .mm { transition: none; }
+}
+/* 沉浸阅读开关：收起时也留着，好点回来。和顶上那几颗一样，压到正文那一栏时才垫页面同色的圆底（html.bar-over），滑下去了淡入一圈细边 */
+.immerse-btn { position: fixed; top: 12px; z-index: 20; box-shadow: inset 0 0 0 var(--hair-w) transparent;
+               transition: background-color 0.15s, box-shadow 0.2s, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.3s ease; }
+html.bar-over .immerse-btn { background: var(--bg); }
+html.bar-over .immerse-btn:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+html.bar-over.log-away-top .immerse-btn { box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.immerse-btn.on { color: var(--text); transform: translateX(var(--immerse-shift, 0px)); }
+/* 淡掉以后照样接鼠标和点按，扫过由 app.js 的 immerseWake 叫回来；键盘切到它时也要看得见 */
+.immerse-btn.idle:not(:focus-visible) { opacity: 0; }
+.immerse-btn path { transform-box: fill-box; transform-origin: center; transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* 尖朝外以后整个图标会比尖朝内时小一圈，转半圈的同时各往外挪一点，看着差不多大 */
+.immerse-btn.on .immerse-l { transform: translateX(-2.5px) rotate(180deg); }
+.immerse-btn.on .immerse-r { transform: translateX(2.5px) rotate(-180deg); }
+.immerse-btn-enter-active, .immerse-btn-leave-active { transition: opacity 0.18s ease; }
+.immerse-btn-enter-from, .immerse-btn-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .immerse-btn, .immerse-btn path, .immerse-btn-enter-active, .immerse-btn-leave-active { transition: none; }
+}
+
+/* 上下文、花费各一颗小标签（原来花费在上下文那颗的卡片里切换）。底下那排放不下时 app.js 的 fitTools 按先后让地方：
+   先把 Remotes 缩成图标加台数（fit-dev），还不够再把花费并回上下文那颗（fit-merge：花费那颗藏起来，上下文的卡片带回切换），再挤才轮到权限、模型截省略号。
+   图标是 Lucide 的 monitor（ISC 许可）；花费那颗的数字和别的小标签一个颜色，不用花费平时的主题色 */
+.bar-tools .work-short { display: none; align-items: center; gap: 4px; }
+.bar-tools .work-short svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.bar-tools.fit-dev .work-full { display: none; }
+.bar-tools.fit-dev .work-short { display: inline-flex; }
+.bar-tools.fit-merge .spend-dd { display: none; }
+.bar-tools .spend-chip .pts { color: inherit; margin-right: 0; }
+

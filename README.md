@@ -36,7 +36,7 @@ cc-viewer 读取 Claude Code 本地的会话记录并在网页上完整显示，
 
 **对话**
 - 在网页中发送、打断、粘贴图片、上传文件、下载结果
-- 会话中途切换模型：Claude、DeepSeek、GLM，以及兼容 Claude Messages 接口的服务
+- 会话中途切换模型：Claude、DeepSeek、GLM，以及兼容 Claude Messages 接口的服务；会话里的 AI 也能用 `ccmodel` 查看、更换所在会话的模型，换号续接时沿用换过的模型
 - 服务重启后自动恢复进行中的对话
 
 **多账号**
@@ -52,7 +52,7 @@ cc-viewer 读取 Claude Code 本地的会话记录并在网页上完整显示，
 
 **过程**
 - 每次 API 请求显示为一个气泡，工具调用折叠为卡片，点击后展开
-- 状态栏实时显示当前一轮所处的阶段和用时
+- 状态栏实时显示当前一轮所处的阶段和用时；顶栏显示页面到服务器的往返延迟，点开可看最近十分钟的走势
 - 右侧刻度尺用于快速跳转，长会话按需加载
 - 在当前会话或全部会话中搜索
 
@@ -66,6 +66,7 @@ cc-viewer 读取 Claude Code 本地的会话记录并在网页上完整显示，
 
 **其他**
 - 人设卡：为新会话附加设定、钩子和脚本，附示例卡 [personas/小铃铛.md](personas/小铃铛.md)
+- 语音输入：讯飞（各人自己配置密钥），或在接了 DeepSeek 账号时用 DeepSeek 语音识别（整段上传，按 `voice_rates.json` 里的时长单价计入账本，改了这个文件不用重启）
 - 设备：登记服务器后，AI 可经内置的 ssh 门卫连接，密钥由门卫保管（需在配置中开启）
 - 添加电脑：在电脑上运行一行安装命令后，AI 可连接该电脑（需另行配置，见 [pc-tunnel/README.md](pc-tunnel/README.md)）
 - 多用户（可选）：各自登录，会话和花费分开
@@ -110,13 +111,13 @@ cp instance.example.json ~/.cc-viewer/instance.json   # 按需修改
 CC_VIEWER_DATA=~/.cc-viewer python3 server.py --port 8777 --mode full
 ```
 
-各项说明见 `instance.py` 开头，常用项如下：
+各项说明见 `core/instance.py` 开头，常用项如下：
 
 - `accounts`：账号名 → 该账号的 Claude Code 配置目录（`null` 表示默认的 `~/.claude`）
 - `free`：免费账号，花费不记入账本；未写入的账号按用户余额扣费。写了 `accounts` 时必须写这一项，没有免费账号写 `[]`；单用户实例不检查余额，建议写入全部账号
 - `users`、`admins`：开启多用户（各自注册登录，会话互不可见），`admins` 填写管理员的用户名
 - `proxy_port`：本机 HTTP 代理端口，必填，不填则拒绝启动。确实要不经代理直连，需在 `instance.json` 中手动将 `allow_direct` 改为 `true`（模板中为 `false`），表示知晓服务商会直接看到本机的出口地址；填了 `proxy_port` 时仍经代理
-- `proxy_table`、`proxy_info`：账号较多、需分别走不同代理时使用的端口表与节点说明，格式见 `instance.py` 开头
+- `proxy_table`、`proxy_info`：账号较多、需分别走不同代理时使用的端口表与节点说明，格式见 `core/instance.py` 开头
 - `host_name`：界面中对查看器所在机器的称呼，默认为「服务器」
 - `alias_only`：设为 `true` 时，`~/.bashrc` 中没有与账号同名的别名就拒绝启动 CLI（不设则直接运行 `claude`）
 - `xxlb`：已自行放置看板娘模型与 Live2D 运行库（见 `static/js/xxlb.js`）时设为 `true`
@@ -124,11 +125,15 @@ CC_VIEWER_DATA=~/.cc-viewer python3 server.py --port 8777 --mode full
 - `default_model`、`default_effort`：新会话默认的模型和思考强度
 - `gw_socket`：开启 ssh 门卫，AI 可连接「设备」页登记的服务器
 - `recall`：设为 `true` 时，管理员的网页会话可以用 `sessions.py grep` 搜索以前所有会话的正文（系统提示词里会附上用法）；`recall_users` 设为 `true` 时，普通用户也可以用 `ccrecall` 搜索自己的会话
-- `recall_cmd`：会话里运行回忆搜索的命令（写到 `sessions.py` 为止），不设则在本机直接运行。Claude Code 以另一个系统用户运行（`run_as`）时读不到查看器的数据目录，可经 ssh 门卫以查看器的用户运行，格式见 `instance.py` 开头
+- `recall_cmd`：会话里运行回忆搜索的命令（写到 `sessions.py` 为止），不设则在本机直接运行。Claude Code 以另一个系统用户运行（`run_as`）时读不到查看器的数据目录，可经 ssh 门卫以查看器的用户运行，格式见 `core/instance.py` 开头
 - `admins_only`：只给管理员（`admins` 里的用户）看到和使用的账号列表，其他用户的选号、额度面板和自动挑号里都没有这些账号
 - `group_users`：群聊会话开放给哪些用户：`true` 为所有人，写成列表只开放给其中的用户，不写、写空列表或 `false` 都不开放
-- `quota_of`：套餐比 Pro 大的账号按账号写名义倍数，如 `{"<账号>": {"scale": 5}}`，`five_in_week` 也可以单独写，不写则按 `quota` 的
+- `quota_of`：套餐比 Pro 大的账号按账号写名义倍数，如 `{"<账号>": {"scale": 5}}`，`five_in_week` 也可以单独写，不写则按 `quota` 的；5 小时和每周倍数不同的套餐另写 `week_scale`（如 `{"scale": 20, "week_scale": 10}`），不写则与 `scale` 相同
 - `icon_theme`：网页图标改用 `static/icons/<主题>/` 下同名的一套（例如换了配色的图标），同一台机器开几个实例时便于在浏览器里区分；那套里没有的图标仍用默认的
+- `no_auto`：不参加自动挑号的账号列表：新建会话、换号、子会话等自动挑号时一律跳过，账号表里照样列着，指名照样能用；改了热重读即可生效
+- `user_dirs`：设为 `true` 时，新会话页上次停在家目录或没选过工作目录的用户，工作区自动填 `家目录/<用户名>`（没有就新建），使各人的 Claude Code 自动记忆分开
+- `price_steps`：按时间生效的调价，写成一串 `{"since": "<时刻>", "factor": <倍数>, "accounts": "<账号名正则>", "label": "<说明>"}`：`since` 以后在名字匹配 `accounts` 的账号上发的 Claude 模型调用，记入账本的花费乘 `factor`，几段都匹配时连乘
+- `antigravity`：前端是否显示原生接入的账号入口。开源版不含这部分后端，不要写或写 `false`
 - `isolation`、`oauth_accounts`：独立系统用户环境和集中登录的配置，开源版不含这两项功能，不用写
 
 ## 接入模型
@@ -150,9 +155,9 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude    # 进入后执行 /login
 
 智谱的 `vendor` 填 `glm`。请求经 cc-viewer 的网络闸门转发，密钥不交给 Claude Code。
 
-**其他兼容 Claude Messages 接口的服务**：`vendor` 填站点名，`relay` 填名称、域名和模型，`rates` 填单价，格式见 `instance.py` 开头「中转站」一节。
+**其他兼容 Claude Messages 接口的服务**：`vendor` 填站点名，`relay` 填名称、域名和模型，`rates` 填单价，格式见 `core/instance.py` 开头「中转站」一节。本机自建的转换代理（只许 `127.0.0.1`）在 `relay` 里另写 `local_port`，查看器明文直连该端口，不经账号的代理。
 
-**GPT**：需自备将 Claude Messages 转换为 OpenAI 接口的翻译层，在 `instance.json` 的 `gpt` 中登记账号和翻译层端口，格式见 `instance.py` 开头「GPT 号」一节。
+**GPT**：需自备将 Claude Messages 转换为 OpenAI 接口的翻译层，在 `instance.json` 的 `gpt` 中登记账号和翻译层端口，格式见 `core/instance.py` 开头「GPT 号」一节。计价单位和套餐实际大小对不上的账号可写 `display_scale`（正数），选号卡片上的百分比按它放大展示，计费、拦截和预定不受影响。
 
 ## 脚本接口
 

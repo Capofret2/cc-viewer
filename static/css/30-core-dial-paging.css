@@ -1,0 +1,102 @@
+/* 【样式分册】刻度盘、切标签翻页、新会话页的云、层级、标签上的关闭小叉（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 刻度尺：绝对定位在对话列表右边，不跟着内容滚动 */
+.logwrap { flex: 1; min-height: 0; display: flex; position: relative; }
+/* 每个标签一份，叠在一起。没在看的那份只是「看不见」，排版结果留着，
+   切回来不用重新排版几千行，所以切换很快。顶上让出浮着的那排圆按钮的高度 */
+/* 左右内边距和 .log 一样，两边对称，正文那栏和输入框、小标签那排在正文区里左右居中。
+   不再给刻度盘在右边单独让位：留白放不下刻度盘时就藏起它（文件最后 html:not(.mm-room) .mm） */
+.logwrap .log { position: absolute; inset: 0; min-width: 0; padding-top: 64px; }
+.logwrap .log.off { visibility: hidden; pointer-events: none; }
+/* 切标签的翻页：新页面整页滑进来、旧页面整页滑出去（back 是往左边的标签切，方向反过来）。
+   时长和 app.js 的 SLIDE_MS 一致；滑的时候外框裁掉超出去的部分，免得冒出横向滚动条 */
+/* 不用 .logwrap:has(> .log.slide-in)：祖先上挂 :has()，输入框里一有变动整段正文都要重算样式（见下面 last-user 那条的注释） */
+.logwrap.sliding { overflow: hidden; }
+.logwrap .log.slide-in { animation: page-in-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.logwrap .log.slide-in.back { animation-name: page-in-left; }
+.logwrap .log.slide-out { animation: page-out-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; pointer-events: none; }
+.logwrap .log.slide-out.back { animation-name: page-out-right; }
+@keyframes page-in-right { from { transform: translateX(100%); } }
+@keyframes page-in-left { from { transform: translateX(-100%); } }
+@keyframes page-out-left { to { transform: translateX(-100%); } }
+@keyframes page-out-right { to { transform: translateX(100%); } }
+/* 看板上的标题和小标签：同方向滑进来一小段并淡入 */
+.bar-in { animation: bar-in-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.bar-in.back { animation-name: bar-in-left; }
+@keyframes bar-in-right { from { transform: translateX(40px); opacity: 0; } }
+@keyframes bar-in-left { from { transform: translateX(-40px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .logwrap .log.slide-in, .logwrap .log.slide-out, .bar-in { animation: none; } }
+/* 新会话页的云（.fresh-clouds）垫在所有页后面，点标签页翻页时跟着新会话页一起滑进滑出（index.html 那层 transition） */
+.clouds-fwd-enter-active { animation: page-in-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.clouds-back-enter-active { animation: page-in-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.clouds-fwd-leave-active { animation: page-out-left 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
+.clouds-back-leave-active { animation: page-out-right 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
+/* 云自己带着淡掉用的 opacity 过渡（.fresh-clouds），离场时不能让 Vue 按它多等 0.4 秒：跟手翻页停稳后 finish 会撤掉挪出屏幕的那段位移，
+   多留的这一会儿云就跳回原处 */
+.clouds-fwd-leave-active, .clouds-back-leave-active, .clouds-none-leave-active { transition: none; }
+@media (prefers-reduced-motion: reduce) { .clouds-fwd-enter-active, .clouds-back-enter-active, .clouds-fwd-leave-active, .clouds-back-leave-active { animation: none; } }
+/* 跟手翻页（app.js 的 pager、render）：拖着的时候外框同样裁掉两边；邻居没有画好的内容时拿「正在打开」这一页顶上，
+   位置由脚本跟着手指写，脚本写上位置之前藏着，免得第一帧盖在当前页面上 */
+.logwrap.dragging { overflow: hidden; }
+.logwrap .log-peek { visibility: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+/* 屏幕外的行让浏览器先跳过渲染、并记住各自的高度：切换标签和首次打开都快很多 */
+.logwrap .log.cv > .log-body > .row { content-visibility: auto; contain-intrinsic-size: auto 48px; }
+/* 层级：对话框(7) < 刻度盘和它的浮窗(8) < 回到底部(9) */
+/* 刻度盘里所有横向尺寸（离右边多远、多宽）都取 4px 的整数倍：屏幕缩放 125% / 150% 时 4px 正好是 5 / 6 个物理像素，
+   各条边不用取整，淡色那条包住刻度时左右才一样宽（取 3px 时 125% 下实测左 3 右 4 个物理像素）。
+   宽 48：用户的话最长 28px（minimap.js 的 USER_W），悬停时 32px，伸到离右边 44px，包着它的那条再多 4px，正好 48 */
+/* 正文那栏最宽多少（--col-max）、刻度盘多宽（--mm-w）、离右边多远（--mm-r）：正文区两边留白 max(16px, 50% − 920 / 2)。
+   刻度盘左边到正文的距离（留白 − 48 − 24）不小于它右边到窗口边的距离（24）才放得下，也就是留白 ≥ 48 + 2×24 = 96，
+   正文区 ≥ 920 + 2×96 = 1112px（第一次放不下就收起侧边栏，第二次就藏刻度盘）。
+   侧边栏常驻时先让正文那栏收窄，最窄到 --col-shrink（80%）倍，两边留白至少 96 给刻度盘，再窄才收起侧边栏
+   （这样常驻门槛不至于太高）：常驻门槛 = 290 + 920×0.8 + 2×96 = 1218px。
+   这两道门槛由 sessions.js 读这几个变量推出来（mmRoom、wideMq），不在别处写死 */
+:root { --col-max: 920px; --col-shrink: 0.8; --mm-w: 48px; --mm-r: 24px; }
+html.side-docked .log { padding-inline: max(calc(var(--mm-w) + 2 * var(--mm-r)), calc(50% - var(--col-max) / 2)); }
+.mm { position: absolute; right: var(--mm-r); top: 50%; transform: translateY(-50%); width: var(--mm-w); z-index: 8; }
+.mm-rail { position: absolute; inset: 0; cursor: pointer; opacity: 0.7; transition: opacity 0.15s; }
+.mm-rail:hover { opacity: 1; }
+.mm-track { position: absolute; inset: 0; }
+/* 超出密度上限：只露出窗口里的一段，窗口外的刻度既看不见也点不到；外面还有刻度的那一端淡出 */
+.mm-rail.mm-over {
+  overflow: hidden;
+  --fade: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+  -webkit-mask-image: var(--fade); mask-image: var(--fade);
+}
+/* 这一屏盖住的那一段：淡淡一条，看得出自己站在整段对话的哪一截 */
+/* 包住用户的话可能的最长刻度，左右各留 4px：刻度右端离右边 12px，这条就从 8px 起，宽 = 最长刻度 + 8px。
+   悬停时刻度都长 4px，这条跟着从 36px 变成 40px，节奏和刻度一样 */
+.mm-view { position: absolute; right: 8px; width: 36px; border-radius: 4px;
+           background: var(--me-strong); opacity: 0.13; pointer-events: none; transition: width 0.12s; }
+.mm-rail:hover .mm-view { width: 40px; }
+.mm-tick { position: absolute; right: 12px; border-radius: 2px; transition: width 0.12s, transform 0.12s; }
+/* 看不见的点击区：上下各延伸半个间距，刚好铺满整条刻度尺、互不重叠 */
+.mm-tick::after { content: ""; position: absolute; inset: calc(-1 * var(--mm-hit, 4px)) -6px; }
+.mm-tick:hover { transform: scaleY(1.8); }
+/* 用户的话长短不一（--w 由 minimap.js 按字数算），都靠右对齐 */
+.mm-user { width: var(--w, 16px); background: var(--me-strong); }
+.mm-ai { width: 8px; background: var(--muted); }
+.mm-auto { background: var(--fill); }
+.mm-side { opacity: 0.5; }
+.mm-rail:hover .mm-user { width: calc(var(--w, 16px) + 4px); }
+.mm-rail:hover .mm-ai { width: 12px; }
+.mm-cursor { position: absolute; right: 2px; width: 0; height: 0; pointer-events: none;
+             border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-right: 7px solid var(--me-strong); }
+.mm-preview { position: absolute; right: 52px; transform: translateY(-50%); z-index: 5; pointer-events: none;
+              width: max-content; max-width: 340px; padding: 8px 12px; font-size: 12px; line-height: 1.5; }
+/* 和对应身份的气泡同样的底色 */
+.mm-preview.me { background: var(--me); border-bottom-right-radius: 4px; }
+.mm-preview.ai { background: var(--ai); border-bottom-left-radius: 4px; }
+.mm-preview.auto { background: color-mix(in srgb, var(--text) 5.5%, var(--panel)); border-bottom-right-radius: 4px; }
+.mm-preview b { display: block; color: var(--muted); font-weight: normal; margin-bottom: 2px; }
+.mm-preview div { white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow: hidden; }
+
+/* 标签上的关闭小叉：每个标签页上都一直显示（见后面「底部标签页」那段） */
+/* 关闭的叉和药丸右端的半圆同心（用户反馈没对齐）：和左边的点（.dot-slot）一个做法，单独占一格撑满药丸的整个高度
+   （上下负边距伸过内边距和下边框线），右边伸过药丸的右内边距（8px）和透明的右边框线（1px）贴到边上，宽和高一样，叉是画出来的（svg，不靠字形在行框里的位置）、放在这格正中，
+   圆心离药丸右边、离顶都正好是半个高，不管药丸多高都同心。悬停垫的红底是这格缩进 3px 的圆，也同心；左边少让 3px，和名字的间距和以前差不多 */
+.tab .x { flex: none; align-self: stretch; aspect-ratio: 1; box-sizing: border-box; display: grid; place-items: center;
+          margin: calc(-1 * var(--pt)) -9px calc(-1 * var(--pb) - 1px) -3px; padding: 3px; border-radius: 50%; background-clip: content-box;
+          color: var(--muted); }
+.tab .x svg { width: 8px; height: 8px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.tab .x:hover { background-color: var(--del); color: var(--err); }
+

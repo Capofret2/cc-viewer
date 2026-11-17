@@ -1,0 +1,195 @@
+/* 【样式分册】输入框和它的按钮、指令卡片、语音输入、打断、回到顶部底部、发送中的气泡（convo 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 对话框：在滚动区里贴底悬浮，左右边缘和气泡对齐，圆角和气泡一样 */
+.composer {
+  /* --pad：上下内边距，右下角的按钮也离边这么远；--side：文字离左右两边的距离，两边一样宽 */
+  --pad: 8px; --side: 16px;
+  /* 头顶 10px：最后一行自己的 6px 外边距关在 .log-body 里不再合并，加起来还是原来的 16px */
+  position: sticky; bottom: 12px; z-index: 7; margin-top: 10px;
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: var(--pad) var(--side);
+  /* 白底（深色模式下是面板色）；阴影是均匀的一圈淡影，不是偏下的一道 */
+  background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.22);
+  transition: padding-bottom 0.18s ease;
+}
+/* 按钮和文字互相让：文字占满整宽，按钮浮在右下角，上面几行照样从按钮头顶走过去；
+   最后几行伸进按钮那一块时（chat.js 的 fitButtons 量），底下让出一排按钮的高度，按钮落到文字下面 */
+.composer-btns { position: absolute; right: var(--pad); bottom: var(--pad); display: flex; gap: 8px; }
+.composer.drop { padding-bottom: calc(var(--pad) * 2 + 36px); }
+/* 手机上按钮这一排四周垫一圈死区：点语音键点偏了落在这圈透明的区域上，
+   不会点进输入框弹出键盘；index.html 里这一排的 mousedown.self.prevent 让点在这圈上也不抢焦点，键盘开着时照旧开着。
+   这一排自成一层（z-index: 0），这圈垫在按钮底下（-1），不挡按钮自己；右边、底下只往外扩到外框内边距以内 */
+@media (hover: none) {
+  .composer-btns { z-index: 0; }
+  .composer-btns::before { content: ""; position: absolute; inset: -21px -9px -9px -27px; z-index: -1; }
+}
+@media (prefers-reduced-motion: reduce) { .composer { transition: none; } }
+/* min-height 和按钮一样高：只有一行时文字正好居中，不会上面空一截。
+   右边伸进外框的内边距、只离边框 4px，再用同样多的右内边距把文字挪回原处：
+   字多到能滚时，滚动条落在文字和边框之间，不压字、也不贴着字 */
+.composer textarea { flex: 1 1 100%; min-width: 0; min-height: 36px; max-height: 200px; resize: none;
+                     margin-right: calc(4px - var(--side)); border: none; outline: none; padding: 7px calc(var(--side) - 4px) 7px 0;
+                     background: none; color: inherit; font: inherit; line-height: 1.5; }
+/* 缓存失效提醒顶替输入框空着时的提示（见 index.html）：原生提示的字透明，叠在上面的一行灰字照着输入框的内边距、行高排，
+   正好落在原生提示的位置；打头的金额用计费的红色。不占排版的位置（绝对定位，以前跟在输入框后面占一行，负外边距抵不掉行距，
+   输入框高出 8px）：输入框空着时文字区只有一行、是最后一行，所以贴着外框的下内边距（--pad）放，左边和文字区对齐、右边到按钮左边 8px 为止
+   （--hint-left、--hint-w 由 chat.js 的 fitButtons 量），放不下截成省略号。这句提示不参与「按钮要不要让到文字下面」的判断，不然它一长输入框就高出一行 */
+.composer textarea.cache-ph::placeholder { color: transparent; }
+.composer .cache-hint { position: absolute; left: var(--hint-left, var(--side)); bottom: var(--pad); width: var(--hint-w, 60%);
+                        box-sizing: border-box; height: 36px; padding: 7px 0; line-height: 1.5; color: var(--muted); pointer-events: none;
+                        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .cache-hint em { font-style: normal; color: var(--me-strong); }
+/* 输入框打的字、空着时的提示和缓存提醒按汉字的墨迹居中：按行高居中时汉字偏上，一台手机上约 1.2px、测试浏览器里 2px
+   （按墨迹量；原来上下 7px 加一行 21px 只有 35px，比 36px 的最小高度还差 1px，也跟着偏上）。
+   textarea 里 text-box 只裁第一行顶上、不裁最后一行底下（量过，按内容定高时多出 11px），所以不用它：
+   chat.js 的 cjkNudge 用 glyph.js 的探针按这台设备上实际用的字体量字比行框中线高多少（--cjk-nudge），上边多垫、下边少垫这么多，一行照旧 36px */
+.composer textarea, .composer .cache-hint { padding-top: calc(7.5px + var(--cjk-nudge, 0px)); padding-bottom: calc(7.5px - var(--cjk-nudge, 0px)); }
+/* 打「/」开头时的指令卡片（chat.js 的 cmdMenu）：看上去像输入框底下垫着一颗一样大的灰色药丸，往上长高了。
+   和输入框一样宽、一样的圆角、一样的阴影（box-shadow 照抄输入框的，新会话页那种带主题色的也一样），下沿藏在输入框后面（落在输入框半高处，
+   底下的圆角和阴影都被输入框盖住）。要让它垫在输入框「后面」，输入框的白底另画在一层 ::before 上（z-index -1），卡片在 -2：
+   层叠顺序是输入框自己的底和边、卡片、白底那层，最后才是框里的字和按钮。白底那层带着同样的边（border: inherit），点进去换主题色照旧看得见。
+   长高的动画在 chat.js 的 cardGrow（按实际高度从上次的高度过渡，刚出来时从输入框半高）；太多时卡片限高、自己滚 */
+.composer::before { content: ''; position: absolute; inset: -1px; z-index: -1; border: inherit; border-radius: inherit; background: var(--panel); pointer-events: none; }
+.composer .cmd-card { position: absolute; left: -1px; right: -1px; bottom: 50%; z-index: -2; max-height: calc(min(40vh, 320px) + var(--composer-h, 56px) / 2);
+                      overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+                      padding: 8px 8px calc(var(--composer-h, 56px) / 2 + 8px); border-radius: inherit;
+                      /* 下面两个角是直角：两边是竖直的直线，一直落到输入框半高处，正好和输入框两头的半圆相切（                         以前下角也是大圆角，卡片在输入框顶上往里收了一下，看着像两颗药丸叠着） */
+                      border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+                      background: var(--code); box-shadow: inherit; scrollbar-width: none; }   /* 不显示滚动条，照样能滚 */
+.composer .cmd-card::-webkit-scrollbar { display: none; }
+.cmd-item { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; padding: 6px 10px; border: none; border-radius: 12px;
+            background: none; text-align: left; font: inherit; font-size: 13px; color: var(--text); cursor: pointer; }
+.cmd-item:hover { background: var(--fill-hi); }
+.cmd-item b { flex: none; font-weight: 600; }
+.cmd-item small { flex: none; color: var(--muted); }
+.cmd-item span { flex: 1 1 auto; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-why { margin: 4px 10px; font-size: 12px; color: var(--muted); }
+/* 从待办页开出的那段说明（todos.js 的 sendPicked）：和指令卡片同一张卡，原样照写要发出去的字，右上角一个 × */
+.composer .cmd-card.todo-note { flex-direction: row; align-items: flex-start; gap: 4px; }
+.todo-note p { flex: 1; min-width: 0; margin: 0; padding: 6px 10px; white-space: pre-wrap; word-break: break-word;
+               font-size: 13px; line-height: 1.55; color: var(--muted); }
+/* 语音输入的状态卡片（index.html 的 voice-card）：和指令卡片同一张，只有一行字。连接中橙红、能说话了主题绿、收尾时退回卡片原来的灰，
+   底色渐变过去；只换字、高度不变，cardGrow 不再长一遍 */
+.composer .cmd-card.voice-card { background: var(--warn-o); color: #fff; transition: background-color 0.25s, color 0.25s; }
+.composer .voice-card.live { background: var(--me-strong); }
+.composer .voice-card.closing { background: var(--code); color: var(--muted); }
+.voice-card p { margin: 0; padding: 4px 10px; font-size: 13px; line-height: 1.55; text-align: center; transition: opacity 0.2s; }
+/* 字和波形叠在同一格里（卡片是竖排的 flex，波形绝对定位压在字那一行正中），说话时字淡出、波形淡入；
+   竖条用字的颜色（白），16px 高、和那行字的中线对齐（卡片上内边距 8px + 字的上内边距 4px + 行高一半约 10px，再减去 8px） */
+.voice-card p.off { opacity: 0; }
+.voice-card .vc-wave { position: absolute; left: 8px; right: 8px; top: 14px; height: 16px; width: calc(100% - 16px);
+                       color: inherit; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.voice-card .vc-wave.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .voice-card p, .voice-card .vc-wave { transition: none; } }
+.todo-note-x { flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%; background: none;
+               color: var(--muted); font-size: 16px; line-height: 1; }
+.todo-note-x:hover { background: var(--fill-hi); color: var(--text); }
+.composer-err { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--err);
+                display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.composer-err span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-err .mini { margin-left: 0; color: var(--text); }
+/* 别人的公开会话只能看：输入框的位置换成一行说明，外框照旧，看得出这里本来是发话的地方 */
+.composer.composer-off { padding: 12px var(--side); font-size: 13px; color: var(--muted); }
+/* 开关后面跟一个下拉框，排成一行（比如标签页常驻几个） */
+.switch-pick { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.switch-pick .ui-select { font: inherit; font-size: 13px; color: var(--muted); }
+.composer .icon-btn { flex: none; width: 36px; height: 36px; border-radius: 50%; }   /* 和一行文字的高度一致 */
+/* 发送按钮没东西可发时和打断按钮一样：不描边、淡灰底、灰色图标；打上字变成可以发，底色、边、图标颜色一起渐变成主题绿。
+   没东西可发时的不透明写明 1：底下那条淡入的起始样式（透明）不能落到它身上 */
+.composer .send { transition: background-color 0.2s, border-color 0.2s, color 0.2s, opacity 0.2s; }
+.composer .send:not(:disabled) { background: var(--me-strong); border-color: var(--me-strong); color: #fff; }
+.composer .send:disabled { opacity: 1; cursor: default; border-color: transparent; background: var(--fill); color: var(--muted); }
+/* 输入框刚画出来时发送按钮从透明淡入，不是一下子出现 */
+@starting-style { .composer .send { opacity: 0; } }
+/* 只添加不发送：主题色描边的空心按钮，和点了以后出现的空心气泡一个样子 */
+.composer .stage:not(:disabled) { border-color: var(--me-strong); color: var(--me-strong); }
+.composer .stage:disabled { opacity: 0.4; cursor: default; }
+/* 待发的话：白底、主题色描边的空心气泡，右上角一个小叉删掉它 */
+.bubble.me.staged { background: var(--panel); border: 1.5px solid var(--me-strong); }
+.staged-x { margin-left: 6px; padding: 0 5px; border: none; background: none; color: var(--muted); line-height: 1.2; }
+.staged-x:hover { color: var(--err); }
+/* 插话分身（chat.js 的 handoffChat）：和指令卡片、语音卡片同一张灰卡片，只有一行，整行是按钮，字居中、分叉图标用主题绿；
+   长出来、缩回去和那两张一样走 cardGrow / cardShrink */
+/* 高度和语音卡片一样：内边距、行高照抄 .voice-card p，不用指令项的 6px */
+.handoff-btn { justify-content: center; align-items: center; gap: 6px; padding: 4px 10px; line-height: 1.55; }
+/* 语音输入时垫在语音卡片（-2）后面：两张一样高，整张被盖住、点不到，语音卡片缩回去时它已经在原位 */
+.composer .cmd-card.handoff-card { z-index: -3; }
+.handoff-btn svg { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--me-strong); stroke-width: 1.6;
+                   stroke-linecap: round; stroke-linejoin: round; }
+/* 打断按钮：不描边，垫一层淡灰底，指上去深一档 */
+.composer .stop { display: flex; flex-direction: row-reverse; align-items: center; justify-content: center; width: auto; min-width: 36px; padding: 0 10px; border-radius: 18px;
+  border-color: transparent; background: var(--fill); transition: background 0.2s ease, color 0.2s ease; }
+.composer .stop:hover { background: var(--fill-hi); }
+.composer .stop svg { flex: none; fill: currentColor; stroke: none; }
+/* 按了打断、还没停下：图标一闪一闪，按钮照样能按。等了一阵还没停就展开成红色的「强制中断」（chat.js 的 stopChat）：
+   字一直在，靠宽度和透明度展开、收起，出现、消失都有动画。字排在方块左边（row-reverse）：打断键在按钮那一排的左头、整排靠右，
+   变宽时只有左沿往外长，方块钉在原位不动，底色往左扩成红色药丸（字排在右边的话方块跟着往左滑，看着像先收起、再弹出一颗新按钮） */
+.composer .stop.wait svg { animation: stop-wait 1s ease-in-out infinite; }
+@keyframes stop-wait { 50% { opacity: 0.3; } }
+.composer .stop .stop-word { max-width: 0; margin-right: 0; overflow: hidden; opacity: 0; white-space: nowrap; font-size: 13px;
+  transition: max-width 0.22s ease, margin-right 0.22s ease, opacity 0.22s ease; }
+.composer .stop.force { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); }
+.composer .stop.force:hover { color: var(--err); background: color-mix(in srgb, var(--err) 20%, transparent); }
+.composer .stop.force .stop-word { max-width: 5em; margin-right: 4px; opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .composer .stop.wait svg { animation: none; } .composer .stop .stop-word { transition: none; } }
+/* 打断键在按钮那一排的左头，开始干活时淡入放大，干完淡出缩小（index.html 的 btn-pop） */
+.composer .stop.btn-pop-enter-active, .composer .stop.btn-pop-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.composer .stop.btn-pop-enter-from, .composer .stop.btn-pop-leave-to { opacity: 0; transform: scale(0.6); }
+@media (prefers-reduced-motion: reduce) { .composer .stop.btn-pop-enter-active, .composer .stop.btn-pop-leave-active { transition: none; } }
+/* 语音输入按钮（voice.js）：平时和打断按钮一样淡灰底；说话时主题绿底白条，五根竖条以不同步调伸缩，幅度跟着音量（--lv，0～1，脚本直接改） */
+/* 按住说话：手机上长按不选字、不弹放大镜和系统菜单，按住时手指挪一挪也不被当成滚动收走（voice.js 的 voiceDown） */
+.composer .voice { border-color: transparent; background: var(--fill); color: var(--muted); transition: background-color 0.2s, color 0.2s;
+                   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.composer .voice:hover { background: var(--fill-hi); color: var(--text); }
+.composer .voice.on { background: var(--me-strong); color: #fff; }
+.composer .voice svg { stroke-width: 1.7; }
+.composer .voice path { transform-box: fill-box; transform-origin: center; transition: transform 0.12s; }
+.composer .voice.on:not(.busy) path { animation: voice-bar 0.7s ease-in-out infinite alternate; }
+.composer .voice.on .b2 { animation-delay: -0.25s; }
+.composer .voice.on .b3 { animation-delay: -0.5s; }
+.composer .voice.on .b4 { animation-delay: -0.15s; }
+.composer .voice.on .b5 { animation-delay: -0.4s; }
+@keyframes voice-bar {
+  from { transform: scaleY(calc(0.5 + var(--lv, 0) * 0.3)); }
+  to   { transform: scaleY(calc(0.8 + var(--lv, 0) * 0.45)); }
+}
+@media (prefers-reduced-motion: reduce) { .composer .voice.on path { animation: none; } }
+
+/* 输入框的实际高度（chat.js 的 setComposerH 量了写进来）：注册成不继承的，改了只重算写到的那几层（输入框、.log-body、.logwrap、body），
+   不牵动整段正文。不注册就是继承的，以前写在根元素上，输入框高度一变整页都要重算样式，长会话粘贴、打字折行都卡。
+   直接用它的子元素从父元素那层显式继承（屏幕下方的提示条由 menu.js 写在自己身上，不写 body：body 上一写整页重算）；注册以后 var() 的后备值用不上，没量到之前是 0（只读实例没有输入框，也写 0） */
+@property --composer-h { syntax: '<length>'; inherits: false; initial-value: 0px; }
+form.composer > .cmd-card, .logwrap > .to-jump { --composer-h: inherit; }
+/* 回到顶部 / 底部（合成一颗，.to-jump）：浮在对话框右上方、刻度尺左边，右下角（电脑也这样）。
+   位置跟着输入框的实际高度走，输入框底下还有小标签那一排（--tools-slot-h），输入框长高（多行、缓存失效提醒）也跟着往上让。
+   和顶上那几颗一样，页面底色的圆底、极细的淡灰边、没有阴影；圆底半透明，底下的字透得出来（不透明的话会挡字） */
+.to-jump { position: absolute; right: calc(var(--mm-r) + var(--mm-w)); z-index: 9; width: 36px; height: 36px; border-radius: 50%;
+           bottom: calc(var(--composer-h, 56px) + var(--tools-slot-h) + 12px);
+           border: none; background: color-mix(in srgb, var(--bg) 60%, transparent); box-shadow: inset 0 0 0 var(--hair-w) var(--hairline); }
+.to-jump .spinner.small { margin: 0; }
+/* 刻度盘藏起来时（手机、窄窗口，html:not(.mm-room)）挪到右边 16px，和正文的右留白一样 */
+html:not(.mm-room) .to-jump { right: 16px; }
+/* 箭头画的是朝下到底；回到顶部（.flip）时转半圈朝上，换方向时转过去，不一下子翻。转多少由 minimap.js 的 jumpTurn 给（--jump-turn），
+   每次换方向都接着顺时针再转半圈，不倒回去。转圈和箭头换来换去时淡入 */
+.to-jump svg { transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.to-jump svg { transform: rotate(var(--jump-turn, 0deg)); }
+.to-jump > * { animation: jump-in 0.15s ease-out; }
+@keyframes jump-in { from { opacity: 0; } }
+/* 用不着时（离顶、离底都近了）原地淡出，不一下子没了；淡完再藏起来，点不到也不挡读屏
+   （以前是 v-show 直接拿掉）。手机上点过以后悬停状态会一直挂着，下次冒出来还是高亮的绿字：
+   摸屏上不要悬停的样子 */
+.to-jump { transition: opacity 0.18s, transform 0.18s, right 0.22s ease, visibility 0s; }
+.to-jump.gone { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.18s, transform 0.18s, right 0.22s ease, visibility 0s 0.18s; }
+@media (hover: none) { .to-jump:hover { color: inherit; } }
+@media (prefers-reduced-motion: reduce) { .to-jump svg { transition: none; } .to-jump > * { animation: none; } }
+
+/* 发送中的气泡：从下方屏幕外浮上来，半透明；等写进会话记录后换成正常气泡 */
+.row.sending .bubble { opacity: 0.55; animation: rise-in 0.24s cubic-bezier(0.22, 0.7, 0.3, 1); }
+@keyframes rise-in { from { transform: translateY(60px); opacity: 0; } }
+.row.working { animation: fade-in 0.24s ease; }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .row.sending .bubble, .row.working { animation: none; }
+}
+.row.sending .plain { white-space: pre-wrap; word-break: break-word; }
+

@@ -1,0 +1,6 @@
+/* 【样式分册】余额看板按屏幕时间排时多出的一列（ledger 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 余额看板：选了屏幕时间排法时每行多出的「屏幕时间」和下面的提示，出现、消失都淡入淡出 */
+.board-fade-enter-active, .board-fade-leave-active { transition: opacity 0.15s ease; }
+.board-fade-enter-from, .board-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .board-fade-enter-active, .board-fade-leave-active { transition: none; } }
+

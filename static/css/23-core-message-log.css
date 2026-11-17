@@ -1,0 +1,53 @@
+/* 【样式分册】消息流、用户和 Claude 的气泡、气泡头上的四个数（core 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 消息流 */
+/* overflow-x 兜底：万一还有什么东西撑破了宽度，也不许整条对话区能横着滑
+   （表格、代码块、公式都有自己的横向滚动条，不受这条影响） */
+/* touch-action: pan-y：浏览器只接竖着起手的滑动，横着起手的不当成滚动，触摸点一个不落、按时交给 app.js 的跟手拉侧边栏和跟手翻页
+   （和慢慢拖发抖的修复一起加的：浏览器把这一下当成滚动接走以后，触摸点会不会挤着来，模拟器里量不出，真机上没单独比过）。双指缩放照旧；
+   代码块、宽表格自己能横滚，到它们那里就停，照旧能左右滚 */
+.log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px max(16px, calc(50% - var(--col-max) / 2)); touch-action: pan-y pinch-zoom; }
+/* 输入框上面的全部内容：至少撑满对话区减去输入框、它头顶 10px 和底下小标签那一排（伸进内边距的那 16px 不算）的高度，
+   内容很短时输入框也贴在最底下，也不会滚出这一截。不把对话区改成弹性布局，是为了让各行之间的外边距照旧合并；
+   flow-root 把第一行、最后一行的外边距关在里面，不然第一行的 6px（新会话页是 12vh）会穿出去，内容比对话区多出一截能滚 */
+.log-body { display: flow-root; min-height: calc(100% - var(--composer-h, 0px) - 10px - var(--tools-slot-h) + 16px); }
+.row { display: flex; margin: 6px 0; }
+.row.side { padding-left: 24px; border-left: 2px dashed var(--line); }
+.bubble { max-width: 85%; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); }
+/* 用户的气泡（药丸的样子见后面「用户的药丸」那段）；时间写在气泡外面左边，靠它定位 */
+.bubble.me { margin-left: auto; background: var(--me); position: relative; }
+/* 不是用户说的（后端标了 auto：压缩摘要、CLI 自己排进来的通知）：还是靠右的气泡，底色同输入框语音键（--fill），刻度和预览同样的灰度 */
+.bubble.me.auto { background: var(--fill); }
+/* 用户的话不渲染 Markdown 时按原样显示：保留换行和空格，长串自己折行 */
+.bubble.me .plain { white-space: pre-wrap; word-break: break-word; }
+/* 从待办开出的第一句拆成两个气泡（item-row.js 的 todoParts）：上面灰的说明、下面用户的话，都靠右 */
+.row.todo-split { flex-direction: column; align-items: flex-end; gap: 6px; }
+.bubble.ai { border-bottom-left-radius: 4px; }
+/* 连续的 Claude 气泡连成一块：GPT 常常一次调用只调一个工具，一句话就是一长串气泡，留着间隔太刷屏。
+   只去掉中间的间隔，每个气泡照旧是一次请求、头上照旧是它自己的花费；接缝处的角改成直角，接缝两侧的内边距减半。
+   子代理的行要和子代理的连，免得缩进不同的两段粘在一起；只管对话区最外层的行。
+   用户挨着的几句不连，各自一颗药丸，中间留 4px */
+.log-body > :is(.row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side):has(+ .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side)),
+                .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side:has(+ .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side)) { margin-bottom: 0; }
+.log-body > :is(.row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side):has(+ .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side)),
+                .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side:has(+ .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side)) > .bubble {
+  border-bottom-left-radius: 0; border-bottom-right-radius: 0; padding-bottom: 4px; }
+.log-body > .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side) + .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side),
+.log-body > .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side + .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side { margin-top: -1px; }
+.log-body > .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side) + .row:is(.k-call, .k-text, .k-thead, .k-tfoot):not(.side) > .bubble,
+.log-body > .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side + .row:is(.k-call, .k-text, .k-thead, .k-tfoot).side > .bubble {
+  border-top-left-radius: 0; border-top-right-radius: 0; padding-top: 4px; }
+.log-body > .row:is(.k-user, .sending):not(.side):has(+ .row:is(.k-user, .sending):not(.side)),
+.log-body > .row:is(.k-user, .sending).side:has(+ .row:is(.k-user, .sending).side) { margin-bottom: 4px; }
+.log-body > .row:is(.k-user, .sending):not(.side) + .row:is(.k-user, .sending):not(.side),
+.log-body > .row:is(.k-user, .sending).side + .row:is(.k-user, .sending).side { margin-top: 4px; }
+/* Claude 气泡头上「这次请求」的四个数：平时藏着，不悬停，点到气泡才摊开（item-row.js 的 tapUse），
+   点到气泡外面收起 */
+.bubble.ai .use { display: none; }
+.bubble.ai .use.shown { display: inline; }
+/* 点一下、悬停冒出来的细项（四个数、峰 / 谷）淡入淡出：display 带 allow-discrete 一起过渡，淡出完才真藏掉 */
+.bubble.ai :is(.use, .pts-note) { opacity: 0; transition: opacity 0.18s, display 0.18s allow-discrete; }
+.bubble.ai :is(.use, .pts-note).shown { opacity: 1; }
+@starting-style { .bubble.ai :is(.use, .pts-note).shown { opacity: 0; } }
+/* 淡出那一小会儿（item-row.js 的 fadedUse / hov-out）还占着显示、透明度回到上面的 0，播完脚本才把类拿掉、真藏掉：
+   Firefox 不认 display 的过渡，只靠上面那行藏回去时一下就没了（用户反馈没有淡出） */
+.bubble.ai :is(.use, .pts-note).fading { display: inline; }

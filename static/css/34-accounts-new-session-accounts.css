@@ -1,0 +1,41 @@
+/* 【样式分册】新会话页里的账号表和号卡片（accounts 域）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 新会话标签页的账号：和看板账号面板同一张表（.acct-table，一个号一行、每样各占一列），放大一号，
+   每行是一张能点的卡片；选中的描粗边，估计还能用是绿的，有个窗口剩 0% 了是红的 */
+/* 账号表比上面的工作区、标签宽，两边各多伸出去一截（伸多少跟着窗口宽度，窗口窄就和上面一样宽） */
+.fresh-accts { align-self: center; width: min(860px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+/* 一个能选的号都没有时，表里列的是用不了的号：看得到额度，点了不选，颜色淡一点，选中的也不描绿边 */
+.fresh-acct.blocked { cursor: default; opacity: 0.6; }
+.fresh-acct.blocked, .fresh-acct.blocked:hover, .fresh-acct.blocked.on, .fresh-acct.blocked.on.out { border-color: var(--line); box-shadow: none; }
+.fresh-accts .acct-none { margin: 0; font-size: 13px; }
+.acct-pay-why { margin: 6px 9px 0; font-size: 12px; white-space: normal; }   /* 看板账号面板：选着的号此刻付不起 */
+/* 账号表只露选中的那行，表底下一行居中的「其他 N 个号 ⌄」往下展开，展开后箭头朝上、写「收起」。
+   和输入框之间的留白由整段新会话页的底边距给（style.css 最后简洁模式那段的 .fresh），没有这一行时也留着 */
+.acct-more { display: flex; align-items: center; justify-content: center; gap: 4px; align-self: center; margin: 4px 0 0; padding: 6px 16px;
+             border: none; border-radius: 999px; background: none; color: var(--muted); font-size: 13px; cursor: pointer; }
+.acct-more svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+                 transition: transform 0.2s ease; }
+.acct-more.open svg { transform: rotate(180deg); }
+@media (hover: hover) { .acct-more:hover { color: var(--text); } }
+.acct-more:hover { background: var(--fill); }
+.fresh-accts .acct-unavailable { margin-top: 0; }
+/* 血条那列分剩下的宽度；四周留 1px，选中那行描的外圈不会被表格的左右滑动裁掉 */
+.acct-table.fresh-table { --gap: 18px; grid-template-columns: auto minmax(120px, 1fr) auto auto auto auto auto auto; row-gap: 8px; padding: 1px;
+                          font-size: 14px; }
+.fresh-table .acct-name, .fresh-table .acct-proxy { font-family: var(--mono); }
+.fresh-table small, .fresh-table .acct-dim, .fresh-table .q-in { font-size: 13px; }
+.fresh-table .q-bar-pct, .fresh-table .acct-row > b { font-size: 16px; }
+/* 每个号一颗大药丸（卡片带 1px 边框），表头跟着往里缩，和下面各列对齐 */
+.fresh-table .acct-head { padding: 0 25px 6px; margin-bottom: 0; font-size: 13px; }
+.fresh-acct { padding: 10px 24px; text-align: left; font: inherit; color: var(--text); cursor: pointer;
+              background: var(--panel); border: 1px solid var(--line); border-radius: 999px; transition: border-color 0.15s, background-color 0.15s; }
+/* 悬停没选中的卡片，边框先换成选中后会是的颜色；选中的描主题色、再垫一层主题色浅底，有窗口剩 0% 的描红 */
+.fresh-acct:hover { border-color: var(--accent); }
+.fresh-acct.out:hover { border-color: #d0453a; }
+.fresh-acct.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--me) 40%, var(--panel)); }
+.fresh-acct.on.out { border-color: #d0453a; box-shadow: 0 0 0 1px #d0453a; }
+.fresh-acct .acct-name { font-weight: 600; font-size: 16px; }
+.fresh-acct .acct-name small { font-family: system-ui, sans-serif; font-weight: normal; }
+/* 查询时间两种写法都在，平时只露「18m」；「18m ago」只给手机（见后面手机上的账号表） */
+.fresh-acct .ts-short { display: none; }
+.foot-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+
