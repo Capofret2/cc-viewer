@@ -2376,6 +2376,7 @@ class PersonaBody(BaseModel):
     name: str | None = None
     text: str | None = None
     public: bool | None = None
+    gptOnly: bool | None = None                  # 仅用于 GPT 模型：会话实际用别家模型时这张卡不生效
     files: list[PersonaFile] | None = None       # 补充资料，整份替换；不给就是不改
     hooks: dict | None = None                    # 钩子，写法同 settings.json 的 hooks（见 personas.py），整份替换
     scripts: list[PersonaScript] | None = None   # 钩子用的脚本，整份替换
@@ -2393,7 +2394,8 @@ def persona_list(me: Who = Depends(who)):
 @router.post("/api/personas", dependencies=[Depends(full_only)])
 def persona_new(body: PersonaBody, me: Who = Depends(who)):
     return persona_call(personas.create, me.name, body.name or "", body.text or "", bool(body.public),
-                        [f.model_dump() for f in body.files or []], body.hooks, [s.model_dump() for s in body.scripts or []])
+                        [f.model_dump() for f in body.files or []], body.hooks, [s.model_dump() for s in body.scripts or []],
+                        bool(body.gptOnly))
 
 
 @router.get("/api/personas/{cid}")
@@ -2412,7 +2414,7 @@ def persona_default(body: PersonaDefault, me: Who = Depends(who)):
 def persona_edit(cid: str, body: PersonaBody, me: Who = Depends(who)):
     return persona_call(personas.update, me.name, cid, body.name, body.text, body.public, admin=me.admin,
                         files=None if body.files is None else [f.model_dump() for f in body.files], hooks=body.hooks,
-                        scripts=None if body.scripts is None else [s.model_dump() for s in body.scripts])
+                        scripts=None if body.scripts is None else [s.model_dump() for s in body.scripts], gpt_only=body.gptOnly)
 
 
 @router.delete("/api/personas/{cid}", dependencies=[Depends(full_only)])

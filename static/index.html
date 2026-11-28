@@ -2326,6 +2326,7 @@
           <small>同名文件将被替换。新建会话时写入磁盘，Claude 仅在需要时读取，不会随每次请求发送。</small>
         </div>
         <label class="pc-check"><input v-model="pc.edit.public" type="checkbox"> 公开给所有人（他人仅可选用，不可修改）</label>
+        <label class="pc-check"><input v-model="pc.edit.gptOnly" type="checkbox"> 仅用于 GPT 模型（会话用其他模型时，这张卡不生效）</label>
         <transition name="todo-fold"><p v-if="pc.edit.error" class="error">{{ pc.edit.error }}</p></transition>
         <span class="dev-form-btns"><button class="ico-btn ico-ok" :class="{ busy: pc.busy === 'save' }" aria-label="保存" :disabled="!!pc.busy"></button>
           <button type="button" class="ico-btn ico-no" aria-label="取消" @click="pc.edit = null"></button></span>

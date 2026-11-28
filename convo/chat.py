@@ -185,8 +185,8 @@ VIEWER_PERSONA = """
 卡上挂的脚本在命令里写成 `$CC_PERSONA_DIR/scripts/<脚本名>`，补充资料是 `$CC_PERSONA_DIR/<资料名>`。
 - 用户要你帮忙写、改、管理人设卡时用 `{cmd}`：`{cmd} ls` 列出用户自己的卡和别人公开的卡（第一列是编号），\
 `{cmd} show <编号>` 看全文（后面再加脚本名或资料名就看那一份），`{cmd} add <名字> <正文文件>` 新建一张\
-（加 `--public` 公开给大家用，`--hooks <文件>` 给钩子配置，`--script <文件>` 挂一个脚本、`--attach <文件>` 挂一份补充资料，\
-文件名就是脚本名、资料名，这两个都可以给好几次），`{cmd} edit <编号> [--name <新名字>] [--file <正文文件>] [--public | --private] \
+（加 `--public` 公开给大家用，`--gpt-only` 只用于 GPT 模型，`--hooks <文件>` 给钩子配置，`--script <文件>` 挂一个脚本、`--attach <文件>` 挂一份补充资料，\
+文件名就是脚本名、资料名，这两个都可以给好几次），`{cmd} edit <编号> [--name <新名字>] [--file <正文文件>] [--public | --private] [--gpt-only | --all-models] \
 [--hooks <文件> | --no-hooks] [--script <文件>]... [--drop-script <脚本名>]... [--attach <文件>]... [--detach <资料名>]...` 改用户自己的\
 （钩子整份替换，同名的脚本、资料会被换掉），`{cmd} rm <编号>` 删掉用户自己的，`{cmd} default <编号>` 设成用户新建会话时默认选的卡\
 （`none` 是默认不用）。别人公开的卡只能看和选用。
@@ -445,6 +445,10 @@ PERSONA_CARD = """
 用户给这个会话选了人设卡「{name}」，下面是卡上的内容，请照着做：
 
 {text}"""
+# 「仅用于 GPT 模型」的卡（personas.py 的 gpt_only）：系统提示词续接时沿用第一次的，跟不上中途换模型，
+# 所以这种卡不进系统提示词，改由提交消息的钩子（Driver._guard）每条用户消息按此刻的模型附上：GPT 时附卡的内容，别家模型时附 GPT_CARD_OFF
+GPT_CARD_ON = "\n\n（下面这张人设卡只用于 GPT 模型：只在当前用的是 GPT 时适用；以后哪条消息没附它、或者写着不适用，就不再照它做。）"
+GPT_CARD_OFF = "当前用的不是 GPT 模型：人设卡「{name}」只用于 GPT 模型，之前的消息里如果附过这张卡的内容，现在不适用。"
 # 卡上挂了补充资料时接在卡的内容后面：资料不进系统提示词，只告诉 Claude 放在哪（personas.remember 写过去的）
 PERSONA_FILES = """
 
@@ -533,6 +537,8 @@ def session_prompt(session_id: str, private: bool, ratio: int | None = None) -> 
     from remote import workdev
     base = "" if private else personas.instructions()
     card = personas.of_session(session_id) or {}
+    if card.get("gpt_only"):   # 由 gpt_card_note 每条消息附
+        card = {}
     files = card.get("files") or []
     # 会话能用的工作设备（workdev.py）接在网页功能后面；中途变了由 _guard 在下一句话附上
     return ((base + "\n\n" if base else "") + viewer_prompt(private, owner_admin(session_id), ratio)
@@ -542,6 +548,20 @@ def session_prompt(session_id: str, private: bool, ratio: int | None = None) -> 
             + (PERSONA_CARD.format(name=card["name"], text=card["text"].strip()) if card.get("text", "").strip() else "")
             + (PERSONA_FILES.format(name=card["name"], n=len(files), lines="\n".join(f"- {f['path']}（{f['size']} 字）" for f in files))
                if files else ""))
+
+
+def gpt_card_note(session_id: str, model: str | None, account: str | None) -> str:
+    """「仅用于 GPT 模型」的卡这条消息要附的话（见 GPT_CARD_ON）；会话没选这种卡是空的。"""
+    from convo import personas
+    card = personas.of_session(session_id) or {}
+    if not card.get("gpt_only"):
+        return ""
+    if not personas.is_gpt(model, account):
+        return GPT_CARD_OFF.format(name=card["name"])
+    files = card.get("files") or []
+    return (GPT_CARD_ON + PERSONA_CARD.format(name=card["name"], text=card["text"].strip())
+            + (PERSONA_FILES.format(name=card["name"], n=len(files), lines="\n".join(f"- {f['path']}（{f['size']} 字）" for f in files))
+               if files else "")).strip()
 
 
 def groupchat_on(sid: str) -> bool:
@@ -1523,6 +1543,9 @@ class Driver:
                         notes.append(text)
                 except Exception as e:   # 附不上不能拦着这句话，记下来，下一句再附
                     print(f"会话 {self.session_id} 工作设备的新清单没附上：{type(e).__name__}: {e}", flush=True)
+            # 「仅用于 GPT 模型」的人设卡：每条用户消息按此刻的模型附上或说明不适用（gpt_card_note）
+            if self.task_profile is None and ev == "UserPromptSubmit" and (text := gpt_card_note(self.session_id, self.model, self.account)):
+                notes.append(text)
             # 起名提醒（naming.py）：子代理里的工具不附，那是给子代理看的
             if (self.task_profile is None and Driver.on_name and ev in ("UserPromptSubmit", "PostToolUse")
                     and not inp.get("agent_id")):
@@ -1600,7 +1623,7 @@ class Driver:
         if self.task_profile is not None:
             return
         from convo import personas
-        hooks = await asyncio.to_thread(personas.launch_hooks, self.session_id) or {}
+        hooks = await asyncio.to_thread(personas.launch_hooks, self.session_id, self.model, self.account) or {}
         if self.qun:
             from family import groupchat
             mine = {"matcher": "compact", "hooks": [{"type": "command", "timeout": 15, "command": f"{QUN_CLIENT} seg {k}"}

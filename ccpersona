@@ -2,11 +2,13 @@
 """ccpersona：管理人设卡。新建会话时选的人设卡接在系统提示词最后；只能在网页上开的会话里用，管的是会话主人自己的卡。
   ccpersona ls                                   列出自己的卡和别人公开的卡（第一列是编号）
   ccpersona show <编号> [<文件名>]                 看一张卡的全文（正文、钩子、脚本和资料的清单）；带上文件名就看那个脚本或那份资料
-  ccpersona add <名字> <正文文件> [--public] [--hooks <文件>] [--script <文件>]... [--attach <文件>]...
+  ccpersona add <名字> <正文文件> [--public] [--gpt-only] [--hooks <文件>] [--script <文件>]... [--attach <文件>]...
                                                  新建一张（文件写 - 就从标准输入读），--public 公开给大家用，
+                                                 --gpt-only 只用于 GPT 模型（会话用别家模型时这张卡不生效），
                                                  --hooks 钩子配置（JSON，写法同 settings.json 的 hooks，另有 text 类型），
                                                  --script 挂一个脚本、--attach 挂一份补充资料（文件名就是脚本名、资料名）
-  ccpersona edit <编号> [--name <新名字>] [--file <正文文件>] [--public | --private] [--hooks <文件> | --no-hooks]
+  ccpersona edit <编号> [--name <新名字>] [--file <正文文件>] [--public | --private] [--gpt-only | --all-models]
+                 [--hooks <文件> | --no-hooks]
                  [--script <文件>]... [--drop-script <脚本名>]... [--attach <文件>]... [--detach <资料名>]...
                                                  改自己的卡；钩子整份替换，同名的脚本、资料会被换掉
   ccpersona rm <编号>                             删掉自己的卡（已经用它建好的会话不受影响）
@@ -27,6 +29,8 @@ class Usage(Exception):
 # 早期版本的参数，帮助里不再写：同一个客户端两个实例共用，没重启的那个查看器还认它们，
 # 它拉起的会话里 Claude 看到的也还是老用法；新的查看器 add 时换成等价的钩子，edit 时说明改用 --hooks（personas.handle）
 OLD, OLD_OFF = ("--remind", "--compact-remind"), ("--no-remind", "--no-compact-remind")
+# 适用哪些模型：选项 → 交给服务端的值（personas.handle 的 gpt_only）。以后要分更多家，改这一处和服务端
+MODELS = {"--gpt-only": True, "--all-models": False}
 
 
 def read_text(path: str) -> str:
@@ -64,8 +68,10 @@ def options(rest: list[str], req: dict, known: tuple[str, ...]) -> list[str]:
                 raise Usage(f"不认识的参数 {x}")
             plain.append(x)
             i += 1
-        elif x in ("--public", "--private", "--no-hooks", "--no-remind", "--no-compact-remind"):
-            if x == "--no-hooks":
+        elif x in ("--public", "--private", "--no-hooks", "--no-remind", "--no-compact-remind", *MODELS):
+            if x in MODELS:
+                req["gpt_only"] = MODELS[x]
+            elif x == "--no-hooks":
                 req["hooks"] = {}
             elif x in ("--no-remind", "--no-compact-remind"):
                 req["remind" if x == "--no-remind" else "compact_remind"] = ""
@@ -110,16 +116,16 @@ def parse(a: list[str]) -> dict:
         return {"op": "default", "id": None if rest[0] == "none" else rest[0]}
     if op == "add":
         req = {"op": "add", "public": False}
-        plain = options(rest, req, ("--public", "--hooks", "--script", "--attach") + OLD)
+        plain = options(rest, req, ("--public", "--gpt-only", "--hooks", "--script", "--attach") + OLD)
         if len(plain) == 2:
             return {**req, "name": plain[0], "text": read_text(plain[1])}
     if op == "edit" and rest:
         req = {"op": "edit", "id": rest[0]}
         if plain := options(rest[1:], req, ("--name", "--file", "--public", "--private", "--hooks", "--no-hooks",
-                                            "--script", "--drop-script", "--attach", "--detach") + OLD + OLD_OFF):
+                                            "--script", "--drop-script", "--attach", "--detach", *MODELS) + OLD + OLD_OFF):
             raise Usage(f"不认识的参数 {plain[0]}")
         if len(req) == 2:
-            raise Usage("edit 要给出改什么：--name、--file、--public、--private、--hooks、--no-hooks、"
+            raise Usage("edit 要给出改什么：--name、--file、--public、--private、--gpt-only、--all-models、--hooks、--no-hooks、"
                         "--script、--drop-script、--attach 或 --detach")
         return req
     raise Usage(f"参数不对：{' '.join(a)}")

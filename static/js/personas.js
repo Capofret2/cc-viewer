@@ -83,8 +83,8 @@ export function usePersonas() {
     const files = (full?.files || []).map(f => ('sha' in f ? { name: f.name, sha: f.sha, size: f.size } : { name: f.name, text: f.text, size: f.text.length }));
     const scripts = (full?.scripts || []).map(s => ({ name: s.name, text: s.text }));
     const base = { text: c ? c.text : '', files, scripts, hooks: rowsOf(full?.hooks), error: '' };
-    pc.edit = c && !copy ? { ...base, id: c.id, name: c.name, public: c.public }
-      : { ...base, id: '', name: c ? `${c.name}（副本）`.slice(0, pc.max.name) : '', public: false };
+    pc.edit = c && !copy ? { ...base, id: c.id, name: c.name, public: c.public, gptOnly: !!c.gptOnly }
+      : { ...base, id: '', name: c ? `${c.name}（副本）`.slice(0, pc.max.name) : '', public: false, gptOnly: !!c?.gptOnly };
   }
   // 从本机挑文本文件当补充资料或脚本，文件名就是名字，同名的换掉。只收 UTF-8 文本：读出来有替换字符就当成不是文本
   async function pickTexts(ev, what, take) {
@@ -125,7 +125,7 @@ export function usePersonas() {
     pc.busy = 'save';
     try {
       const c = await api(e.id ? `/api/personas/${e.id}` : '/api/personas', { method: e.id ? 'PUT' : 'POST',
-        body: { name: e.name, text: e.text, public: e.public, hooks: hooksOf(e.hooks), scripts: e.scripts,
+        body: { name: e.name, text: e.text, public: e.public, gptOnly: e.gptOnly, hooks: hooksOf(e.hooks), scripts: e.scripts,
                 files: e.files.map(f => ('text' in f ? { name: f.name, text: f.text } : { name: f.name, sha: f.sha })) } });
       pc.edit = null;
       await loadPersonas();
@@ -161,7 +161,7 @@ export function usePersonas() {
     } catch (e) { pc.msg = { [c.id]: { ok: false, text: `删除失败：${e.message}` } }; }
     pc.busy = '';
   }
-  const ownerText = c => (c.mine ? (c.public ? '我的 · 已公开' : '我的 · 仅自己可用') : `由 ${c.owner} 公开`);
+  const ownerText = c => (c.mine ? (c.public ? '我的 · 已公开' : '我的 · 仅自己可用') : `由 ${c.owner} 公开`) + (c.gptOnly ? ' · 仅 GPT' : '');
   const hookCount = c => Object.values(c.hooks || {}).reduce((n, gs) => n + gs.reduce((m, g) => m + g.hooks.length, 0), 0);
   const hookLine = (event, g, h) => `${HOOK_EVENTS[event] || event}${g.matcher ? `（匹配 ${g.matcher}）` : ''}：`
     + (h.type === 'text' ? `附文字 ${h.text}${h.choices?.length ? `\n  随机句子：${h.choices.join(' / ')}` : ''}`
@@ -201,7 +201,7 @@ export function usePersonas() {
     else store.set('freshPersona', id);
   }
   const personaOptions = computed(() => [{ value: '', label: '不使用人设卡' },
-    ...pc.cards.map(c => ({ value: c.id, label: c.mine ? c.name : `${c.name}（${c.owner}）` }))]);
+    ...pc.cards.map(c => ({ value: c.id, label: (c.mine ? c.name : `${c.name}（${c.owner}）`) + (c.gptOnly ? ' · 仅 GPT' : '') }))]);
 
   return { pc, HOOK_EVENTS, loadPersonas, openPersonas, closePersonas, togglePersona, startPersona, addPersonaFiles, addPersonaScripts,
            dropPersonaFile, dropPersonaScript, addHookRow, dropHookRow, hookSize, hookHeavy, textEvent, hooksSupported, savePersona,
