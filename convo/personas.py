@@ -45,10 +45,10 @@ from fastapi import HTTPException
 
 from core import hostfs
 from ledger import users
-from core.instance import DATA, INSTRUCTIONS, PERSONA_SOCKET
+from core.instance import DATA, INSTRUCTIONS, PERSONA_SOCKET, account_family, is_gpt_model
 
 # {"cards": {编号: {owner, name, text, files?: [{name, sha, size}], hooks?: {时机: [{matcher, hooks: [...]}]}, scripts?: [{name, text}],
-#  public, ts, updated, deleted?}}, "defaults": {用户名: 编号}, "consents": {用户名: {编号: 同意过的那一版的指纹}}}
+#  public, gpt_only?, ts, updated, deleted?}}, "defaults": {用户名: 编号}, "consents": {用户名: {编号: 同意过的那一版的指纹}}}
 FILE = DATA / "personas.json"
 BLOBS = DATA / "persona_files"          # 补充资料的全文：<指纹>.txt，只增不删（老会话、别人复制的卡可能还指着它）
 # 会话编号 → {id, name, owner, text, files: [{name, path, size}], hooks, scripts: [脚本名], dir, ts}：建会话时选的那张卡的快照，
@@ -333,7 +333,7 @@ def _consented(c: dict, cid: str, user: str | None) -> bool:
 def _view(cid: str, c: dict, user: str | None, full: bool = False) -> dict:
     """列表里脚本只给名字和字数（每个人打开页面都要取一遍列表）；full 连脚本全文一起给（编辑、复制、同意之前看）。
     资料全文不给：可能有几十 MB，编辑时留着原来的只交指纹。"""
-    return {"id": cid, "name": c["name"], "text": c["text"], "public": c["public"],
+    return {"id": cid, "name": c["name"], "text": c["text"], "public": c["public"], "gptOnly": bool(c.get("gpt_only")),
             "owner": c["owner"], "mine": c["owner"] == user, "ts": c["ts"], "updated": c["updated"],
             "files": [dict(f) for f in c.get("files") or []], "hooks": c.get("hooks") or {},
             "scripts": [{"name": s["name"], "size": len(s["text"]), **({"text": s["text"]} if full else {})} for s in c.get("scripts") or []],
@@ -394,7 +394,7 @@ def _own(cid: str, user: str) -> dict:
 
 
 def create(user: str | None, name: str, text: str, public: bool = False, files: list | None = None,
-           hooks: dict | None = None, scripts: list | None = None) -> dict:
+           hooks: dict | None = None, scripts: list | None = None, gpt_only: bool = False) -> dict:
     _need_user(user)
     _check(name, text)
     scripts = _scripts(scripts) or []
@@ -406,13 +406,14 @@ def create(user: str | None, name: str, text: str, public: bool = False, files: 
         while cid in _db["cards"]:
             cid = secrets.token_hex(4)
         c = _db["cards"][cid] = {"owner": user, "name": name.strip(), "text": text, "files": files, "hooks": hooks,
-                                 "scripts": scripts, "public": bool(public), "ts": now, "updated": now}
+                                 "scripts": scripts, "public": bool(public), "gpt_only": bool(gpt_only), "ts": now, "updated": now}
         _save(FILE, _db)
         return _view(cid, c, user)
 
 
 def update(user: str | None, cid: str, name: str | None = None, text: str | None = None, public: bool | None = None,
-           admin: bool = False, files: list | None = None, hooks: dict | None = None, scripts: list | None = None) -> dict:
+           admin: bool = False, files: list | None = None, hooks: dict | None = None, scripts: list | None = None,
+           gpt_only: bool | None = None) -> dict:
     """改自己的卡（资料、钩子、脚本都是整份替换，None 是不改）。查看器账号能撤回别人公开的卡（只能撤回，不能改别人写的内容）。"""
     _need_user(user)
     _check(name, text)
@@ -420,7 +421,7 @@ def update(user: str | None, cid: str, name: str | None = None, text: str | None
     with _lock:
         c = _db["cards"].get(cid)
         if admin and c and not c.get("deleted") and c["owner"] != user:
-            if any(x is not None for x in (name, text, files, hooks, scripts)) or public is not False:
+            if any(x is not None for x in (name, text, files, hooks, scripts, gpt_only)) or public is not False:
                 raise Bad(f"人设卡「{c['name']}」是 {c['owner']} 的，只能撤回公开，不能改内容")
         else:
             c = _own(cid, user)
@@ -437,6 +438,8 @@ def update(user: str | None, cid: str, name: str | None = None, text: str | None
         c["scripts"], c["hooks"] = new_scripts, new_hooks
         if public is not None:
             c["public"] = bool(public)
+        if gpt_only is not None:
+            c["gpt_only"] = bool(gpt_only)
         c["updated"] = time.time()
         _save(FILE, _db)
         return _view(cid, c, user)
@@ -531,7 +534,7 @@ def remember(sid: str, card: dict | None, where=None):
             _write(where / "hooks.json", json.dumps(hooks, ensure_ascii=False, indent=1))
     with _lock:
         _snaps[sid] = {"id": card["id"], "name": card["name"], "owner": card["owner"], "text": card["text"], "files": files,
-                       "hooks": hooks, "scripts": [s["name"] for s in scripts],
+                       "hooks": hooks, "scripts": [s["name"] for s in scripts], "gpt_only": bool(card.get("gpt_only")),
                        "dir": str(where) if files or hooks or scripts else None, "ts": time.time()}
         _save(SNAP, _snaps)
 
@@ -539,6 +542,11 @@ def remember(sid: str, card: dict | None, where=None):
 def of_session(sid: str) -> dict | None:
     with _lock:
         return _snaps.get(sid)
+
+
+def is_gpt(model: str | None, account: str | None) -> bool:
+    """「仅用于 GPT 模型」的卡此刻生不生效：模型没写（本机 GPT 号的模型写在启动别名里）就看号是哪一家的。"""
+    return is_gpt_model(model) or account_family(account) == "gpt"
 
 
 def inherit(sid: str, parent: str):
@@ -560,12 +568,12 @@ def used_by(user: str, sids) -> bool:
                 or any(sid in _snaps for sid in sids))
 
 
-def launch_hooks(sid: str) -> dict | None:
+def launch_hooks(sid: str, model: str | None = None, account: str | None = None) -> dict | None:
     """拉起 CLI 之前（chat.Driver.run，在线程里）：这个会话的卡上的钩子换成 Claude Code 的命令钩子，交给 --settings。没有就是 None。
     命令前面先导出 CC_PERSONA_DIR（快照目录）；文字钩子交给 persona_hook 现读现打。
     老写法的快照（只有每轮提醒、压缩后提醒）这时补写钩子配置。"""
     snap = of_session(sid)
-    if not snap:
+    if not snap or snap.get("gpt_only") and not is_gpt(model, account):   # GPT 和别家要换号，换号会重新拉起 CLI
         return None
     hooks = snap.get("hooks")
     if hooks is None:
@@ -630,13 +638,19 @@ def _count(c: dict) -> str:
         (f"，{len(c['files'])} 份补充资料" if c["files"] else "")
 
 
+def _models(c: dict) -> str:
+    """ls、show 里写的适用模型；所有模型都适用是空的"""
+    return "仅用于 GPT 模型" if c.get("gptOnly") else ""
+
+
 def _line(c: dict) -> str:
     return f"{c['id']}\t{c['name']}\t" + ("自己的" if c["mine"] else f"{c['owner']} 公开的") + \
-        ("，已公开" if c["mine"] and c["public"] else "") + f"\t{len(c['text'])} 字" + _count(c)
+        ("，已公开" if c["mine"] and c["public"] else "") + (f"，{_models(c)}" if _models(c) else "") + \
+        f"\t{len(c['text'])} 字" + _count(c)
 
 
 def _show(c: dict) -> str:
-    out = f"# {c['name']}（{'自己的' if c['mine'] else c['owner'] + ' 公开的'}）\n\n{c['text']}\n"
+    out = f"# {c['name']}（{'自己的' if c['mine'] else c['owner'] + ' 公开的'}{'，' + _models(c) if _models(c) else ''}）\n\n{c['text']}\n"
     if c["hooks"]:
         out += "\n## 钩子\n\n" + json.dumps(c["hooks"], ensure_ascii=False, indent=2) + "\n"
     for title, items in (("脚本", c["scripts"]), ("补充资料", c["files"])):
@@ -748,8 +762,9 @@ def handle(req: dict, user: str, sid: str) -> str:
             hooks = _legacy({"hooks": _hooks(hooks, [s.get("name") for s in req.get("script") or []]),
                              **{k: req[k] for k in old}})
         c = create(user, str(req.get("name") or ""), str(req.get("text") or ""), bool(req.get("public")),
-                   req.get("attach") or [], hooks, req.get("script") or [])
-        return f"建好了：{c['id']}「{c['name']}」" + ("，已公开" if c["public"] else "") + _count(c) + "\n"
+                   req.get("attach") or [], hooks, req.get("script") or [], bool(req.get("gpt_only")))
+        return f"建好了：{c['id']}「{c['name']}」" + ("，已公开" if c["public"] else "") + (f"，{_models(c)}" if _models(c) else "") \
+            + _count(c) + "\n"
     if op == "edit":
         cid = str(req.get("id") or "")
         old = card(user, cid) if any(req.get(k) for k in ("attach", "detach", "script", "drop_script")) else None
@@ -758,8 +773,9 @@ def handle(req: dict, user: str, sid: str) -> str:
         scripts = _patch(old["scripts"], req.get("script"), req.get("drop_script"), "脚本",
                          lambda s: {"name": s["name"], "text": s["text"]}) if old else None
         c = update(user, cid, req.get("name"), req.get("text"), req.get("public"), files=files, hooks=req.get("hooks"),
-                   scripts=scripts)
-        return f"改好了：{c['id']}「{c['name']}」" + ("，已公开" if c["public"] else "，没公开") + _count(c) + "\n"
+                   scripts=scripts, gpt_only=req.get("gpt_only"))
+        return f"改好了：{c['id']}「{c['name']}」" + ("，已公开" if c["public"] else "，没公开") \
+            + f"，{_models(c) or '所有模型都用'}" + _count(c) + "\n"
     if op == "rm":
         return f"删掉了「{delete(user, str(req.get('id') or ''))}」\n"
     if op == "default":
