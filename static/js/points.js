@@ -63,10 +63,10 @@ function tiered(r, use) {
 // 「一次请求」把真实 Opus 5.5 调用的平均构成套到各家单价上比较（约 8 万次调用，
 // 平均缓存写入 7600、缓存命中 28 万、输出 1232 token，输入少到可以不计）
 export const AVG_CALL = { in: 0, cw: 7600, cr: 280000, out: 1232 };
-// 每百万 token 合几元（{in, cw, cr, out}）：和气泡上算花费的是同一份单价（已乘收钱的比例）；没有单价就是 null
-export function yuanRate(model, account) {
-  const r = rateOf(model, account);
-  return r ? Object.fromEntries(['in', 'cw', 'cr', 'out'].map(k => [k, r[k] * FEN / 100])) : null;
+// 每百万 token 合几元（{in, cw, cr, out}）：价目表按此刻已生效的调价报价；基础单价不动，免得气泡、账本重复乘。
+export function yuanRate(model, account, t = Date.now() / 1000) {
+  const r = rateOf(model, account), factor = priceStep(account, t, model || '');   // 调价按号和模型筛（instance.price_step）
+  return r ? Object.fromEntries(['in', 'cw', 'cr', 'out'].map(k => [k, r[k] * FEN / 100 * factor])) : null;
 }
 
 function missingHourRate(use, model, account, r) {
@@ -188,9 +188,18 @@ const autoAt = (acc, t) => {
 };
 const fixedAt = (acc, t) => [].concat(me.promo?.[acc] || []).filter(p => p.from <= t && t < p.until)
   .reduce((best, p) => (!best || p.factor < best.factor ? p : best), null);
+// 反重力号的调用按模型归到额度池（服务器 agy_pool.call_account），号主可以给两个池各定折扣（池键「号#gemini」「号#other」）：
+// me.promo 里有这个池键就按池找（服务器已把号名的限时特惠并进去），没有照旧按号名。自动特惠只按号名
+const poolOf = model => {
+  const m = String(model || '').split('@account=')[0].toLowerCase();
+  return m.startsWith('gemini-') ? 'gemini' : /^(claude-|gpt-)/.test(m) ? 'other' : null;
+};
+const poolKey = (acc, pool) => { const k = acc && pool && `${acc}#${pool}`; return k && me.promo?.[k] ? k : acc; };
+// 「号#池」是账号卡片里反重力号拆开的那一颗（app.js 的 agySplit）：按池找，池没单独定折扣的落回号名；只给号名照旧
+export const promoKey = name => { const [acc, pool] = String(name || '').split('#'); return pool ? poolKey(acc, pool) : name; };
 export function promoFactor(acc, t) {
   if (!acc || t == null) return 1;
-  const p = fixedAt(acc, t), a = autoAt(acc, t);
+  const p = fixedAt(acc, t), a = autoAt(acc.split('#')[0], t);
   const f = p ? p.factor : 1;
   return a ? Math.min(f, a.factor) : f;
 }
@@ -198,14 +207,18 @@ export function promoFactor(acc, t) {
 export const promoOf = (mid, ts) => promoFactor(accountOf(mid), tsSec(ts));
 // 这个号此刻在特惠里就给标签上写的字和截止时刻（选号的地方挂「特惠 1折」「特惠半价」），不在就是 null；
 // 手写的和自动的同时在，按折扣低的那个写
-export function promoTag(acc) {
-  const now = Date.now() / 1000, f = promoFactor(acc, now);
+export function promoTag(name) {
+  const now = Date.now() / 1000;
+  // 拆开的那一颗（「号#池」）只挂自己那个池的折扣；只给号名时，两个池各定了折扣就按低的那个池挂
+  const keys = name?.includes('#') ? [promoKey(name)]
+    : name && ['gemini', 'other'].some(p => me.promo?.[`${name}#${p}`]) ? ['gemini', 'other'].map(p => poolKey(name, p)) : [name];
+  const acc = keys.reduce((x, y) => (promoFactor(y, now) < promoFactor(x, now) ? y : x)), f = promoFactor(acc, now);
   if (f === 1) return null;
-  const p = fixedAt(acc, now), fixed = p && p.factor === f, a = autoAt(acc, now);
+  const p = fixedAt(acc, now), fixed = p && p.factor === f, a = autoAt(acc.split('#')[0], now);
   const label = fixed ? p.label : a.label, until = fixed ? p.until : a.until;
   const d = new Date(until * 1000), pad = n => String(n).padStart(2, '0');
-  // badge：简洁模式账号表里号名右上角的角标，按折扣写「50%off」（小写、和百分比不空格）
-  return { label, badge: `${Math.round((1 - f) * 100)}%off`, title: `限时特惠：该账号按原价的 ${f * 10} 成收费，${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())} 截止` };
+  // badge：账号卡片里的特惠价签（窄屏放不下时是号名右上角的角标），按折扣写「50% OFF」
+  return { label, badge: `${Math.round((1 - f) * 100)}% OFF`, title: `限时特惠：该账号按原价的 ${f * 10} 成收费，${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())} 截止` };
 }
 
 // 限量号的调用里由预定付了的各有几成（回复编号 → 0～1，服务器 reserve.frac 给的，标签页快照带来）。
@@ -234,38 +247,41 @@ export function setCallFree(free) {
 const freeAt = (mid, a, t) => (mid && callFree.has(mid) ? callFree.get(mid) : 1 - promoFactor(a, t));
 export const freeOf = (mid, ts) => freeAt(mid, accountOf(mid), tsSec(ts));
 
-// 按时间生效的调价（服务器 instance.PRICE_STEPS，me.priceSteps 是 [{since unix 秒, factor, accounts 正则}]，旧后端不给）：
-// since 以后在号名开头对得上 accounts 的号上的调用，进账本的那份乘 factor，几段都对得上就连乘，和账本 users._charge_rows 一致。
-// 服务器只对 Claude 模型乘；这里拿不到模型，cc 号上本来只有 Claude 模型，所以不再分。t 是 unix 秒
+// 按时间生效的调价（服务器 instance.PRICE_STEPS，me.priceSteps 是 [{since unix 秒, factor, accounts 正则[, models 正则]}]，旧后端不给）：
+// since 以后在号名开头对得上 accounts、模型名开头对得上 models（不写就是 claude）的调用，进账本的那份乘 factor，几段都对得上就连乘，
+// 和账本 users._charge_rows（instance.price_step）一致。models 用于在同一账号混用多模型族时按模型匹配调价。
+// 调用处没给模型（model 是 undefined）时照老样子只乘没写 models 的那几段（cc 号上本来只有 Claude 模型）。t 是 unix 秒
 // 每条气泡每次重画都要问：正则只在服务器换了一份 priceSteps 时编译一次，号对得上哪几段按号记住
 let stepSrc = null, stepRes = [], stepsByAcc = new Map();
 function stepsOf(acc) {
   const src = me.priceSteps || null;
   if (src !== stepSrc) {
     stepSrc = src;
-    stepRes = (src || []).map(s => ({ since: s.since, factor: s.factor, re: new RegExp(`^(?:${s.accounts})`) }));
+    stepRes = (src || []).map(s => ({ since: s.since, factor: s.factor, re: new RegExp(`^(?:${s.accounts})`),
+                                     mre: new RegExp(`^(?:${s.models || 'claude'})`), own: !!s.models }));
     stepsByAcc = new Map();
   }
   let hit = stepsByAcc.get(acc);
   if (!hit) stepsByAcc.set(acc, hit = stepRes.filter(s => s.re.test(acc)));
   return hit;
 }
-export function priceStep(acc, t) {
+export function priceStep(acc, t, model) {
   if (!acc || t == null || Number.isNaN(t)) return 1;
-  return stepsOf(acc).reduce((k, s) => (t >= s.since ? k * s.factor : k), 1);
+  const ok = model === undefined ? s => !s.own : s => s.mre.test(model || '');
+  return stepsOf(acc).reduce((k, s) => (t >= s.since && ok(s) ? k * s.factor : k), 1);
 }
 
 // 界面上直接写出来的花费只能是余额实际扣掉的钱：限量号照常扣钱的和由预定付掉的合成一个数
 // （预定只对号主开放、用来给自己的号留额度，下单时已经从余额扣过），免费号、特惠和号主折扣免掉的不算进去；
 // 这几项各是多少放进悬停（手机上点一下）立刻浮出的分项卡片（vSplit）。账本照旧由后端分三段算，这里只改怎么显示。
 // 一次调用：p0 是照单价的全价（点），返回 {pay 实扣, red 照常扣钱, blue 由预定付掉, free 免掉的, why 免掉的是什么}
-export function callCharge(p0, mid, ts) {
+export function callCharge(p0, mid, ts, model) {   // model：这次调用计价用的模型名，调价按它筛（agy 号的 Gemini 新价）
   const remote = callPrices.get(mid);
   if (remote?.remote) return { pay: p0, red: p0, blue: 0, free: 0, remote: p0, error: remote.error, why: '远端结算，本地不重复扣费' };
   const acc = accountOf(mid), t = tsSec(ts);   // 号和时刻只取一次，限量号、调价、特惠都拿它用
   if (!paidAt(acc, t)) return { pay: 0, red: 0, blue: 0, free: p0, why: acc ? '免费号，不扣钱' : '没有账号记录，不扣钱' };
-  const p1 = p0 * priceStep(acc, t);   // 调价以后的全价，免掉的照它算
-  const p = p1 * (1 - freeAt(mid, acc, t)), f = coveredOf(mid);
+  const p1 = p0 * priceStep(acc, t, model);   // 调价以后的全价，免掉的照它算
+  const p = p1 * (1 - freeAt(mid, poolKey(acc, poolOf(model)), t)), f = coveredOf(mid);   // 反重力号按池找号主折扣
   return { pay: p, red: p * (1 - f), blue: p * f, free: p1 - p, why: '特惠或折扣免掉' };
 }
 // 分项卡片的内容（SplitPop 照它排版）：{ full 按单价全价, rows 各项 [{label, value, free}], notes 出错说明 }，

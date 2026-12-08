@@ -1,0 +1,137 @@
+/* 【样式分册】账号卡片左边外面的价签（accounts 域，acct-ptags.js 的 vPriceTags）。index.html 按编号逐个引入，编号就是层叠顺序，不能调换 */
+/* 号名后面的记号（Owned、特惠、峰谷、Fable 用完、API回环、AWS 几个）电脑上改挂成价签：卡片上对着那一行的最左边打一个真的孔，
+   一根细线从孔里穿出去，穿过卡片外面那张药丸形价签右头的孔，线和价签一起斜 6 度（transform 由脚本逐帧写），价签的阴影照卡片的。
+   卡片挂上 ptags（脚本量过左边外面放得下）才这样，实在放不下时照旧是号名右上方的小角标（06、48 两册）。
+   app.js 的 place 摆卡片时左边让出价签的宽度（脚本写的 --ptag-room），手机上卡片跟着收窄 */
+
+/* 孔要真的透出底下的东西：卡片的白底改由 .acct-sheet 画，用遮罩挖掉各个孔（脚本直接写在它的 mask-image 上，一个孔一层径向渐变，几层取交集）。
+   它是卡片里单独一个没有子元素的元素：孔每帧都在挪，写在它身上只重算它一个（以前写成卡片上会被继承的变量，整张号表跟着重算，手机上滚动发卡）。
+   卡片自己的阴影（box-shadow）只画在卡片外面，孔里透出来的就是底下的页面 */
+/* 白底拆成两块：带孔的只是左边 24px 宽那一条（.acct-sheet，孔都在这条里），其余由卡片的 ::before 画、不会变。
+   那一条再分三截：号表上面、下面两截是它自己的背景，不动；对着号表那一截由里面的 u 画（i 是裁到号表上下边的窗口），
+   u 和号表内容一样高，孔挖在内容坐标里，滚动时只平移 u（合成层，不重画）。孔每帧改遮罩的话，遮罩一改整页就得重新走一遍绘制（perf.py 量过）。
+   孔快滚出号表时滑进上下那两截白底里，价签在孔碰到边以前就淡掉。
+   两块各自接着卡片的圆角（左边两个角归 .acct-sheet，右边两个归 ::before），在 23px 处叠 1px，免得接缝透出一道细线 */
+html .bar-tools .dd-panel.acct-panel.ptags { background: transparent; }
+.acct-sheet { display: none; }
+html .bar-tools .dd-panel.acct-panel.ptags > .acct-sheet {
+  display: block; position: absolute; top: 0; bottom: 0; left: 0; width: 24px; z-index: -1; pointer-events: none;
+  border-top-left-radius: inherit; border-bottom-left-radius: inherit;
+  /* 按自己的圆角裁掉里面那几截：避免号表伸到卡片底部 12px 以内时在左下角圆角外露出直角白底 */
+  overflow: hidden;
+  /* --band-top、--band-h（号表在卡片里的上沿和高）、--content-h（号表内容多高）由脚本写；上下两截各往号表里多盖 1px，免得接缝透出细线 */
+  background: linear-gradient(var(--panel), var(--panel)) top / 100% calc(var(--band-top, 0px) + 1px) no-repeat,
+              linear-gradient(var(--panel), var(--panel)) bottom / 100% calc(100% - var(--band-top, 0px) - var(--band-h, 0px) + 1px) no-repeat;
+}
+.acct-sheet > i { position: absolute; left: 0; width: 100%; top: var(--band-top, 0px); height: var(--band-h, 0px); overflow: hidden; }
+.acct-sheet > i > u { position: absolute; left: 0; top: 0; width: 100%; height: var(--content-h, 0px); background: var(--panel);
+  -webkit-mask-composite: source-in; mask-composite: intersect; will-change: transform; }
+html .bar-tools .dd-panel.acct-panel.ptags::before {
+  content: ""; display: block; position: absolute; top: 0; bottom: 0; left: 23px; right: 0; height: auto; z-index: -1; pointer-events: none;
+  background: var(--panel); border-top-right-radius: inherit; border-bottom-right-radius: inherit;
+}
+/* 价签挂上以后，号行里原来的小角标藏掉，号名那一列只剩图标和编号 */
+html .dd-panel.acct-panel.ptags .acct-body .acct-name > small { display: none; }
+
+/* 价签那一层：贴着卡片左上角、不占地方，各张按脚本给的位置画。没挂 ptags 时也照常排版（脚本要量最宽的一张放不放得下），只是看不见。
+   --hx（卡片孔心离卡片左边）、--hr（孔半径）由脚本写在这一层上，和它挖孔用的是同一份数 */
+/* --hole-shade：两个孔里透出来的那块页面上蒙的一层均匀的灰，就是卡片（价签和它一样高）投在页面上的影子在孔底下那一块。
+   卡片阴影两层：贴边的 0 1px 3px 0.08 在孔这里整份都在；落得远的 0 16px 40px -12px 0.3 模糊半径 40px（σ≈20），影子收进 12px、
+   孔在卡片边内 6px，离影子边 6px，约剩 Φ(-0.3)≈0.38 → 0.11；两层叠起来 1 - 0.92 × 0.89 ≈ 0.18，号表中段往下略淡，取 0.16。
+   羽化这么大，孔这么小，孔里看到的就是一层柔和均匀的灰 */
+/* 竖直方向裁到卡片的高（height: 100% + overflow-y: clip），横向不裁（clip 允许另一个方向照旧 visible，价签挂在卡片左边外面）。
+   号表里滚到卡片下沿以外的行，价签也照行的位置排在下面；不裁的话它们虽然淡掉了，仍算进对话区的可滚高度：
+   否则一悬停账号小标签就会撑长对话区可滚高度，导致停在底部时整屏上下跳动。
+   原点仍是卡片左上角，脚本算的位置不变 */
+.acct-ptags { --hole-shade: rgb(0 0 0 / 0.16);
+  position: absolute; left: 0; top: 0; width: 0; height: 100%; overflow-x: visible; overflow-y: clip;
+  z-index: 5; pointer-events: none; visibility: hidden; }
+html .dd-panel.acct-panel.ptags > .acct-ptags { visibility: inherit; }
+/* 手机上卡片本来占 96vw、左边外面没地方：卡片收窄 --ptag-room，place 把它往右挪这么多，价签挂在让出来的那条里。
+   手机上的卡片自己 overflow-y: auto（40 册），会把挂在外面的价签裁掉；账号卡片只有表身自己滚，挂着价签时放开 */
+@media (max-width: 760px) {
+  html .dd-panel.modes.acct-panel { width: calc(96vw - var(--ptag-room, 0px)); max-width: calc(96vw - var(--ptag-room, 0px)); }
+  html .bar-tools .dd-panel.acct-panel.ptags { overflow: visible; }
+}
+
+/* 一张价签：原点就是卡片上那个孔的孔心，线和药丸都往左画，整张绕孔心斜下去。透明度由脚本直接写（快滚出号表时变淡）。
+   尺寸都从卡片上的孔推出来：孔边到卡片边是 --m；价签是药丸，右头半圆和价签上的孔同心、孔和卡片上的一样大，
+   孔边到半圆边也是 --m，所以半圆半径 --R = --hr + --m、药丸高 2 × --R；价签右头离卡片边最近处也是 --m。
+   整张斜 6 度，两个孔心沿斜线隔 --L，横着隔 --L × cos 6° = --hx + --R + --m（脚本里 LINE 是同一个式子）。
+   里面两样：卡片孔里的那层灰（em），和带阴影的药丸、线（span）。
+   价签一律无边框纯色、白字，--c 是底色 */
+.acct-ptag { --c: var(--paid);
+  --m: calc(var(--hx) - var(--hr)); --R: calc(var(--hr) + var(--m)); --L: calc((var(--hx) + var(--R) + var(--m)) / cos(6deg));
+  position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; opacity: 0;
+  will-change: transform, opacity; }   /* 每张单独一层：滚动时只挪位置、改透明度，不重画药丸和阴影 */
+/* 卡片孔里的那层灰（--hole-shade）：只画在孔里面，孔外面不加环；大小不变，跟着价签的透明度淡出（改尺寸要重新排版、重画，滚动时不许） */
+.acct-ptag > em { position: absolute; left: calc(-1 * var(--hr)); top: calc(-1 * var(--hr)); width: calc(2 * var(--hr)); height: calc(2 * var(--hr));
+  border-radius: 50%; background: var(--hole-shade); }
+/* 药丸外框：右边离价签孔心一个半圆半径（价签孔心在 -L，右边就在 -(L - R)），宽度由里面的字撑。
+   阴影照卡片的两层（贴边的 0 1px 3px、落得远的 0 16px 40px -12px），落得远那层按价签的大小缩成 0 6px 8px；
+   box-shadow 只画在药丸外面，价签孔里不会有偏到一边的影子，孔里另蒙一层同样的灰（u） */
+.acct-ptag > span { position: absolute; right: calc(var(--L) - var(--R)); top: calc(-1 * var(--R)); height: calc(2 * var(--R)); border-radius: 999px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 6px 8px rgb(0 0 0 / 0.14); }
+/* 药丸本身：纯色底白字，两头全圆；右头挖一个真的孔（遮罩），字的右边离孔也留 --m */
+.acct-ptag > span > b { position: relative; display: flex; align-items: center; box-sizing: border-box; height: 100%; padding: 0 calc(2 * var(--R)) 0 var(--R);
+  border-radius: 999px; background: var(--c); color: #fff; font: 600 8.5px/1 system-ui, sans-serif; white-space: nowrap;
+  -webkit-mask: radial-gradient(circle at calc(100% - var(--R)) 50%, #0000 calc(var(--hr) - 0.5px), #000 calc(var(--hr) + 0.5px));
+  mask: radial-gradient(circle at calc(100% - var(--R)) 50%, #0000 calc(var(--hr) - 0.5px), #000 calc(var(--hr) + 0.5px)); }
+/* 价签孔里的那层灰，和卡片孔里的一样。垫在药丸底下、比孔大半像素：遮罩的孔边有 1px 过渡，灰只盖到孔边的话，过渡带里会漏出一圈底下的白 */
+.acct-ptag > span > u { position: absolute; right: calc(var(--R) - var(--hr) - 0.5px); top: calc(var(--R) - var(--hr) - 0.5px);
+  width: calc(2 * var(--hr) + 1px); height: calc(2 * var(--hr) + 1px); border-radius: 50%; background: var(--hole-shade); }
+/* 线：从价签孔心往右 --L 长，到卡片孔心，搭在药丸上面 */
+.acct-ptag > span > i { position: absolute; left: calc(100% - var(--R)); top: calc(var(--R) - 0.5px); width: var(--L); height: 1px; background: color-mix(in srgb, var(--text) 40%, transparent); }
+/* 底色沿用原来小角标的颜色：Owned 主题绿、峰橙谷绿、Fable 用完紫、特惠橙、API回环灰、AWS 几个紫红（同 34 册的 .paid-mark.aws-count） */
+.acct-ptag.mine-mark { --c: var(--me-strong); }
+.acct-ptag.peak-tag { --c: #e0620d; }
+.acct-ptag.peak-tag.off { --c: #2e9e5b; }
+.acct-ptag.fable-out { --c: #7c3aed; }
+.acct-ptag.promo-mark { --c: #e0620d; }
+.acct-ptag.loop-mark { --c: var(--muted); }
+.acct-ptag.aws-count { --c: #99009B; }
+/* 记号出现、消失、换字（峰换成谷）：卡片孔里的灰和药丸、线一起从左边一点淡入，淡出时反过来；整行收起时由脚本按那一行的透明度淡掉。
+   Vue 只看元素自己的 transition 定多久拆掉：动画在里面几样上，元素自己挂一个不会真变的 visibility 告诉它多久 */
+.ptag-pop-enter-active, .ptag-pop-leave-active { transition: visibility 0.2s; }
+.ptag-set-leave-active { transition: visibility 0.24s; }
+.ptag-pop-enter-active > *, .ptag-pop-leave-active > * { transition: opacity 0.2s ease, translate 0.2s ease; }
+.ptag-pop-enter-from > *, .ptag-pop-leave-to > * { opacity: 0; translate: -4px 0; }
+@media (prefers-reduced-motion: reduce) { .ptag-pop-enter-active > *, .ptag-pop-leave-active > * { transition: none; } }
+
+/* 窄屏的账号卡片从右侧呼出：抽屉门槛跟会话栏的 sideWide 一致，宽度、阴影、动画也共用。
+   价签仍挂在左边，极窄屏给它留地方；背景仍由带真孔的卡片画，外壳不能垫白。 */
+.acct-drawer-wrap { --side-away: 100%; }
+html .acct-drawer-wrap > .acct-drawer-side {
+  left: auto; right: 0; background: transparent; border: 0; transition-property: transform;
+  width: min(calc(var(--side-w) + var(--ptag-room, 0px)), calc(100vw - max(8px, 56px - var(--ptag-room, 0px))));
+}
+html .acct-drawer-tools, html .acct-drawer-dd { display: block; position: absolute; inset: 0; width: auto; height: auto; }
+/* 把价签也算进运动外壳，收回时一起移出屏幕；只挪白色面板会在右边留下半截价签再突然消失。 */
+html .acct-drawer-tools, .acct-drawer-side > .side-glow { left: var(--ptag-room, 0px); }
+html .acct-drawer-dd::after { display: none; }
+html .acct-drawer-tools .acct-drawer-dd > .dd-panel.acct-panel {
+  position: absolute; inset: 0; width: 100%; min-width: 0; max-width: none; height: 100%; max-height: none;
+  box-sizing: border-box; margin: 0; padding: calc(12px + env(safe-area-inset-top, 0px)) 12px 0;
+  border: 0; border-radius: 0; box-shadow: none; opacity: 1; visibility: inherit;
+  transform: none; transition: none; overflow: visible;
+}
+/* 不留独立标题栏或实心底栏；列表铺到底，最后一行的避让只放在滚动内容末尾。 */
+html .acct-drawer-wrap .dd-panel.acct-panel > .acct-scroll,
+html .acct-drawer-wrap .dd-panel.acct-panel > .acct-scroll > .acct-table { flex: 1; min-height: 0; }
+.acct-drawer-wrap .acct-table { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; }
+.acct-drawer-wrap .acct-panel :is(.q-in-pre, .port-long) { display: none; }
+.acct-drawer-wrap .acct-panel .port-short { display: inline; }
+.acct-drawer-wrap .acct-panel .acct-body > .acct-row > .acct-balance.acct-yuan { gap: 4px; }
+/* 运行提醒加上三颗按钮不能硬挤在同一行；地方不够时提醒在上、按钮靠右，整组不撑出面板。
+   按钮只盖住自己的范围，列表从下面滚过，外壳仍不接点击。 */
+html .acct-drawer-wrap .bar-tools .dd-panel.acct-panel > .dd-title.acct-foot {
+  bottom: max(12px, env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; justify-content: flex-end; gap: 6px;
+}
+html .acct-drawer-wrap .dd-panel.acct-panel > .acct-foot > small { min-width: 0; max-width: 100%; white-space: normal; }
+html .acct-drawer-wrap .dd-panel.acct-panel > .acct-foot > .acct-foot-btns { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+.acct-drawer-wrap .acct-foot-btns > button { box-shadow: none; }
+html .acct-drawer-wrap .dd-panel.acct-panel .acct-body { padding-bottom: calc(var(--menu-control-h) + 24px + env(safe-area-inset-bottom, 0px)); }
+html .acct-drawer-wrap .dd-panel.acct-panel:has(> .acct-foot > small) .acct-body {
+  padding-bottom: calc(2 * var(--menu-control-h) + 30px + env(safe-area-inset-bottom, 0px));
+}
+

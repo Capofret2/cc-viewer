@@ -25,6 +25,7 @@ from datetime import datetime
 
 from core import instance
 from ledger import reserve
+from accounts import agy_pool   # 反重力号按额度池预定的，窗口也由这里接上
 from convo import chat
 from convo.chat import check_proxy, cli_launch, launch_env, use_proxy
 from core.instance import ACCOUNTS, API_ENTRIES, BANNED, DATA, EXPIRES, GPT, WEEK_ONLY, account_family
@@ -182,6 +183,9 @@ async def main():
                     retry_at.pop(acc, None)
                 if not chained:
                     break   # 普通号一圈只开一个，下一圈先看有预定的号
+            # 反重力号的两个池：有预定的照旧接上；没预定的也像普通号一样定时开，都用 agy 自己发一句（agy_pool.keep_windows）
+            if agy_pool.NATIVE:
+                errors += await agy_pool.keep_windows(now, retry_at, log)
             state["error"] = "；".join(errors)
         except Exception as e:   # 一圈出错不能让服务停下，记下来接着转
             state["error"] = f"{type(e).__name__}: {e}"

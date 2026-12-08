@@ -41,14 +41,22 @@ def account() -> str:
 
 
 def save(name: str, data: dict, limits: dict):
-    """存成 quota/<号>.json：先写临时文件再改名，几个会话同时写也不会写出半截。"""
+    """存成 quota/<号>.json：先写临时文件再改名，几个会话同时写也不会写出半截。
+    单独限额的那几栏（seven_day_fable 等）和它们在不在（usage_probe.lane_presence）只有 /usage 读得到，状态栏这次没有不等于没有：
+    从旧文件里照旧留着（以前整份盖掉，一写紫段就没了、没有 Fable 的号又被当成有）。额度历史只记这次真读到的"""
     QUOTA_DIR.mkdir(exist_ok=True)
-    snap = {"ts": time.time(), "account": name, "session": data.get("session_id"),
-            **{k: limits[k] for k in ("five_hour", "seven_day") if isinstance(limits.get(k), dict)}}
+    fresh = {"ts": time.time(), "account": name, "session": data.get("session_id"),
+             **{k: limits[k] for k in ("five_hour", "seven_day") if isinstance(limits.get(k), dict)}}
+    try:
+        old = json.loads((QUOTA_DIR / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        old = {}
+    keep = {k: v for k, v in old.items() if k.startswith("seven_day_") or k in ("lane_miss", "lanes_gone")} if isinstance(old, dict) else {}
+    snap = {**keep, **fresh}
     tmp = QUOTA_DIR / f".{name}.{os.getpid()}.tmp"
     tmp.write_text(json.dumps(snap, ensure_ascii=False))
     tmp.replace(QUOTA_DIR / f"{name}.json")
-    append_history({**snap, "source": "statusline"})
+    append_history({**fresh, "source": "statusline"})
 
 
 def append_history(rec: dict):

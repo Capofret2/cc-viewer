@@ -47,6 +47,12 @@ async def reload_config(request: Request, me: Who = Depends(who)):
     token = request.headers.get(RELOAD_HEADER) or ""
     if not me.admin and not (token and hmac.compare_digest(token, _reload_token)):
         raise HTTPException(403, "只有查看器账号或运行这个实例的系统用户能重读配置")
+    r = await apply_reload(me.name or "同步脚本")
+    return {k: r[k] for k in ("ok", "error", "applied", "rejected", "version")}
+
+
+async def apply_reload(by: str) -> dict:
+    """重读配置并做完认下以后要补的事，日志里记是谁重读的：网页、同步脚本和自助加号（accounts/selfadd.py）都走这里"""
     r = await asyncio.to_thread(instance.reload, {config.account} if config.account else set())
     if r["ok"] and r["applied"]:
         isolation.refresh_shared_only()
@@ -60,13 +66,12 @@ async def reload_config(request: Request, me: Who = Depends(who)):
             lines = reserve.conversion_report(time.time(), set(r["quotaChanged"]))
             for line in lines or [f"{'、'.join(r['quotaChanged'])} 上没有还没过期的预定"]:
                 print(f"额度换算改了：{line}", flush=True)
-    by = me.name or "同步脚本"
     if not r["ok"]:
         print(f"{by} 重读配置没成，照旧用原来的：{r['error']}", flush=True)
     else:
         print(f"{by} 重读了配置（版本 {r['version']}）：认下 {'；'.join(r['applied']) or '无'}"
               + (f"；要重启才生效的 {'；'.join(r['rejected'])}" if r["rejected"] else ""), flush=True)
-    return {k: r[k] for k in ("ok", "error", "applied", "rejected", "version")}
+    return r
 
 
 GUEST_FILES_GAP = 60   # 秒

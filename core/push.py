@@ -25,6 +25,11 @@ conn_who: dict[asyncio.Queue, Who] = {}   # 推送连接是谁开的：可见范
 # 没带的（升级前打开、还没刷新的页面）照旧收整份：老前端会把思考跳数表整份换掉，收到半份就丢了以前的
 delta_conns: set[asyncio.Queue] = set()
 DELTA_TABLES = ("calls", "covered", "free", "think", "callPrices")
+# 前端带 draft=1 订阅的推送连接：认得边生成边推的正文草稿（见 push_draft）。值是这条连接上各标签页的草稿推到了哪：
+# {标签: (回复编号, {第几个文字块: 推过几个字})}。没带的（升级前打开、还没刷新的页面）不推：旧前端把认不得的帧当成接不上，每一帧都要整段重拉
+draft_conns: dict[asyncio.Queue, dict[str, tuple]] = {}
+state_conns: dict[asyncio.Queue, dict] = {}
+_live_scheduled = set()
 def deny_hidden(sid: str):
     """可见范围或主人改了：订阅着这个会话、却从此看不到它的推送连接，当场告诉它并撤掉订阅。"""
     for tid, tab in tabs.items():
@@ -45,6 +50,8 @@ def send(queue: asyncio.Queue, data: str):
         while not queue.empty():
             queue.get_nowait()
         queue.put_nowait('{"all": true}')
+        if queue in draft_conns:   # 清掉的里面可能有草稿：这条连接的草稿下次从头整段推
+            draft_conns[queue].clear()
 
 
 def publish(tab: Tab):
@@ -75,6 +82,113 @@ def publish(tab: Tab):
             send(queue, full)
 
 
+def push_draft(d, draft: dict):
+    """驱动攒好的正文草稿（chat.Driver._draft，一个会话最多 0.2 秒一次）直接推给订阅这个会话、认得草稿的连接，不经推送循环：
+    推送循环一圈慢的时候正文照样出来。草稿不是记录的一部分，不动 push_n、不进对账，前端只画临时气泡（static/js/draft.js）。
+    每条连接只推比上次多出来的字（at 是前面已经推过几个字，按 Unicode 字符数）；换了一条回复、连接清空过就从头整段推。
+    在事件循环上跑，只切字符串、放进队列。"""
+    tab = tabs.get(getattr(d, "draft_tab", None) or "")
+    if not tab or tab.driver is not d:
+        tab = next((t for t in tabs.values() if t.driver is d), None)
+        if not tab:   # 网页新建、还没成为标签页的会话（births）没人订阅草稿
+            return
+        d.draft_tab = tab.id
+    tid, mid = tab.id, draft["mid"]
+    identity = {k: draft[k] for k in ("model", "effort") if draft.get(k)}
+    if hasattr(tab, "live"):
+        tab.live.draft(draft, getattr(d, '_live_run', None))
+        publish_live(tab)
+    if draft.get('complete'):
+        return
+    for queue in subs.get(tid, ()):
+        if (sent := draft_conns.get(queue)) is None:
+            continue
+        if draft.get("drop"):
+            if sent.get(tid, (None,))[0] == mid:   # 只告诉推过它的连接；推的已经是下一条了就不动
+                del sent[tid]
+                send(queue, json.dumps({"id": tid, "draft": {"mid": mid, "drop": True}}))
+            continue
+        was, lens = sent.get(tid, (None, {}))
+        if was != mid:
+            lens = {}
+        parts = []
+        for k, text in draft["blocks"]:
+            n = lens.get(k)
+            if n == len(text):
+                continue
+            at = n if n is not None and n < len(text) else 0
+            parts.append({"k": k, "at": at, "add": text[at:]})
+            lens[k] = len(text)
+        sent[tid] = (mid, lens)
+        if parts:
+            send(queue, json.dumps({"id": tid, "draft": {"mid": mid, **identity, "parts": parts}}, ensure_ascii=False))
+            if tid not in sent:
+                # 这条连接积压满了、刚被 send 清空（推到哪也清了），这一帧跟着丢了。队列已经空出来，当场整段补一帧：
+                # 不等下一段字，写完的最后一截后面不会再有，不补的话网页上停在半截，要等记录来了才接上
+                sent[tid] = (mid, {k: len(text) for k, text in draft["blocks"]})
+                send(queue, json.dumps({"id": tid, "draft": {"mid": mid, **identity, "parts": [
+                    {"k": k, "at": 0, "add": text} for k, text in draft["blocks"]]}}, ensure_ascii=False))
+
+
+def publish_live(tab):
+    """不经文件锁或 brief 的轻量状态；每连接按状态版本去重。"""
+    live = tab.live.peek(tab) if hasattr(tab.live, 'peek') else tab.live.read(tab)
+    ver = (live['epoch'], live['version'])
+    data = None
+    for queue in tuple(subs.get(tab.id, ())):
+        sent = state_conns.get(queue)
+        if sent is None or sent.get(tab.id) == ver:
+            continue
+        data = data or json.dumps({'id': tab.id, 'live': live}, ensure_ascii=False)
+        send(queue, data)
+        sent[tab.id] = ver
+    return live
+
+
+def notify_live(source):
+    """业务只报变化；同一轮事件循环合并后再取最终状态，不发布中间半状态。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return  # 同步接口的改动由独立状态巡检与下次读口核实。
+    key = id(source)
+    if key in _live_scheduled:
+        return
+    _live_scheduled.add(key)
+    def flush():
+        _live_scheduled.discard(key)
+        try:
+            for tab in tuple(tabs.values()):
+                if tab is source or tab.driver is source:
+                    publish_live(tab)
+        except Exception as e:
+            print(f'运行状态推送失败：{type(e).__name__}: {e}', flush=True)
+    loop.call_soon(flush)
+
+
+def delivery_live(driver, nonce, state, why=''):
+    for tab in tuple(tabs.values()):
+        if tab.driver is driver:
+            tab.live.receipt(nonce, state, why)
+            notify_live(tab)
+
+
+async def watch_live():
+    """时间条件和外部网络闸门的变化兜底；完全不等文件读取与账务巡查。"""
+    from core.runtime import hooks
+    while True:
+        for tid in tuple(subs):
+            tab = tabs.get(tid)
+            try:
+                if tab is not None and hasattr(tab, 'live'):
+                    publish_live(tab)
+                elif tid in births and getattr(hooks, 'publish_birth', None):
+                    hooks.publish_birth(births[tid])
+            except Exception as e:
+                print(f'运行状态同步失败 {tid}：{type(e).__name__}: {e}', flush=True)
+        await asyncio.sleep(0.5)
+
+
 def watch_took(total: float, took: dict[str, float], slow_tab: tuple[float, str] | None, n_tabs: int):
     """推送循环这一圈慢了：记下一共多久、最慢的几步、读记录最慢的是哪个会话。
     心跳是推送接口自己发的，这个循环卡着时前端不报断线，阶段停在发话时拿到的那一句、新消息也不来，刷新才看到进展
@@ -90,6 +204,7 @@ WATCH_ORDER = (
     "自动继续",      # convo：额度恢复后自动继续（auto_go_tick）
     "拦下后复核",    # family：按估计拦下的先复核（accounts 的 recheck_tick），分身组一起停、组长切号（group_tick）
     "拦下后切号",    # convo：被预测拦截拦下的，这一轮停下以后自动切号接着干（switch_tick）
+    "整段重写确认",  # convo：aws 会话要整段重写、用户关了先确认的，这一轮停下以后替他确认接着干（rewrite_tick）
     "定时查额度",    # accounts：一直在跑的号也定时查额度（busy_probe）
     "记下在干活的",  # convo：一直记着谁在干活，重启后续上（note_working、resume_round）
     "发话确认",      # convo：替人发的话送到没有（say_tick）
@@ -170,32 +285,160 @@ async def watch_calls(r: WatchRound, st: WatchState):
     r.lap("读调用记录", t0)
 
 
+# 只读文件检查与解析独立调度；主事件循环不逐会话等跨用户往返。
+POLL_BATCH = 64
+POLL_READERS = 4
+POLL_CHECKERS = 2
+_poll_pool = None
+_poll_check_pool = None
+_poll_slots = None
+_poll_check_slots = None
+_poll_jobs: dict = {}
+_poll_rounds: set = set()
+_poll_errors: dict = {}
+_poll_closed = False
+_poll_loop = None
+
+
+def _poll_runtime():
+    global _poll_pool, _poll_check_pool, _poll_slots, _poll_check_slots, _poll_loop
+    if _poll_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _poll_pool = ThreadPoolExecutor(POLL_READERS, thread_name_prefix="push-read")
+        _poll_check_pool = ThreadPoolExecutor(POLL_CHECKERS, thread_name_prefix="push-stat")
+        _poll_slots, _poll_check_slots = asyncio.Semaphore(POLL_READERS), asyncio.Semaphore(POLL_CHECKERS)
+        _poll_loop = asyncio.get_running_loop()
+
+
+def _poll_current(tab, session):
+    return (not _poll_closed and tabs.get(tab.id) is tab and tab.session is session
+            and bool(subs.get(tab.id)) and not users.is_archived(tab.sid))
+
+
+def _poll_error(key, error):
+    text = f"{type(error).__name__}: {error}"
+    if _poll_errors.get(key) != text:
+        _poll_errors[key] = text
+        print(f"推送后台读取失败（{key}）：{text}；下一轮重试，未标记成功", flush=True)
+
+
+def _poll_publish(tab, session):
+    if not _poll_current(tab, session):
+        return
+    # 文件也可能正被网页补拉解析；事件循环不等这把锁，下轮再看，不能拼半份记录。
+    if not session.lock.acquire(blocking=False):
+        return
+    try:
+        if not _poll_current(tab, session):
+            return
+        tab.sync_effort()
+        tab.sync_model()
+        tab.live.records(session)
+        if tab.spent_due():
+            tab.kick_spent()
+        publish(tab)
+    finally:
+        session.lock.release()
+
+
+async def _poll_read(tab, session):
+    started = time.monotonic()
+    try:
+        async with _poll_slots:
+            if not _poll_current(tab, session):
+                return
+            await asyncio.get_running_loop().run_in_executor(_poll_pool, session.poll)
+        if _poll_current(tab, session):
+            _poll_publish(tab, session)
+        _poll_errors.pop(tab.id, None)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        _poll_error(tab.id, e)
+    finally:
+        if _poll_jobs.get(tab.id) is asyncio.current_task():
+            _poll_jobs.pop(tab.id, None)
+        if (took := time.monotonic() - started) > WATCH_SLOW_SECS:
+            print(f"推送单会话读取 {tab.sid} 花了 {took:.1f} 秒（不阻塞其他会话调度）", flush=True)
+
+
+async def _poll_batch(entries):
+    from core import hostfs
+    async with _poll_check_slots:
+        if _poll_closed:
+            return
+        try:
+            stats = await asyncio.get_running_loop().run_in_executor(
+                _poll_check_pool, hostfs.stat_many, [session.path for _, session in entries])
+            if len(stats) != len(entries):
+                raise RuntimeError("批量文件状态返回数量不符")
+            _poll_errors.pop("文件检查", None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            _poll_error("文件检查", e)
+            stats = [None] * len(entries)  # 按原来的 poll 逐个确认错误，不能当成文件没变化。
+    for (tab, session), st in zip(entries, stats):
+        if not _poll_current(tab, session) or tab.id in _poll_jobs:
+            continue
+        try:
+            if st is None or st[0] != session.offset or st[2] != session.inode or session.info.get("missing"):
+                _poll_jobs[tab.id] = asyncio.create_task(_poll_read(tab, session))
+            else:
+                # 没有新文字也可能有阶段、模型、花费等变化，照常发布。
+                _poll_publish(tab, session)
+        except Exception as e:
+            _poll_error(tab.id, e)
+
+
+async def _poll_check_round(entries):
+    groups = {}
+    for tab, session in entries:
+        groups.setdefault(getattr(session.path, "run_as", None), []).append((tab, session))
+    await asyncio.gather(*(_poll_batch(rows[i:i + POLL_BATCH])
+                          for rows in groups.values() for i in range(0, len(rows), POLL_BATCH)))
+
+
+async def stop_polling():
+    """停止新增读取和发布；已进入系统调用的只读线程按原超时退出，不强杀线程。"""
+    global _poll_closed
+    _poll_closed = True
+    tasks = set(_poll_rounds) | set(_poll_jobs.values())
+    tasks.discard(asyncio.current_task())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for pool in (_poll_check_pool, _poll_pool):
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
 @watch_step("推送")
 async def watch_tabs(r: WatchRound, st: WatchState):
-    now = r.now
+    if _poll_closed:
+        return
+    t0 = time.monotonic()
+    _poll_runtime()
+    watched = []
     for tab in list(tabs.values()):
         if subs.get(tab.id):
             r.n_tabs += 1
-            tab.seen = now
-            t0 = time.monotonic()
-            await asyncio.to_thread(tab.session.poll)
-            r.lap("读会话记录", t0)
-            dt = time.monotonic() - t0
-            if r.slow_tab is None or dt > r.slow_tab[0]:
-                r.slow_tab = (dt, tab.sid)
-            tab.sync_effort()
-            tab.sync_model()
-            # 总消耗放到线程里补算：长会话一次一百多毫秒，放在这里会卡住所有请求和推送（见 Tab.refresh_spent）。
-            # 也不等它算完：重启后账本全空，一个个等的话一圈要几十秒，这段时间谁的消息都推不出去；
-            # 算完 spent_ver 加一，下一圈自然再推
-            if tab.spent_due():
-                tab.kick_spent()
-            t0 = time.monotonic()
-            publish(tab)
-            r.lap("推送", t0)
-        elif now - tab.seen > EVICT_SECS and not (tab.driver and tab.driver.alive):
-            print(f"[标签页] 会话 {tab.sid}：没人订阅、{now - tab.seen:.0f} 秒没人来取、CLI 也不在跑，释放", flush=True)
+            tab.seen = r.now
+            watched.append((tab, tab.session))
+        elif r.now - tab.seen > EVICT_SECS and not (tab.driver and tab.driver.alive) and not (getattr(tab,'_web_task',None) and not tab._web_task.done()):
+            print(f"[标签页] 会话 {tab.sid}：没人订阅、{r.now - tab.seen:.0f} 秒没人来取、CLI 也不在跑，释放", flush=True)
             tabs.pop(tab.id, None)
+    if watched and (st.job is None or st.job.done()):
+        st.job = asyncio.create_task(_poll_check_round(watched))
+        _poll_rounds.add(st.job)
+        def finished(job):
+            _poll_rounds.discard(job)
+            if not job.cancelled() and job.exception():
+                _poll_error("检查调度", job.exception())
+        st.job.add_done_callback(finished)
+    r.lap("推送调度", t0)
+
 
 
 def new_tab(path: Path) -> Tab:

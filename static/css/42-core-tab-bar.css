@@ -66,7 +66,7 @@ html.kb-lift .tabbar { bottom: calc(-1 * var(--kb, 0px)); }
 @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
 .side-in-enter-active .side, .side-in-leave-active .side { transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
 .side-in-enter-active :is(.side-shade, .side-glow), .side-in-leave-active :is(.side-shade, .side-glow) { transition: opacity 0.26s ease; }
-.side-in-enter-from .side, .side-in-leave-to .side { transform: translateX(-100%); }
+.side-in-enter-from .side, .side-in-leave-to .side { transform: translateX(var(--side-away, -100%)); }
 .side-in-enter-from :is(.side-shade, .side-glow), .side-in-leave-to :is(.side-shade, .side-glow) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .side-in-enter-active *, .side-in-leave-active * { transition: none !important; } }
 /* 上下各让出固定那两条的高度，最上、最下的内容不会一直压在它们底下 */

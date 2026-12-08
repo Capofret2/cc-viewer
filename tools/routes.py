@@ -1,17 +1,19 @@
-"""会话里的工具的接口：待办、审稿看板（2026-11 从 server.py 拆出）"""
+"""会话里的工具接口：待办、审稿看板与吃什么"""
 import asyncio
-from fastapi import APIRouter, Depends, HTTPException
+import re
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from core import calls
 from family import subsessions
-from tools import todos, review_board
+from tools import eat, todos, review_board
 from ledger import users
 from ledger.users import Who
 from core.files import mtime_size, project_roots, tab_id
 from core.push import busy_sid
 from core.side import card_of, family_of, side_state_of
 from core.tabs import Tab, _add_sp, remember_tags, spend_view, tabs, tags, tid_sid
-from core.web import full_only, seen_tab, todo_call, who
+from core.web import Json, full_only, seen_tab, todo_call, who
 from family.routes import sub_title
 
 router = APIRouter()   # server.py 在原来这批接口的位置 include_router，注册顺序和拆之前一样
@@ -260,7 +262,7 @@ def todo_view(me: Who) -> dict:
             book = todo_call(todos.overview, user)
     items = [{**{k: v for k, v in it.items() if k != "log"}, "links": todos.links(it)} for it in book["items"].values()]
     # lists：登记的几份清单（在哪、哪份默认、读不出来或格式不对的原因）；pending：网页上攒着、还没写进文件的操作有几条（见 todos.py 开头）
-    return {"groups": book["groups"], "items": items, "sessions": cards, "lists": book.get("lists", []), "pending": book.get("pending", 0),
+    return {"revision": book.get("revision", 0), "groups": book["groups"], "items": items, "sessions": cards, "lists": book.get("lists", []), "pending": book.get("pending", 0),
             "max": {"title": todos.MAX_TITLE, "group": todos.MAX_GROUP, "summary": todos.MAX_SUMMARY}}
 
 
@@ -279,3 +281,196 @@ def todo_new(body: TodoBody, me: Who = Depends(who)):
 def todo_edit(tid: str, body: TodoBody, me: Who = Depends(who)):
     it, _ = todo_call(todos.edit, todo_me(me), tid, body.model_dump(exclude_unset=True))
     return {**{k: v for k, v in it.items() if k != "log"}, "links": todos.links(it)}
+
+
+# ---------- 吃什么（见 eat.py）：侧边栏「吃什么」页，店铺、点评、照片、评论；会话里的 cceat 改的是同一份 ----------
+
+def eat_me(me: Who) -> str:
+    """认人：这个实例开了吃什么、登录了才给用。返回这个人在吃什么里的名字（实例:注册名）"""
+    if not eat.FILE:
+        raise HTTPException(404, "这个查看器没有开「吃什么」")
+    if not me.name:
+        raise HTTPException(403, "「吃什么」只给登录的用户用")
+    return f"{eat.HERE}:{me.name}"
+
+
+def eat_call(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except eat.Bad as e:
+        raise HTTPException(400, str(e))
+
+
+def eat_done(key: str, me: Who, **extra) -> Json:
+    """整份交回（小圈子的量不大）：改完的接口也交回整份，前端直接换上、不用自己拼；extra 写刚建的那条是哪个（place、post），前端好当场打开它"""
+    ver = eat.version()
+    return Json({"v": ver, **eat_call(eat.view, key), "me": key, "admin": me.admin, "center": eat.CENTER, **extra})
+
+
+@router.get("/api/eat")
+def eat_get(v: str = "", me: Who = Depends(who)):
+    """v 是网页手里那份的版本：没变就只回一句 same，开着页面时每隔一会儿问一次不费什么"""
+    key = eat_me(me)
+    if v and v == eat.version():
+        return {"v": v, "same": True}
+    return eat_done(key, me)
+
+
+@router.post("/api/eat/img")
+async def eat_img_up(request: Request, me: Who = Depends(who)):
+    """传一张图（请求体就是图片，HEIC 也行）：服务器摆正、去掉 EXIF、压成大小两份。
+    返回 {id, w, h, gps?, taken?}：gps 是照片里记的拍摄地点（已换成高德坐标），新建店铺时当建议，不跟着图片存"""
+    eat_me(me)
+    if int(request.headers.get("content-length") or 0) > eat.MAX_IMG_BYTES:
+        raise HTTPException(413, f"图片超过 {eat.MAX_IMG_BYTES >> 20} MB")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > eat.MAX_IMG_BYTES:
+            raise HTTPException(413, f"图片超过 {eat.MAX_IMG_BYTES >> 20} MB")
+    if not data:
+        raise HTTPException(400, "没收到图片")
+    return await asyncio.to_thread(lambda: eat_call(lambda: eat.save_image(bytes(data), eat.author(me.name))))
+
+
+@router.get("/api/eat/img/{name}")
+def eat_img(name: str, me: Who = Depends(who)):
+    """取图：{编号}.jpg 是大图，{编号}.t.jpg 是瀑布流用的小图。图存下以后不会变，浏览器长缓存"""
+    eat_me(me)
+    m = re.fullmatch(r"([0-9a-f]{8})(\.t)?\.jpg", name)
+    p = eat.img_path(m[1], bool(m[2])) if m else None
+    if not p:
+        raise HTTPException(404, "没有这张图")
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@router.get("/api/eat/av/{name}")
+def eat_av(name: str, me: Who = Depends(who)):
+    """发过东西的人的头像快照（另一个实例的人也看得到），文件名里带版本，换了头像就是另一个文件"""
+    eat_me(me)
+    p = eat.av_path(name)
+    if not p:
+        raise HTTPException(404, "没有这个头像")
+    return FileResponse(p, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+class EatPlaceBody(BaseModel):
+    """新建、补店铺：给了的字段才动（exclude_unset）。坐标是高德坐标，wgs 为真表示给的是 GPS 坐标、要换算"""
+    name: str | None = None
+    area: str | None = None
+    addr: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+    wgs: bool | None = None
+    prec: str | None = None
+    tags: list[str] | None = None
+    price: int | None = None
+    late: bool | None = None
+    lunch: bool | None = None
+    hours: str | None = None
+    photos: list[str] | None = None
+    force: bool | None = None
+
+
+@router.post("/api/eat/places")
+def eat_place_new(body: EatPlaceBody, me: Who = Depends(who)):
+    key = eat_me(me)
+    b = body.model_dump(exclude_unset=True)
+    p = eat_call(eat.add_place, b, eat.author(me.name), force=bool(b.pop("force", False)))
+    return eat_done(key, me, place=p["id"])
+
+
+@router.put("/api/eat/places/{pid}")
+def eat_place_edit(pid: str, body: EatPlaceBody, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.edit_place, pid, body.model_dump(exclude_unset=True), eat.author(me.name))
+    return eat_done(key, me)
+
+
+@router.delete("/api/eat/places/{pid}")
+def eat_place_drop(pid: str, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.drop_place, pid, key, me.admin)
+    return eat_done(key, me)
+
+
+class EatPostBody(BaseModel):
+    """发帖、改帖：place 可以不给（不挂店），改的时候给空就是不挂了；gps 是照片里的拍摄地点（只给作者自己挂店时用）；
+    wx 为真表示发好以后转发到微信群（只在发帖时收）"""
+    place: str | None = None
+    text: str | None = None
+    rating: int | None = None
+    price: int | None = None
+    imgs: list[str] | None = None
+    gps: dict | None = None
+    wx: bool | None = None
+
+
+@router.post("/api/eat/posts")
+def eat_post_new(body: EatPostBody, me: Who = Depends(who)):
+    """帖子发好了才转发：转发没成（没接群、请求存不下来）帖子照样在，交回 wxErr 让网页说清楚是转发那一步没成"""
+    key = eat_me(me)
+    b = body.model_dump(exclude_unset=True)
+    wx = b.pop("wx", False)
+    q = eat_call(eat.add_post, b, eat.author(me.name))
+    extra = {}
+    if wx:
+        try:
+            eat.wx_send(q["id"], key, me.admin)
+        except eat.Bad as e:
+            extra["wxErr"] = str(e)
+    return eat_done(key, me, post=q["id"], **extra)
+
+
+@router.put("/api/eat/posts/{qid}")
+def eat_post_edit(qid: str, body: EatPostBody, me: Who = Depends(who)):
+    key = eat_me(me)
+    b = body.model_dump(exclude_unset=True)
+    b.pop("wx", None)
+    b.pop("gps", None)
+    eat_call(eat.edit_post, qid, b, key, me.admin)
+    return eat_done(key, me)
+
+
+@router.post("/api/eat/posts/{qid}/wx")
+def eat_post_wx(qid: str, me: Who = Depends(who)):
+    """把自己的帖子转发到微信群（发帖时没开、或者上次没发成）"""
+    key = eat_me(me)
+    eat_call(eat.wx_send, qid, key, me.admin)
+    return eat_done(key, me)
+
+
+@router.delete("/api/eat/posts/{qid}")
+def eat_post_drop(qid: str, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.drop_post, qid, key, me.admin)
+    return eat_done(key, me)
+
+
+class EatCommentBody(BaseModel):
+    text: str
+
+
+@router.post("/api/eat/posts/{qid}/comments")
+def eat_comment_new(qid: str, body: EatCommentBody, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.add_comment, qid, body.text, eat.author(me.name))
+    return eat_done(key, me)
+
+
+@router.delete("/api/eat/posts/{qid}/comments/{cid}")
+def eat_comment_drop(qid: str, cid: str, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.drop_comment, qid, cid, key, me.admin)
+    return eat_done(key, me)
+
+
+class EatLikeBody(BaseModel):
+    on: bool
+
+
+@router.post("/api/eat/posts/{qid}/like")
+def eat_like(qid: str, body: EatLikeBody, me: Who = Depends(who)):
+    key = eat_me(me)
+    eat_call(eat.like, qid, key, body.on)
+    return eat_done(key, me)

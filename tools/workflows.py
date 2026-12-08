@@ -83,22 +83,29 @@ def is_run(sid):
     return bool((users.owners.get(sid) or {}).get("workflow"))
 
 
-_kids = (0, 0.0, {})   # (登记的会话数, 建的时刻, 发起会话 → 它派出去的工作流会话)
+_kids_lock = threading.Lock()
+_kids: tuple = (None, 0.0, {})   # ((owners 对象, _owners_ver, 会话数), 占位时刻, 发起会话 → 工作流会话元组)
 
 
 def runs_of(parent):
     """从这个会话派出去的工作流任务（各自的会话编号）。会话的花费要把它们算进来（server.spend_fields）。
-    登记一份任务时先记会话主人、再补 workflow，会话数变了或者过了十秒就重建，不会一直漏掉刚补上的"""
+    claim 写完 workflow 标记当场调 users._save（_owners_ver 递增），按归属表版本和条数缓存，不再每 10 秒把几万条会话重扫一遍"""
     global _kids
-    n, at, kids = _kids
-    if n != len(users.owners) or time.monotonic() - at > 10:
-        kids = {}
-        for sid, o in list(users.owners.items()):
-            w = (o or {}).get("workflow")
-            if isinstance(w, dict) and w.get("parent"):
-                kids.setdefault(w["parent"], []).append(sid)
-        _kids = (len(users.owners), time.monotonic(), kids)
-    return kids.get(parent, [])
+    key = (id(users.owners), users._owners_ver, len(users.owners))
+    hit = _kids
+    if hit[0] != key:
+        with _kids_lock:
+            key = (id(users.owners), users._owners_ver, len(users.owners))
+            hit = _kids
+            if hit[0] != key:
+                raw: dict[str, list[str]] = {}
+                for sid, o in list(users.owners.items()):
+                    w = (o or {}).get("workflow")
+                    if isinstance(w, dict) and w.get("parent"):
+                        raw.setdefault(w["parent"], []).append(sid)
+                hit = _kids = (key, 0.0, {p: tuple(v) for p, v in raw.items()})
+    got = hit[2].get(parent)
+    return list(got) if got else []
 
 
 def run_info(sid):
@@ -816,6 +823,8 @@ class Service:
                     or not named and (host.account_family(account) != "claude" or account in host.API)):
                 failures.append(f"{account} 不在开放的原生 Claude 账号或点名的 API、GPT 号中")
                 continue
+            if account in host.API:   # 写的不带 [1m]（claude-quick-fast）就认成号上登记的那个，拉起时带着它（同 instance.relay_model）
+                r["model"] = next((m for m in host.api_models(account) if m.split("[")[0] == r["model"].split("[")[0]), r["model"])
             if not serves(host, account, r["model"]):
                 raise ValueError(f"{account} 没有接入 {r['model']} 这个模型，未替换模型")
             try:
@@ -951,6 +960,11 @@ class Service:
                 why = await asyncio.to_thread(self.host.limit_block, None, me.name, account, r["model"],
                                               len((r["prompt"] + r["system"]).encode()))
                 if why:
+                    raise RuntimeError(why)
+                # 热会话名额（accounts/hot_slots.py）：限额的号上这个会话要从冷变热（新建、分叉，或续接冷了的）就占一个名额，满了不跑，
+                # 原因照失败写进任务结果（ccagent、ccrun 打出来、退出码非零）；已经热着、刚放行过的照常
+                from accounts import hot_slots
+                if why := await asyncio.to_thread(hot_slots.gate, rec["session_id"], account, me.name, None):
                     raise RuntimeError(why)
                 await asyncio.to_thread(self.remember_group, rec, account)
                 profile = await asyncio.to_thread(file_policy, r)

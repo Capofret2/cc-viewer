@@ -3,6 +3,10 @@
    以前居中灰字、靠左代码、靠左「▸ 英文名」、虚线框四套写法混着）。有正文的是 .sys，收起时只这一行、箭头跟在字后面，点开在下面摊开灰底框 */
 .line, .sys { margin: 0 auto; max-width: 85%; font-size: 12px; color: var(--muted); text-align: center; }
 .line code, .sys code { font-size: 12px; }
+/* 拆分发送的进度（item-row.js 的 splitNotes，Amazon Quick 这类号）：请求气泡上方几行灰字，独占一整行、气泡换到下一行；随气泡一起淡入，出错、没等到回复的标黄 */
+.row.has-split { flex-wrap: wrap; }
+.row.has-split > .split-notes { flex-basis: 100%; margin-bottom: 4px; animation: fade-in 0.24s ease; }
+.split-note.warn { color: var(--warn-y); }
 .sys { width: auto; min-width: 0; }
 /* 通用的 details[open] > summary::before 比 .sys > summary::before 更具体，点开后会把左边的三角又画出来，所以 [open] 也要写上 */
 .sys > summary::before, .sys[open] > summary::before { content: none; }
@@ -40,7 +44,9 @@ button.chip { line-height: inherit; }
 /* 弹窗遮罩要压过看板（看板为了阴影被抬高了一层）和它的下拉 */
 /* 压暗的底慢慢浮现 */
 .mask { position: fixed; inset: 0; z-index: 50; background: #0006; display: grid; place-items: center; animation: fade-in 0.18s ease-out; }
-.mask.over { z-index: 51; }   /* 从另一个弹窗里打开的（用户管理里点「账本」），盖在它上面 */
+.mask.over { z-index: 51; }
+.ask-box .ask-text { margin: 0; white-space: pre-line; line-height: 1.7; }
+.price-accts { margin-left: 6px; font-size: 0.9em; opacity: 0.75; white-space: nowrap; }   /* 价目表里并成一行的几个号（app.js 的 acctSpan） */   /* 页内确认框（chat.js 的 askOk）的正文，换行照原样 */   /* 从另一个弹窗里打开的（用户管理里点「账本」），盖在它上面 */
 /* 弹窗里的那张大白卡片：文件选择、会话信息、新建会话、全部会话看板共用，只有大小不一样；大圆角、没有边线（弹出的动画见后面「各处的控件」那段） */
 .picker, .overview { display: flex; flex-direction: column; gap: 8px;
                      background: var(--panel); border-radius: 28px; padding: 20px 22px; box-shadow: 0 24px 60px -16px rgb(0 0 0 / 0.35); }

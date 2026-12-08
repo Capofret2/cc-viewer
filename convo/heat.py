@@ -78,15 +78,22 @@ def judge(last: dict | None, account: str | None, now: float, short: str = "", t
         ctx = max(ed["base"], ctx - (ed.get("save") or 0))
     at = cp[0] if cp else last["end"]
     ago = max(0.0, now - at)
+    # 之后保温、摘要的分叉碰过缓存（heat_last 带的 touch，reserve.last_touch）：缓存期限从那时重新算起。ago 照旧是离上次调用多久
+    fresh_at = max(at, last.get("touch") or 0)
     was, called = last.get("account"), last.get("model")
-    kind = MISS_KIND.get(reserve.cache_miss(at, called, was, account, model, now)) or ("quota" if short else "") \
+    model = reserve.model_for(account, model, called, was)
+    kind = MISS_KIND.get(reserve.cache_miss(fresh_at, called, was, account, model, now)) or ("quota" if short else "") \
         or ("edit" if ed else "") or ("compact" if cp else "")
     why = {"moved": f"换了号：上次调用用的 {was}，现在选的是 {account}", "model": f"换了模型：上次调用用的 {called}，现在选的是 {model}",
            "quota": short, "idle": f"上次调用是 {span(ago)}前，过了缓存时效",
            "compact": f"刚压缩过上下文，压缩后的 {kilo(cp[2])} 要重新写入" if cp else "",
            "edit": f"{'要隐藏' if ed.get('pending') else '隐藏了'} {ed['n']} 项内容，改动位置之后的上下文要重新写入" if ed else ""}.get(kind, "")
     ttl = reserve.cache_ttl(called)
-    on, use_model = account or was, model or called
+    # 热会话名额（accounts/hot_slots.py）认的：缓存热在哪个号上（上次调用的号，不知道就按现在选的）、热到什么时候。
+    # 不管现在选的号和模型（换了号、模型，缓存还占在原来的号上）、额度够不够，只看时效
+    hot_on = was or account
+    hot_until = fresh_at + ttl if ttl is not None else None
+    on, use_model = account or was, reserve.model_for(account, model, called, was)   # 上次是别家的号：按这个号的默认模型算
     cold = price(table, use_model, on, ctx + SAY_TOKENS, 0, REPLY_TOKENS)
     if kind == "compact":
         yuan = price(table, use_model, on, cp[2] + SAY_TOKENS, cp[1], REPLY_TOKENS)
@@ -98,8 +105,8 @@ def judge(last: dict | None, account: str | None, now: float, short: str = "", t
     # write：接着说一句要新写入缓存的上下文（热的只有上次的输出，刚压缩过的是压缩后的消息，冷的是整段），传话那一关按它拦
     write = (u.get("out") or 0) if not kind else cp[2] if kind == "compact" else ctx - ed["base"] if kind == "edit" else ctx
     return {"warm": not kind, "kind": kind, "why": why, "ctx": ctx, "write": write, "ago": ago, "end": at,
-            "left": at + ttl - now if alive else None, "until": at + ttl if alive else None,
-            "yuan": yuan, "cold": cold}
+            "left": fresh_at + ttl - now if alive else None, "until": fresh_at + ttl if alive else None,
+            "yuan": yuan, "cold": cold, "hotOn": hot_on, "hotUntil": hot_until}
 
 
 def span(s: float) -> str:
@@ -148,6 +155,6 @@ def load(data_dir) -> dict | None:
         snap = json.loads((data_dir / FILE).read_text())
     except (OSError, ValueError):
         return None
-    if time.time() - (snap.get("ts") or 0) > STALE:
+    if snap.get("schema") != 2 or time.time() - (snap.get("ts") or 0) > STALE:
         return None
     return snap

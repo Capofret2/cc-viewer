@@ -31,7 +31,7 @@ TLS = ssl.create_default_context()
 VENDORS = {"deepseek": {"name": "DeepSeek", "host": "api.deepseek.com", "prefix": "/anthropic", "balance": "/user/balance",
                         "compact": "786432", "inline_tool_changes": True, "asr": "/v1/tools/asr"},
            "glm": {"name": "智谱", "host": "open.bigmodel.cn", "prefix": "/api/anthropic", "quota": "/api/monitor/usage/quota/limit",
-                   "compact": "1000000"}}
+                   "compact": "1000000", "max_output": "64000"}}
 # 中转站（instance.RELAY）的平台名、域名、路径前缀写在号的配置里，不在这张表里；自动压缩窗口都按 1M
 RELAY_COMPACT = "1000000"
 
@@ -148,13 +148,21 @@ def launch_env(account: str) -> dict[str, str]:
     from core.instance import API, api_models
     main = api_models(account)[0]
     small = main.split("[")[0]
+    # 自动压缩窗口抬不过 Claude Code 给模型定的窗口（官方 model-config 文档）：
+    # 不认识的名字按 200K 算。claude- 开头的（claude-quick-smart）只认 [1m]、不听 CLAUDE_CODE_MAX_CONTEXT_TOKENS，所以 Quick 号的模型名在
+    # instance 读配置时带上 [1m]；不以 claude- 开头的（gemini-4-argon、gpt-6-astra）听这个变量，号上接了这种模型就设成和压缩窗口一样大。
+    # claude-opus-5-5 本来就按 1M，只接它的号不设（README「API 号」）
+    window = ({"CLAUDE_CODE_MAX_CONTEXT_TOKENS": RELAY_COMPACT}
+              if is_relay(account) and any(not m.startswith("claude-") for m in api_models(account)) else {})
     return {"ANTHROPIC_BASE_URL": BASE_URL, "ANTHROPIC_AUTH_TOKEN": PLACEHOLDER,
             **({"CLAUDE_CODE_PROMPT_CACHE_TTL": API[account].get("cache_ttl", "1h"),
                 "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": API[account].get("cache_ttl", "1h")}
                if is_relay(account) else {}),
             "ANTHROPIC_MODEL": main, "ANTHROPIC_DEFAULT_OPUS_MODEL": main, "ANTHROPIC_DEFAULT_SONNET_MODEL": main,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": small, "ANTHROPIC_SMALL_FAST_MODEL": small, "CLAUDE_CODE_SUBAGENT_MODEL": small,
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": vendor(account)["compact"],
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": vendor(account)["compact"], **window,
+            # 输出上限：CC 默认 32000，撞线时只有思考的那轮会被整段丢掉，glm-5.4 官方最大输出 128K
+            **({"CLAUDE_CODE_MAX_OUTPUT_TOKENS": vendor(account)["max_output"]} if "max_output" in vendor(account) else {}),
             # 实测：不关的话 CLI 照样去连 api.anthropic.com（遥测这类），这个号和 Anthropic 没关系，不该有这些连接。
             # WebFetch 的域名检查这个变量管不到，由 chat.Driver 在 --settings 里写 skipWebFetchPreflight 关掉
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
@@ -248,7 +256,8 @@ def model_body(account: str, body: bytes) -> tuple[bytes, str]:
         model = data.get("model")
     except (ValueError, AttributeError):
         raise RelayError("模型请求不是合法的 JSON 对象") from None
-    if model not in api_models(account):
+    # CLI 请求里的模型名不带 [1m] 这种上下文标记（Amazon Quick 号的模型名带着它，见 instance 读中转站配置那段）
+    if not isinstance(model, str) or model not in {m.split("[")[0] for m in api_models(account)}:
         raise RelayError(f"{account} 只接入了 {'、'.join(api_models(account))}，未发送其他模型的请求")
     holder = config.get("model_keys", {}).get(model, account)
     holder_config = API[holder]
@@ -510,8 +519,11 @@ def relay_balance(account: str, v: dict, token_file, port: int) -> dict:
 def balance(account: str) -> dict:
     """问这家平台这个号还有多少钱（DeepSeek：GET /user/balance；new-api 系中转站：访问令牌查 /api/user/self）。
     返回 {total 元, granted 赠金, topped 充值, currency, available}；配了代理就经代理（instance.proxy_port），没配（打开了 allow_direct）就直连。出错抛 RuntimeError，说明里不带密钥。"""
-    from core.instance import proxy_port, RELAY
+    from core.instance import API, proxy_port, RELAY
     refuse_remote(account)
+    if API[account].get("vendor") == "awsquick":   # Amazon Quick 没有余额，查的是本月和会话额度（aws_quota）
+        from accounts import aws_quota
+        return aws_quota.query(account)
     v = vendor(account)
     if "quota" in v:
         return quota(account)
@@ -593,9 +605,10 @@ def quota(account: str) -> dict:
     except (OSError, ValueError) as e:
         raise RuntimeError(f"问 {v['name']} 额度失败：{type(e).__name__}: {e}") from None
     out = {"level": (data.get("data") or {}).get("level")}
-    # TOKENS_LIMIT 有两条：unit 3、number 5 是 5 小时，unit 6、number 1 是本周（实测）；TIME_LIMIT 是每月的 MCP 次数，不要
+    # TOKENS_LIMIT 有两条：unit 3、number 5 是 5 小时，unit 6、number 1 是本周（实测）；TIME_LIMIT 是每月的 MCP 次数，不要。
+    # 积分套餐回的是 CREDIT_LIMIT，两条的 unit、number、percentage、nextResetTime 和旧版套餐一致
     for w in (data.get("data") or {}).get("limits") or []:
-        if not isinstance(w, dict) or w.get("type") != "TOKENS_LIMIT":
+        if not isinstance(w, dict) or w.get("type") not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue
         k = "five" if (w.get("unit"), w.get("number")) == (3, 5) else "week" if (w.get("unit"), w.get("number")) == (6, 1) else None
         if k:

@@ -9,11 +9,31 @@ export const roundTime = s => new Date(s * 1000).toLocaleString('zh-CN', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-export function useQuotaRound() {
-  const qr = reactive({ open: false, account: '', loading: false, error: '', data: null });
+// poolsOf(号)：这个号的额度分几个池就给 [[池键, 名字], ...]（反重力号分 Gemini、Claude/GPT 两个池，各画一张饼图），不分池是 null
+export function useQuotaRound(poolsOf = () => null) {
+  // pools：分池的号各池一份 {key, label, loading, error, data}，和不分池的 data 同样的内容
+  const qr = reactive({ open: false, account: '', loading: false, error: '', data: null, pools: null });
   let seq = 0, onOld = null;
+  async function loadPool(p, id) {
+    p.loading = true;
+    p.error = '';
+    try {
+      const data = await api(`/api/quota/${encodeURIComponent(p.key)}/round`);
+      if (id === seq) p.data = data;
+    } catch (e) {
+      if (id === seq) { p.data = null; p.error = `本轮额度加载失败：${e.message}`; }
+    } finally {
+      if (id === seq) p.loading = false;
+    }
+  }
   async function loadRound() {
     const id = ++seq, account = qr.account;
+    if (qr.pools) {   // 两个池同时取，各自出结果，一个出错不挡另一个
+      qr.loading = true;
+      await Promise.all(qr.pools.map(p => loadPool(p, id)));
+      if (id === seq) qr.loading = false;
+      return;
+    }
     qr.loading = true;
     qr.error = '';
     try {
@@ -33,21 +53,27 @@ export function useQuotaRound() {
   }
   function openRound(account, old = null) {
     onOld = old;
-    Object.assign(qr, { open: true, account, data: null, error: '' });
+    const pools = poolsOf(account);
+    Object.assign(qr, { open: true, account, data: null, error: '',
+                        pools: pools ? pools.map(([key, label]) => ({ key, label, loading: false, error: '', data: null })) : null });
     loadRound();
   }
   let resetTimer = 0;
-  watch(() => [qr.open, qr.data?.reset], ([open, reset]) => {
+  // 分池的号按最早重置的那个池算，到点两个池一起重取
+  const nextReset = () => qr.pools ? Math.min(...qr.pools.map(p => p.data?.reset || Infinity)) : qr.data?.reset;
+  watch(() => [qr.open, nextReset()], ([open, reset]) => {
     clearTimeout(resetTimer);
-    if (!open || !reset) return;
+    if (!open || !reset || reset === Infinity) return;
     resetTimer = setTimeout(() => {
       // 不能把上一轮留在当前窗口里；先撤下旧图，再取新窗口，没读数就明确提示。
       qr.data = null;
+      for (const p of qr.pools || []) p.data = null;
       loadRound();
     }, Math.max(0, reset * 1000 - Date.now()) + 30);
   });
   const roundState = computed(() => qr.loading && !qr.data ? 'loading' : qr.error ? 'error' : qr.data?.status || 'loading');
-  return { qr, openRound, loadRound, roundState, roundTime, roundPercent };
+  const poolState = p => p.loading && !p.data ? 'loading' : p.error ? 'error' : p.data?.status || 'loading';
+  return { qr, openRound, loadRound, roundState, poolState, roundTime, roundPercent };
 }
 
 export const QuotaPie = {
@@ -60,8 +86,9 @@ export const QuotaPie = {
       return this.slices.map((s, i) => {
         const sweep = s.percent / this.cap * 2 * Math.PI, end = angle + sweep, mid = angle + sweep / 2;
         const x = a => 120 + 108 * Math.cos(a), y = a => 120 + 108 * Math.sin(a);
-        // 整圆用两段弧，100% 的起点终点相同，单段弧画不出来。
-        const path = s.percent >= this.cap ? 'M120 12A108 108 0 1 1 120 228A108 108 0 1 1 120 12Z'
+        // 整圆用两段弧，100% 的起点终点相同，单段弧画不出来。留十亿分之一的容差：只有一块时服务器的 used * w / total
+        // 会算成 99.99999999999999 这样差一丁点的数，按单段弧画起点终点重合、整块空白。
+        const path = s.percent >= this.cap * (1 - 1e-9) ? 'M120 12A108 108 0 1 1 120 228A108 108 0 1 1 120 12Z'
           : `M120 120L${x(angle)} ${y(angle)}A108 108 0 ${sweep > Math.PI ? 1 : 0} 1 ${x(end)} ${y(end)}Z`;
         angle = end;
         return { ...s, i, path, x: 120 + 74 * Math.cos(mid), y: 120 + 74 * Math.sin(mid) };

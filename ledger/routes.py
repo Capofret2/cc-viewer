@@ -1,27 +1,31 @@
 """用户和账的接口：注册登录、头像、账本、余额、预定、统计、屏幕时间、平台花费、流量、查看器账号的管理，以及分预定的后台（2026-11 从 server.py 拆出）"""
 import asyncio
+import base64
+import binascii
 import json
 import math
 import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
-from core import runtime, calls, inbox, rates
+from core import runtime, calls, inbox, rates, diagnostics
 from remote import devices
 from ledger import users, stats, screenclock, reserve, platform_costs
 from extapi import api_gateway
-from core.instance import base_account, DATA, PAID, five_in_week, NO_RESERVE, owns, OWNERS
+from accounts import agy_pool   # 反重力号按额度池预定：面板、下单传池键（号名#gemini、号名#other）
+from core.instance import base_account, DATA, EAT, PAID, five_in_week, NO_RESERVE, owns, OWNERS, SELF_ADD
 from ledger.users import Who
 from accounts.routes import probe_account
 from core.files import children
 from core.push import PROJECTS_DIR, WatchRound, WatchState, watch_step
-from core.quota import can_pay, estimate_tables, estimated, quota, room_for
+from core.quota import account_quota, can_pay, estimate_tables, estimated, quota, room_for
 from core.runtime import HERE, WATCH_SLOW_SECS, config
 from core.side import recent_since, session_titles
 from core.tabs import tabs
 from core.web import Json, full_only, hidden_from, who
 
 router = APIRouter()   # server.py 在原来这批接口的位置 include_router，注册顺序和拆之前一样
+_screen_report_slots = asyncio.Semaphore(2)   # 上报忙时让浏览器稍后重试，不堆积线程任务
 
 
 def adopt_new():
@@ -88,6 +92,18 @@ class ReserveBody(BaseModel):
 
 def reserve_ctx(me: Who, account: str, book: bool = False) -> tuple[float, dict, float, float]:
     """预定面板和下单共用的前置检查；book 为真是下单。"""
+    if agy_pool.is_pool(account):
+        # 反重力号的额度池：号能不能用照原生号的规矩，开关别人预定按号名；读数之后的消耗只算归这个池的模型（reserve.spent_since）
+        agy_pool.check_access(me, account)
+        base = agy_pool.base_of(account)
+        if not me.name:
+            raise HTTPException(401, "请登录后预定")
+        if base in users.reserve_closed and not owns(me.name, base) and (book or not me.admin):
+            raise HTTPException(403, f"{base} 暂不接受预定")
+        now = time.time()
+        snap = account_quota(account, now)
+        est5, estW = estimated(account, snap, now)
+        return now, snap, est5, estW
     account = base_account(account)
     if account not in runtime.ACCOUNTS or account in runtime.BANNED:
         raise HTTPException(400, f"{account} 当前不可用，无法预定")
@@ -121,15 +137,18 @@ def reserve_plan(account: str, me: Who = Depends(who)):
         p = reserve.plan(account, snap, me.name, now, est5, estW)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {**p, "account": account, "charge": account in PAID, "price": rates.price_of(account),   # 收钱时乘的比例（GPT 号再打折）
+    base, pool = agy_pool.split(account)   # 反重力号的池：号主、收不收钱、开关、折扣都按号名
+    return {**p, "account": account, "charge": base in PAID, "price": rates.price_of(account),   # 收钱时乘的比例（GPT 号再打折）
+            **({"pool": pool, "base": base, "title": agy_pool.title(account)} if pool else {}),
             "mine": reserve.mine_list(account, me.name, now),
             # 这个号上所有人的每一批谁都看得到（血条上照旧看不出有人预定，点进面板才看详情）；
             # 别人的单只有查看器账号能逐批撤销（/api/admin/reserve/cancel），canCancel 告诉前端放不放撤销按钮
             "all": reserve.mine_list(account, None, now), "canCancel": bool(me.admin),
             # owner：看的人是这个号的号主，面板上有「接受别人预定」的开关（closed 是关着），「我的预定」每一批能自己撤销（/api/reserve/cancel）
-            "owner": owns(me.name, account), "closed": account in users.reserve_closed,
-            # ownerPromo：号主才给，这个号现在收原价的几成（号主自己定的折扣，reserve.owner_factor），面板上拖进度条改
-            "ownerPromo": reserve.owner_factor(account, now) if owns(me.name, account) else None,
+            "owner": owns(me.name, base), "closed": base in users.reserve_closed,
+            # ownerPromo：号主才给，这个号现在收原价的几成（号主自己定的折扣，reserve.owner_factor），面板上拖进度条改；
+            # 反重力号的池按池键给，两个池各定各的
+            "ownerPromo": reserve.owner_factor(account, now) if owns(me.name, base) else None,
             "keeper": reserve.keeper_status(now), "estimated": {"five": est5, "week": estW}}
 
 
@@ -153,13 +172,13 @@ def _make_reservation(body: ReserveBody, me: Who):
     def check_money(cost: float):
         cost *= rates.price_of(body.account)   # 预定按单价算出的点数，收钱时和花费一样打折（账本里也这样算）
         # 号主订自己的号不看余额：付的钱马上又记进他的号上收入（users.earnings）
-        if cost > 0 and users.MULTI and not owns(me.name, body.account):
+        if cost > 0 and users.MULTI and not owns(me.name, agy_pool.base_of(body.account)):
             bal = users.ledger(me.name, users.all_sessions_snapshot())["balance"]   # 下单扣钱，现清点（同 my_ledger）
-            if bal - cost < users.OVERDRAFT:
+            if bal - cost < users.overdraft_of(me.name):
                 raise ValueError(f"余额不够：这一批要 {cost * reserve.FEN:.1f} 分，余额只有 {bal * reserve.FEN:.1f} 分")
     try:
         b = reserve.book(body.account, snap, me.name, now, body.five, body.week, body.front, est5, estW,
-                         body.account in PAID, check_money, body.weeks)
+                         agy_pool.base_of(body.account) in PAID, check_money, body.weeks)
     except ValueError as e:
         raise HTTPException(400, str(e))
     users.forget_balance(me.name)
@@ -260,7 +279,7 @@ def cancel_own_reservation(body: CancelBody, me: Who = Depends(who)):
         b = next((x for x in reserve.batches if x["id"] == body.id), None)
     if not b:
         raise HTTPException(400, "该批预定不存在，可能已被撤销")
-    if b["user"] != me.name or not owns(me.name, b["account"]):
+    if b["user"] != me.name or not owns(me.name, agy_pool.base_of(b["account"])):
         raise HTTPException(403, "仅可撤销您在自己账号上的预定")
     return do_cancel(body.id, me)
 
@@ -273,7 +292,8 @@ class OpenBody(BaseModel):
 def set_reserve_open(account: str, body: OpenBody, me: Who = Depends(who)):
     """号主开关别人在这个号上下新的预定（users.set_reserve_open）。只回开关现在的状态，不连带算面板：
     额度没查到时面板算不出来，开关却已经存下了，不能报成没改成。"""
-    if account not in runtime.ACCOUNTS:
+    account = agy_pool.base_of(account)   # 反重力号的池按号名开关（池只是同一个号的两份额度）
+    if account not in runtime.ACCOUNTS and not agy_pool.native(account):
         raise HTTPException(400, f"账号 {account} 不存在")
     account = base_account(account)
     users.set_reserve_open(me, account, body.open)
@@ -288,12 +308,15 @@ class PromoBody(BaseModel):
 @router.post("/api/reserve/{account}/promo", dependencies=[Depends(full_only)])
 def set_owner_promo(account: str, body: PromoBody, me: Who = Depends(who)):
     """号主定自己名下的号从现在起收原价的几成（reserve.set_owner_promo）：只管以后的调用，以前的账不动。
-    只有号主自己能定，查看器账号也不能替别人定。只回现在的折扣。"""
-    if account not in runtime.ACCOUNTS:
-        raise HTTPException(400, f"账号 {account} 不存在")
-    account = base_account(account)
-    if not owns(me.name, account):
-        raise HTTPException(403, f"仅 {account} 的号主可设置折扣")
+    只有号主自己能定，查看器账号也不能替别人定。只回现在的折扣。
+    反重力号的两个额度池各定各的（池键「号#gemini」「号#other」），号主按号名核对。"""
+    base = agy_pool.base_of(account)
+    if base not in runtime.ACCOUNTS and not agy_pool.native(base):
+        raise HTTPException(400, f"账号 {base} 不存在")
+    account = account if agy_pool.is_pool(account) and agy_pool.native(base) else base_account(base)
+    base = agy_pool.base_of(account)
+    if not owns(me.name, base):
+        raise HTTPException(403, f"仅 {base} 的号主可设置折扣")
     if not 0 <= body.factor <= 1:
         raise HTTPException(400, "折扣须在原价的 0%～100% 之间")
     f, now = round(body.factor, 2), time.time()
@@ -313,7 +336,7 @@ def do_cancel(batch_id: str, me: Who) -> dict:
     except ValueError as e:
         raise HTTPException(400, str(e))
     users.forget_balance(b["user"])
-    users.forget_balance((users.OWNERS.get(b["account"]) or (None,))[0])   # 退的钱也从号主的号上收入里减掉
+    users.forget_balance((users.OWNERS.get(agy_pool.base_of(b["account"])) or (None,))[0])   # 退的钱也从号主的号上收入里减掉
     refund = b["cancel"]["refund"] * rates.price_of(b["account"])
     print(f"预定：{me.name} 撤销了 {b['user']} 在 {b['account']} 上的一批预定 {b['id']}，"
           f"下单 {b['points']:.4f} 点、退回 {b['cancel']['refund']:.4f} 点（收钱时乘 {rates.price_of(b['account'])}）", flush=True)
@@ -338,9 +361,14 @@ def get_me(me: Who = Depends(who)):
     # devices：这个实例有没有「设备」页（开了 ssh 门卫、对话模式），登录了才给入口。personas：「人设卡」页，对话模式就有（游客也能看、能选公开的）
     # todos：侧边栏的「待办」入口（todos.py），对话模式、登录了才有（待办按网页账号存，游客没有）
     # screenClock：浏览器记屏幕时间、报给 /api/screen/report（screenclock.py），登录了才记；旧后端不给，前端就什么都不装
+    # eat：这个实例开了「吃什么」（instance.json 的 eat），登录了才给；账号页的开关、侧边栏那一行入口、斜杠指令 /吃什么 都看它，旧后端不给就都没有。
+    # eatCli：/吃什么 交给 AI 的说明里写的 cceat 完整路径（和别的 cc* 命令一样在代码目录里）
+    # selfAdd：这个实例开放了自助加号（instance.json 的 self_add，accounts/selfadd.py），登录了才给；账号页「名下」的「＋ 添加号」看它，旧后端不给就没有
+    eat_on = bool(EAT and EAT.get("dir")) and bool(me.name)
     return {**users.me_info(me), "devices": devices.ENABLED and not config.readonly and bool(me.name),
             "personas": not config.readonly, "todos": not config.readonly and bool(me.name),
-            "screenClock": bool(me.name)}
+            "screenClock": bool(me.name), "diagnostics": 1 if me.name else 0, "eat": eat_on,
+            "selfAdd": bool(SELF_ADD) and not config.readonly and bool(me.name), **({"eatCli": str(HERE / "cceat")} if eat_on else {})}
 
 
 # ---------- 头像（见 users.set_avatar、js/avatar.js）：只有本人取得到、换得了自己的 ----------
@@ -386,6 +414,32 @@ def login(body: Cred, response: Response):
     return with_login(response, token, users.identify(token))
 
 
+@router.get("/api/outer-gate")
+def outer_gate(request: Request):
+    """反向代理外层基础认证的第二道核对：外层 nginx 先比对共用口令，不匹配时经 auth_request 转来这里，
+    用查看器自己的网页账号密码核对（users.outer_ok）。认得回 204，认不得回 401。反向代理侧与 auth_basic 配成 satisfy any 时质询头由 auth_basic 发出，
+    这里不带；nginx 给了 X-Gate-Realm（单用 auth_request、没有 auth_basic 时）才带上这个 realm 的质询头。
+    带了账号密码却对不上的另加 X-Gate: deny，nginx 记进访问日志，fail2ban 按它封 IP；没带账号密码（浏览器第一次来）不算输错"""
+    kind, _, raw = (request.headers.get("authorization") or "").partition(" ")
+    if kind.lower() == "basic" and raw.strip():
+        try:
+            pair = base64.b64decode(raw.strip(), validate=True)
+        except (binascii.Error, ValueError):
+            pair = b""
+        try:
+            text = pair.decode()   # 现在的浏览器按 UTF-8 发中文用户名
+        except UnicodeDecodeError:
+            text = pair.decode("latin-1")
+        name, sep, password = text.partition(":")
+        if sep and users.outer_ok(name, password):
+            return Response(status_code=204)
+        denied = {"X-Gate": "deny"}
+    else:
+        denied = {}
+    realm = (request.headers.get("x-gate-realm") or "").replace('"', "")
+    return Response(status_code=401, headers={**({"WWW-Authenticate": f'Basic realm="{realm}"'} if realm else {}), **denied})
+
+
 @router.post("/api/logout")
 def logout(request: Request, response: Response):
     users.logout(request.cookies.get(users.COOKIE))
@@ -404,6 +458,17 @@ def change_password(body: PasswordBody, request: Request, response: Response):
     me = who(request)
     token = users.change_password(me, body.old, body.new)
     return with_login(response, token, me)
+
+
+class DisplayBody(BaseModel):
+    display: str
+    name: str | None = None   # 替谁改（注册名），不给是自己；替别人改只有查看器账号
+
+
+@router.post("/api/display-name")
+def set_display_name(body: DisplayBody, me: Who = Depends(who)):
+    """改名：只改界面上显示的名字（users.set_display），注册名照旧是主键、照样能登录。交回改好的名字和整张对照表"""
+    return {"display": users.set_display(me, body.name, body.display), "names": users.display_map()}
 
 
 @router.get("/api/users")
@@ -480,21 +545,48 @@ async def screen_report(request: Request, me: Who = Depends(who)):
     记到登录的人名下，批次里不带人名，替不了别人报；标签页只换成这个人看得到的会话。读写盘在线程里做，事件循环不等"""
     if not me.name:
         raise HTTPException(401, "请登录后再记屏幕时间")
-    raw = await request.body()
-    if len(raw) > screenclock.MAX_BODY:
-        raise HTTPException(413, "屏幕时间：一次报的太多了")
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        raise HTTPException(400, "屏幕时间：报上来的不是 JSON")
+    if _screen_report_slots.locked():
+        raise HTTPException(503, "记录上报繁忙，请稍后补传", headers={"Retry-After": "5"})
 
     def sid_of(tid):
         tab = tabs.get(tid)
         return tab.sid if tab and users.can_see(me, tab.sid) else None
-    try:
-        return await asyncio.to_thread(screenclock.receive, me.name, body, sid_of)
-    except ValueError as e:
-        raise HTTPException(400, f"屏幕时间：{e}")
+    def receive(raw):
+        body = json.loads(raw)
+        if not isinstance(body, dict) or not isinstance(body.get("batches", []), list):
+            raise ValueError("批次格式不对")
+        batches = body.get("batches", [])
+        if len(batches) > screenclock.MAX_BATCHES:
+            raise ValueError("一次上报的批次太多")
+        diag = [b for b in batches if isinstance(b, dict) and b.get("diag") == 1]
+        normal = [b for b in batches if not (isinstance(b, dict) and b.get("diag") == 1)]
+        # 诊断不经过屏幕时间解析、首次实测标记或统计缓存，也不受14天窗口限制。
+        out = diagnostics.receive(me.name, diag) if diag else {"ok": [], "bad": []}
+        if normal or body.get("lost"):
+            old = screenclock.receive(me.name, {**body, "batches": normal}, sid_of)
+            for k in ("ok", "bad"):
+                out[k].extend(old[k])
+        return out
+    async with _screen_report_slots:
+        raw = bytearray()
+        try:
+            # 请求体限长、限时；JSON校验、序列化与写盘都在工作线程内。
+            async with asyncio.timeout(15):
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > screenclock.MAX_BODY:
+                        raise HTTPException(413, "记录上报过大，请分批补传")
+                    raw.extend(chunk)
+            job = asyncio.create_task(asyncio.to_thread(receive, raw))
+            try:
+                return await asyncio.shield(job)
+            except asyncio.CancelledError:
+                # 客户端走了也等这笔写完再归还名额，不能让取消请求绕过并发上限。
+                await job
+                raise
+        except TimeoutError:
+            raise HTTPException(408, "记录上报超时，请稍后补传")
+        except ValueError:
+            raise HTTPException(400, "记录上报格式不正确，原件应保留")
 
 
 @router.get("/api/screen-time")
@@ -641,6 +733,12 @@ def admin_revoke_plan(body: PlanIdBody, me: Who = Depends(who)):
     return users.revoke_plan(me, body.id)
 
 
+@router.post("/api/admin/grant-plan/stop")
+def admin_stop_plan(body: PlanIdBody, me: Who = Depends(who)):
+    """终止额度计划：已经发了的几期保留，余下的不再发（users.stop_plan）。"""
+    return users.stop_plan(me, body.id)
+
+
 @router.post("/api/admin/password")
 def admin_password(body: Cred, me: Who = Depends(who)):
     """给忘了密码的人重设一个；这个人在所有设备上的登录都失效。"""
@@ -659,3 +757,15 @@ def admin_newuser(body: NewUserBody, me: Who = Depends(who)):
     已经建好的独立环境、已有的会话都不动；改成只用独立环境时他还没有独立环境，下次打开网页会自动建。"""
     users.set_new(me, body.name, body.on)
     return {"ok": True, "newUser": users.is_new(body.name)}
+
+
+class OverdraftBody(BaseModel):
+    name: str
+    value: float | None = None   # 点；不给（None）就是回到大家默认的线
+
+
+@router.post("/api/admin/overdraft")
+def admin_overdraft(body: OverdraftBody, me: Who = Depends(who)):
+    """查看器账号给某人单独设透支线（users.set_overdraft）：他的余额降到这条线就不能再用限量号。"""
+    users.set_overdraft(me, body.name, body.value)
+    return {"ok": True, "overdraft": users.overdraft_of(body.name)}

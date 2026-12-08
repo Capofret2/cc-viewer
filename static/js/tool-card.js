@@ -9,7 +9,51 @@ export const TOOL_HEAD = {
   Grep: i => `${i.pattern}  ${i.path || ''}`, Glob: i => i.pattern,
   WebFetch: i => i.url, WebSearch: i => i.query, ToolSearch: i => i.query,
   Agent: i => i.description, Task: i => i.description, Skill: i => i.skill,
+  // 反重力（agy）自己那套工具里，换不成 Claude 同类的那几个（换得成的见下面的 asClaude）
+  manage_task: i => [i.Action, i.TaskId].filter(Boolean).join(' '), manage_subagents: i => i.Action,
+  schedule: i => i.Prompt, send_message: i => i.Message, enter_plan_mode: i => i.reason,
+  ask_question: i => (i.questions || []).map(q => q.question).join('；'),
 };
+
+// 反重力的工具名和参数跟 Claude Code 不一样（run_command 的 CommandLine、read_file 的 Path……），认不出就只剩一个工具名、点开什么都没有。
+// 换得成 Claude 同类的就换过去，图标、头上那句、卡片里画什么、收成一行时的动词都照同类走；卡片上写的名字还是原名。
+// agy 交给查看器的参数是精简过的（write_file、edit_file 只有路径，没有内容），没有的就不画
+const num = v => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : null);
+const AGY_AS = {
+  run_command: i => ['Bash', { command: i.CommandLine, description: i.toolSummary }],
+  read_file: i => {
+    const a = num(i.StartLine), b = num(i.EndLine);
+    return ['Read', { file_path: i.Path, ...(a != null ? { offset: a } : {}), ...(a != null && b != null && b >= a ? { limit: b - a + 1 } : {}) }];
+  },
+  write_file: i => ['Write', { file_path: i.Path, ...(typeof i.Content === 'string' ? { content: i.Content } : {}) }],
+  edit_file: i => (Array.isArray(i.Edits)
+    ? ['MultiEdit', { file_path: i.Path, edits: i.Edits.map(e => ({ old_string: e.Target, new_string: e.Replacement })) }]
+    : ['Edit', { file_path: i.Path, ...(typeof i.Target === 'string' ? { old_string: i.Target, new_string: i.Replacement ?? '' } : {}) }]),
+  search_web: i => ['WebSearch', { query: i.query, ...(i.domain ? { domain: i.domain } : {}) }],
+  update_steps: i => ['TodoWrite', { todos: (i.steps || []).map(s => ({ content: s.title, status: s.status === 'done' ? 'completed' : s.status })) }],
+  invoke_subagent: i => {
+    const subs = Array.isArray(i.subagents) ? i.subagents : [i];
+    const prompt = subs.map(s => s.Prompt).filter(Boolean).join('\n\n---\n\n');
+    return ['Agent', { description: subs.map(s => s.Role || s.TypeName).filter(Boolean).join('、'), ...(prompt ? { prompt } : {}) }];
+  },
+};
+const asCache = new WeakMap();
+// 一个工具条目按 Claude 同类看：{ name, input }；不用换的原样给。条目冻结不变，算过的按条目记住
+export function asClaude(item) {
+  if (asCache.has(item)) return asCache.get(item);
+  const to = AGY_AS[item.name];
+  let v = { name: item.name, input: item.input || {} };
+  if (to) {
+    try {
+      const [name, input] = to(item.input || {});
+      v = { name, input: Object.fromEntries(Object.entries(input).filter(([, x]) => x !== undefined && x !== null)) };   // 没给的项不留空键
+    } catch { /* 参数长得不对就照原样 */ }
+  }
+  asCache.set(item, v);
+  return v;
+}
+// 反重力的工具调用编号：「<会话编号>_<步号>」（agy_print.tool_id）
+const isAgy = item => /^[0-9a-f-]{36}_\d+$/.test(item?.id || '');
 
 const DiffView = {
   props: ['before', 'after'],
@@ -64,14 +108,14 @@ const PEEK_EDGE = 8;   // 点开的卡片离对话区底边至少留这么多
 const deltaCache = new WeakMap();
 function deltaOf(item) {
   if (deltaCache.has(item)) return deltaCache.get(item);
-  const value = countDelta(item, item.input || {});
+  const v = asClaude(item), value = countDelta(v, v.input);
   deltaCache.set(item, value);
   return value;
 }
 function countDelta(item, input) {
   const count = s => (s ? s.replace(/\n$/, '').split('\n').length : 0);
-  if (item.name === 'Write') return { add: count(input.content) };
-  const edits = item.name === 'Edit' ? [input] : item.name === 'MultiEdit' ? input.edits || [] : [];
+  if (item.name === 'Write') return typeof input.content === 'string' ? { add: count(input.content) } : null;   // 没给内容的（agy）不写「+0」
+  const edits = item.name === 'Edit' ? ('old_string' in input ? [input] : []) : item.name === 'MultiEdit' ? input.edits || [] : [];
   if (!edits.length) return null;
   let add = 0, del = 0;
   for (const e of edits) {
@@ -188,14 +232,14 @@ export const ToolCard = {
     onMenu(e) {
       const i = this.input, items = [];
       const path = i.file_path || i.notebook_path || i.path;
-      if (i.command) items.push({ label: '复制命令', run: () => this.menu.copy(i.command, '命令') });
-      if (path) items.push({ label: '复制文件路径', run: () => this.menu.copy(path, '路径') });
+      if (i.command) items.push({ icon: 'terminal', label: '复制命令', run: () => this.menu.copy(i.command, '命令') });
+      if (path) items.push({ icon: 'folder', label: '复制文件路径', run: () => this.menu.copy(path, '路径') });
       if (this.result?.text) {
-        items.push({ label: this.result.error ? '复制错误信息' : '复制结果',
+        items.push({ icon: this.result.error ? 'alert' : 'lines', label: this.result.error ? '复制错误信息' : '复制结果',
                      hint: `${this.result.text.split('\n').length} 行`,
                      run: () => this.menu.copy(this.result.text, '结果') });
       }
-      items.push({ label: '复制输入参数', hint: 'JSON', run: () => this.menu.copy(this.json, '参数') });
+      items.push({ icon: 'braces', label: '复制输入参数', hint: 'JSON', run: () => this.menu.copy(this.json, '参数') });
       this.menu.open(e, items);
     },
   },
@@ -203,11 +247,26 @@ export const ToolCard = {
     // 电脑上右键；手机上安卓长按、iPhone 和 iPad 双击（menu.js 的 on）
     menuEvents() { return this.menu ? this.menu.on(this.onMenu) : {}; },
     showResult() { return this.resultOpen ?? !!this.result?.error; },
-    input() { return this.item.input || {}; },
-    icon() { return TOOL_ICON[this.item.name] || ICON_OTHER; },
-    head() { return (TOOL_HEAD[this.item.name] || (() => ''))(this.input); },
+    // as：按 Claude 同类看的名字和参数（反重力的工具换过去，见 asClaude）；kind 是同类的名字，卡片上照旧写 item.name
+    as() { return asClaude(this.item); },
+    kind() { return this.as.name; },
+    input() { return this.as.input; },
+    icon() { return TOOL_ICON[this.kind] || ICON_OTHER; },
+    head() { return (TOOL_HEAD[this.kind] || (() => ''))(this.input) || ''; },
+    // 原始参数不能因适配时没识别出字段而藏掉；agy 单参数（常见的是路径）也在展开后显示。
+    showJson() {
+      const n = Object.keys(this.item.input || {}).length;
+      return n > 1 || (n === 1 && (isAgy(this.item) || !TOOL_HEAD[this.kind]));
+    },
+    // 空记录不画空结果框，也不把未记录正文误说成工具实际没有输出。
+    noOutput() {
+      const r = this.result;
+      if (!r || r.text || r.images) return '';
+      if (r.error) return '出错了，没有错误信息';
+      return isAgy(this.item) ? '这条调用记录没有结果正文' : '没有输出';
+    },
     status() { return !this.result ? 'wait' : this.result.error ? 'err' : 'ok'; },
-    json() { return JSON.stringify(this.input, null, 2); },
+    json() { return JSON.stringify(this.item.input || {}, null, 2); },   // 原样的参数（反重力的也写原名原参数）
     // Read 读了几行，不用展开就能看到；只读了一部分时带上文件总行数
     lines() {
       const l = this.result?.lines;
@@ -216,7 +275,7 @@ export const ToolCard = {
     },
     // Bash 右边写这条命令跑了多久：工具调用的时间到结果写回记录的时间，不到 10 秒不写
     spent() {
-      if (this.item.name !== 'Bash' || !this.item.ts || !this.result?.ts) return '';
+      if (this.kind !== 'Bash' || !this.item.ts || !this.result?.ts) return '';
       const ms = new Date(this.result.ts) - new Date(this.item.ts);
       return ms >= SPENT_MIN ? spentText(ms) : '';
     },
@@ -226,7 +285,7 @@ export const ToolCard = {
   // 细条用 details 只是为了 summary 的读屏和键盘语义，展开由 onSummary 接管，details 自己永远不开；
   // 眼睛在最右边，和点那一行一样
   template: `
-    <div class="tool-wrap" :class="[status, { open, sinking, bash: item.name === 'Bash' }]" v-on="menuEvents">
+    <div class="tool-wrap" :class="[status, { open, sinking, bash: kind === 'Bash' }]" v-on="menuEvents">
       <button type="button" class="peek-btn" aria-label="展开" @click.prevent.stop="toggle">
         <svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>
       </button>
@@ -236,15 +295,20 @@ export const ToolCard = {
       </details>
       <!-- 点开后细条下面的圆角卡片，落在页面里占位 -->
       <div v-if="open" ref="slimCard" class="slim-card" :class="status">
-        <pre v-if="item.name === 'Bash'"><code>{{ input.command }}</code></pre>
-        <diff-view v-else-if="item.name === 'Edit'" :before="input.old_string" :after="input.new_string"></diff-view>
-        <diff-view v-else-if="item.name === 'Write'" before="" :after="input.content"></diff-view>
+        <pre v-if="kind === 'Bash'"><code>{{ input.command }}</code></pre>
+        <diff-view v-else-if="kind === 'Edit' && 'old_string' in input" :before="input.old_string" :after="input.new_string"></diff-view>
+        <template v-else-if="kind === 'MultiEdit' && input.edits?.length">
+          <diff-view v-for="(e, k) in input.edits" :key="k" :before="e.old_string" :after="e.new_string"></diff-view>
+        </template>
+        <diff-view v-else-if="kind === 'Write' && typeof input.content === 'string'" before="" :after="input.content"></diff-view>
         <div v-else-if="input.prompt && !input.url" class="md" v-md="input.prompt"></div>
-        <ul v-else-if="item.name === 'TodoWrite'" class="todos">
+        <div v-else-if="typeof input.plan === 'string' && input.plan" class="md" v-md="input.plan"></div>
+        <ul v-else-if="kind === 'TodoWrite'" class="todos">
           <li v-for="t in input.todos" :class="t.status">{{ t.content }}</li>
         </ul>
-        <pre v-else-if="Object.keys(input).length > 1"><code>{{ json }}</code></pre>
-        <details v-if="result" class="result" :open="showResult" @toggle="onResultToggle">
+        <pre v-else-if="showJson"><code>{{ json }}</code></pre>
+        <small v-if="noOutput" class="res-none">{{ noOutput }}</small>
+        <details v-else-if="result" class="result" :open="showResult" @toggle="onResultToggle">
           <summary>{{ resultHead(result) }}</summary>
           <!-- 左边那道状态色竖条画在外面这层上：结果长了 pre 自己会滚，画在 pre 里会跟着内容滚走 -->
           <div v-if="result.text || !result.images" class="res-text"><pre>{{ result.text }}</pre></div>

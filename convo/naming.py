@@ -222,3 +222,15 @@ def nudge(sid: str, kind: str, title: str, ctx: int, said: int, tools: int, cmd:
         _save()
     now = f"现在的名字「{title}」是你以前起的，还合适就不用改。" if kind == "ai" else ""
     return NUDGE.format(now=now, cmd=cmd, width=MAX_WIDTH // 2)
+
+
+def nudge_unnamed(sid: str, kind: str, said: int, tools: int, cmd: str) -> str:
+    """反重力会话分叉不命中缓存（不做后台摘要起名）：聊过几句、调过工具却还没有任何名字（含待写）时提醒一次。"""
+    if broken or kind != "none" or said <= NUDGE_USER or tools <= NUDGE_TOOLS:
+        return ""
+    with _lock:
+        if sid in _state["nudged"] or sid in _state["pending"]:
+            return ""
+        _state["nudged"][sid] = time.time()
+        _save()
+    return NUDGE.format(now="", cmd=cmd, width=MAX_WIDTH // 2)

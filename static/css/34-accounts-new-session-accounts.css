@@ -8,6 +8,18 @@
 .fresh-acct.blocked, .fresh-acct.blocked:hover, .fresh-acct.blocked.on, .fresh-acct.blocked.on.out { border-color: var(--line); box-shadow: none; }
 .fresh-accts .acct-none { margin: 0; font-size: 13px; }
 .acct-pay-why { margin: 6px 9px 0; font-size: 12px; white-space: normal; }   /* 看板账号面板：选着的号此刻付不起 */
+/* AWS 号收成的那一行（app.js 的 awsFold）：最右边一格「全部 ⌄」展开所有 AWS 号，箭头转过来朝上。展开的各号号名不缩进 */
+.acct-group-open { display: inline-flex; align-items: center; gap: 2px; justify-self: end; padding: 2px 4px 2px 8px; border: none; border-radius: 999px;
+                   background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; transition: background-color 0.15s, color 0.15s; }
+.acct-group-open:hover { background: var(--fill); color: var(--text); }
+.acct-group-open svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+                       transition: transform 0.2s ease; }
+.acct-group-open.open svg { transform: rotate(180deg); }
+/* 账号卡片里「全部」不占查询那一列：它比「3m」宽一截，放在格子里会把整列撑宽。
+   浮在这一行右边，箭头右边和各行的查询时间右边对齐（行右内边距 12px，按钮自己右内边距 4px） */
+.acct-panel .acct-row.acct-group { position: relative; }
+.acct-panel .acct-row.acct-group > .acct-group-open { position: absolute; right: 8px; top: 50%; translate: 0 -50%; }
+.paid-mark.aws-count { color: #99009B; box-shadow: inset 0 0 0 1px #99009B; }
 /* 账号表只露选中的那行，表底下一行居中的「其他 N 个号 ⌄」往下展开，展开后箭头朝上、写「收起」。
    和输入框之间的留白由整段新会话页的底边距给（style.css 最后简洁模式那段的 .fresh），没有这一行时也留着 */
 .acct-more { display: flex; align-items: center; justify-content: center; gap: 4px; align-self: center; margin: 4px 0 0; padding: 6px 16px;

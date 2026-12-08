@@ -12,6 +12,10 @@ export const me = reactive({ loaded: false, error: '', name: null, admin: false,
                              balance: null, granted: 0, unrated: 0, paid: [], paidSince: {}, promo: {}, autoPromo: {}, guestName: '游客',
                              owns: [],   // 自己是号主的号（旧服务器不给，就当没有）
                              devices: false, personas: false });
+// /api/me 还给 names：注册名 → 改过的名字（只列改过的）。旧服务器不给，就都显示注册名，也没有改名的入口
+
+// 界面上显示一个用户的名字：注册名是主键，接口、比对、存的都是它，只在画到界面上时换成本人改过的名字（users.set_display）
+export const dn = id => (id && me.names?.[id]) || id;
 
 // 网页密码（公网入口前面 nginx 要的账号密码，README「公网入口」）：10 分钟内输错 5 次封这个 IP 一小时。
 // 浏览器手上没有密码时，同时发出去的几个请求一起被拒、只弹一个密码框，输进去的密码被这几个请求一起拿去重发，输错一次就算好几次
@@ -36,12 +40,12 @@ function passAuth() {
 }
 
 // 出错时的说法要让人看得懂：连不上、回的不是 JSON（比如代理回了个错误网页）都翻成中文，带上状态码
-export const api = async (url, { method = 'GET', body } = {}) => {
+export const api = async (url, { method = 'GET', body, signal } = {}) => {
   await passAuth();
   let res;
   try {
     res = await fetch(url, {
-      method, body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+      method, signal, body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
     });
   } catch {
     throw Object.assign(new Error('无法连接服务器'), { status: 0 });
@@ -70,6 +74,39 @@ export function say(text, { err = false, ms } = {}) {
 }
 // 某个动作失败了：「什么失败了：为什么」
 export const fail = (what, e) => say(`${what}失败：${e?.message || e}`, { err: true });
+// 拆分发送的进度（Amazon Quick 这类号：上游一条消息限 64 KB，本机 quickproxy 把一次请求拆成几条依次发，进度当思考内容推下来，
+// 每段一行「〔分段 i/n〕已发出···· 收到 · 9.4 秒」，最后一段写「回复」，出错写「出错」；README「思考块」）。
+// 一个思考块里每一行都是这种（空行不算）才算进度，混着真思考的照旧是思考
+export const SPLIT_LINE = /^〔分段 (\d+)\/(\d+)〕(.*)$/;
+// 整段重写：quickproxy 接不上原来的上游会话、带着历史整段新开时，在进度最前面推一行「〔整段重写〕原因 · 约 120 KB」
+// （开新会话的第一次请求不推）。和分段进度一样不当思考画，挂到这一轮用户那句话上方写成黄字（tabs.js、item-row.js 的 splitNotes）
+export const REWRITE_LINE = /^〔整段重写〕(.*)$/;
+// 新开会话的探测那一轮（quickproxy 的 refusal.go）：「〔探测〕请它按约定运行一次 ls··· 通过 · 6.1 秒」，同样是进度
+export const PROBE_LINE = /^〔探测〕/;
+export const isSplitOnly = t => { const ls = (t || '').split('\n').filter(l => l.trim()); return ls.length > 0 && ls.every(l => SPLIT_LINE.test(l) || REWRITE_LINE.test(l) || PROBE_LINE.test(l)); };
+// 一次请求里的整段重写，一次一项（那一行后面的原文：原因 · 大小）
+export function rewriteNotes(parts) {
+  const out = [];
+  for (const p of parts || []) {
+    if (p.kind !== 'thinking' || !isSplitOnly(p.text)) continue;
+    for (const l of p.text.split('\n')) { const m = l.match(REWRITE_LINE); if (m) out.push(m[1].trim()); }
+  }
+  return out;
+}
+// 一次请求（请求气泡的 parts）里的拆分进度，一段一项：{ i, n, result（收到 / 回复 / 出错，没等到是空）, secs }
+export function splitProgress(parts) {
+  const out = [];
+  for (const p of parts || []) {
+    if (p.kind !== 'thinking' || !isSplitOnly(p.text)) continue;
+    for (const l of p.text.split('\n')) {
+      const m = l.match(SPLIT_LINE);
+      if (!m) continue;
+      const r = m[3].match(/(收到|回复|出错)(?: · ([\d.]+) 秒)?\s*$/);
+      out.push({ i: +m[1], n: +m[2], result: r?.[1] || '', secs: r?.[2] || '' });
+    }
+  }
+  return out;
+}
 
 // 手机上长按和轻点的分界（统一 200ms）：正文按住这么久弹菜单（menu.js 的 longTouch），
 // 会话区点一下收起全部界面（app.js）不再自己量时长，松手时以「这一下里菜单弹没弹过」为准，两件事只发生一件。
@@ -77,8 +114,9 @@ export const fail = (what, e) => say(`${what}失败：${e?.message || e}`, { err
 // 不是用户说的气泡：后端标了 auto（压缩摘要、CLI 塞的），或者分身、子会话的开场白（只能认这段固定的话，同 session.py 的 OPENER；旧后端没给它标 auto）
 const OPENER = /^【(?:分身|子会话)】你是从会话「[\s\S]*?」(?:分身|开)出来的[\s\S]*?你在那边决定交给这里做的事：/;
 // 从待办页开出的第一句（todos.js 的 todoNote，chat.js 的 deliver 拼上去）：前面那段说明是页面代写的，用户写了话才隔一道 ---。
+// 斜杠指令 /吃什么 换成的那段说明（eat.js 的 eatNote）同一个样子。
 // 只认这几段固定的开头，用户自己打的话不会被拆。返回 { note, said }，不是这种话返回 null
-const TODO_NOTE = /^(?:从待办页开出：(?:请)?接着做下面(?:这条|这几条)待办（|待办清单「[^」\n]*」（[^）\n]*）的文件不符合格式|帮我新建一份待办清单：先运行 cctodo guide)/;
+const TODO_NOTE = /^(?:从待办页开出：(?:请)?接着做下面(?:这条|这几条)待办（|待办清单「[^」\n]*」（[^）\n]*）的文件不符合格式|帮我新建一份待办清单：先运行 cctodo guide|【吃什么】用户想让你帮忙挑吃什么。)/;
 export function todoSplit(text) {
   if (!text || !TODO_NOTE.test(text)) return null;
   const i = text.indexOf('\n---\n');
@@ -173,14 +211,17 @@ export const shortModel = m => (m || '').replace(/^claude-/, '').replace(/-\d{8}
 // DeepSeek 空闲时段的调用，服务器给的模型名后面接着 @offpeak（按时段计价，见服务器 peak.py）。模型名里不写峰谷，
 // 气泡上的「峰」「谷」写在花费左边、悬停才显示（item-row.js 的 peakMark）
 export const OFFPEAK = '@offpeak';
-export function modelName(m) {
+export function modelName(m, { compactGpt = false } = {}) {
   const id = (m || '').replace(OFFPEAK, '').replace(/\[.*\]$/, '');
   if (!id || id === '<synthetic>') return 'Claude';
   const cap = s => s[0].toUpperCase() + s.slice(1);
-  let x = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+  // Amazon Quick 订阅的档位：上游只给 smart、fast 这样的档位名，不报具体是哪个 Claude，claude-quick-smart → Quick Smart
+  let x = id.match(/^claude-quick-([a-z]+)$/);
+  if (x) return `Quick ${cap(x[1])}`;
+  x = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   if (x) return `${cap(x[1])} ${x[2]}${x[3] ? '.' + x[3] : ''}`;
   x = id.match(/^gpt-(\d+(?:\.\d+)?)-([a-z]+)(-fast)?$/);
-  if (x) return `GPT-${x[1]} ${cap(x[2])}${x[3] ? ' 快速' : ''}`;
+  if (x) return compactGpt ? `${cap(x[2])} ${x[1]}${x[3] ? ' Fast' : ''}` : `GPT-${x[1]} ${cap(x[2])}${x[3] ? ' 快速' : ''}`;
   x = id.match(/^deepseek-([a-z0-9.-]+)$/);
   if (x) return `DeepSeek ${x[1].split('-').map(cap).join(' ')}`;
   x = id.match(/^glm-([0-9.]+)(?:-([a-z]+))?$/);   // 智谱：glm-5.3 → GLM-5.3，glm-5.3-flash → GLM-5.3 Flash
@@ -192,13 +233,14 @@ export function modelName(m) {
 // 模型是哪一家的：gpt、deepseek、glm（智谱）、gemini，其余都算 claude（同服务器 instance.model_family）。号只能用自家的模型
 export const modelFamily = m => (/^gpt-/.test(m || '') ? 'gpt' : /^deepseek-/.test(m || '') ? 'deepseek' : /^glm-/.test(m || '') ? 'glm'
   : /^gemini-/.test(m || '') ? 'gemini' : 'claude');
-// 气泡头部的模型名用什么样式：每家各只有一个推荐模型，就是各自的默认模型（chat.js 模型下拉的第一项、instance.GPT_MODELS 的第一个）。
-// Opus 5.5、Fable 5.2（最强的模型，贵但不是性价比低）、DeepSeek Flash（这家只接了它）、Gemini 4 Argon（用户要用的三个模型之一）照常写；GPT-6 Astra 加粗；
+// 气泡头部的模型名用什么样式：按模型编号标记推荐样式，不改变账号的默认模型。
+// Opus 5.5、Fable 5.2（最强的模型，贵但不是性价比低）、DeepSeek Flash（这家只接了它）、Gemini 4 Argon（用户要用的三个模型之一）、
+// Quick Smart（Amazon Quick 订阅的默认档位）照常写；GPT-6 Astra 和 GPT-6.2 Astra 加粗；
 // 其余的（含认不出的编号）都是不推荐的，黄色加粗；CLI 自己写的提示不是模型请求，不标
 export function modelTier(m) {
   const id = (m || '').replace(OFFPEAK, '').replace(/\[.*\]$/, '');
-  if (!id || id === '<synthetic>' || ['claude-opus-5-5', 'claude-fable-5-2', 'deepseek-flash', 'glm-5.3', 'gemini-4-argon'].includes(id)) return '';
-  return id === 'gpt-6-astra' ? 'model-gpt' : 'model-warn';
+  if (!id || id === '<synthetic>' || ['claude-opus-5-5', 'claude-fable-5-2', 'deepseek-flash', 'glm-5.4', 'gemini-4-argon', 'claude-quick-smart'].includes(id)) return '';
+  return ['gpt-6-astra', 'gpt-6.2-astra'].includes(id) ? 'model-gpt' : 'model-warn';
 }
 // 记录里的时间：当天的只写时分秒，不是当天的前面写上日期（不是今年的再加年份），不然旧会话看着像今天发生的
 const sameDay = (a, b) => a.toDateString() === b.toDateString();

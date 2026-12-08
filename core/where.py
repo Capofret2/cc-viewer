@@ -16,6 +16,7 @@ find 只查这两处。这个根目录从没清点过，或者没命中而索引
 calls.find_in 在 calls.py 里按模块里的名字调 find，换掉以后也走这里。状态栏脚本这类只导入 calls 的进程照旧用原来的找法。
 convo/chat.py 导入本模块（驱动要登记），查看器进程一起来就换上了。"""
 import contextlib
+import errno
 import re
 import threading
 import time
@@ -136,10 +137,124 @@ def find(sid: str, last_call: float | None = None) -> Path | None:
     return _path(rs, root, rel) if rel is not None else None
 
 
+DELTA = True   # 清点只收差别（_tree）；关掉就照旧每趟整份清点（新旧比对用，tests/check_where_delta.py）
+# 根目录（字符串, 运行身份）→ 最近一趟清点：(小助手给的号 [标识, 号], 路径列表, 大小和修改时间列表, (stats, subs, mains, listed))
+_trees: dict = {}
+_trees_lock = threading.Lock()
+
+
+def _parts(rs: str, stats: dict):
+    """一个根目录一趟清点到的文件 → calls.snapshot 里这个根目录的那几样：子代理清单（同 Snapshot.add）、主会话的编号索引和先后，写法照抄 calls.snapshot"""
+    subs = {}
+    for s in stats:
+        folder, name = s.rsplit("/", 1)
+        if folder.endswith("/subagents"):
+            subs.setdefault(folder[:-len("/subagents")], []).append(name)
+    base, mains, listed = rs.rstrip("/") + "/", {}, []
+    for s in stats:
+        rel = s[len(base):] if s.startswith(base) else ""
+        if rel.count("/") == 1 and rel.endswith(".jsonl"):   # 工作区/编号.jsonl，子代理的在更深一层
+            mains.setdefault(rel.rsplit("/", 1)[1][:-len(".jsonl")], rel)
+            listed.append(rel)
+    return subs, mains, listed
+
+
+def _apply(keys: list, vals: list, edit, chg):
+    """照小助手给的改法（hostfs_helper.tree_diff）把上一份的路径表、大小和修改时间表改成这一份的；对不上抛 ValueError"""
+    nk, nv, j = [], [], 0
+    for op, x in edit:
+        if op == "k":
+            if j + x > len(keys):
+                raise ValueError("沿用的比上一份还多")
+            nk += keys[j:j + x]
+            nv += vals[j:j + x]
+            j += x
+        elif op == "d":
+            j += x
+        elif op == "i":
+            for p, size, mtime in x:
+                nk.append(p)
+                nv.append([size, mtime])
+        else:
+            raise ValueError(f"认不出的改法：{op}")
+    if j != len(keys):
+        raise ValueError(f"改法只走到上一份的第 {j} 个，上一份有 {len(keys)} 个")
+    for n, size, mtime in chg:
+        nv[n] = [size, mtime]
+    return nk, nv
+
+
+def _tree(root):
+    """这个根目录的一趟清点 (stats, subs, mains, listed)，和 calls.snapshot 整份清点这个根目录得到的一样（各样的先后也一样）；清点不成抛 OSError。
+    小助手认 tree2 就带着上一份的号问，只收差别照着拼（_apply）：只是大小、修改时间变了的话 subs、mains、listed 直接沿用上一份
+    （清点交出去以后谁都不改它，几份清点共用没关系），有文件新出现、没了才照这一份重排（_parts）。
+    文件多时每趟整份回包可达数 MB，每次全量解析会持续占用全局锁。
+    几处同时清点同一个根目录不互相等：各自拿着出发时的那份去问、去拼，拼好的比记着的新才换上（小助手那边号对不上就整份给，结果照样对）"""
+    rs, run_as = str(root), getattr(root, "run_as", None)
+    key = (rs, run_as)
+    with _trees_lock:
+        last = _trees.get(key)
+    try:
+        r = hostfs.tree_delta(root, calls.TREE, last[0] if last is not None else None)
+    except OSError as e:
+        if e.errno == errno.ETIMEDOUT:
+            raise   # 等了 20 秒没回来：同整份清点没成，不再多等一趟
+        print(f"清点 {root} 只收差别没成，这一趟整份清点：{e}", flush=True)
+        r = None
+    if r is None:   # 不经小助手（同身份）、小助手不认：照旧整份清点
+        stats = hostfs.tree(root, calls.TREE)
+        return (stats, *_parts(rs, stats))
+    try:
+        if "full" in r:
+            stats = r["full"]
+            keys, vals = list(stats), list(stats.values())
+            parts = (stats, *_parts(rs, stats))
+        else:
+            _, keys0, vals0, parts0 = last   # 小助手只在号对得上时回差别，差别就是对着 last 的
+            edit, chg = r["edit"], r["set"]
+            if edit == [["k", len(keys0)]] or (not edit and not keys0):   # 文件一个没多、一个没少，只有大小、修改时间变了
+                keys, vals, stats = keys0, list(vals0), dict(parts0[0])
+                for n, size, mtime in chg:
+                    vals[n] = stats[keys[n]] = [size, mtime]
+                parts = (stats, *parts0[1:])
+            else:
+                keys, vals = _apply(keys0, vals0, edit, chg)
+                stats = dict(zip(keys, vals))
+                if len(stats) != len(keys):
+                    raise ValueError("拼出来有重复的路径")
+                parts = (stats, *_parts(rs, stats))
+    except (ValueError, TypeError, IndexError, KeyError) as e:
+        print(f"清点 {root} 收到的差别拼不上（{e!r}），这一趟整份清点", flush=True)
+        with _trees_lock:
+            _trees.pop(key, None)
+        stats = hostfs.tree(root, calls.TREE)
+        return (stats, *_parts(rs, stats))
+    with _trees_lock:
+        cur = _trees.get(key)
+        if cur is None or cur[0][0] != r["token"] or cur[0][1] < r["gen"]:
+            _trees[key] = ([r["token"], r["gen"]], keys, vals, parts)
+    return parts
+
+
 def snapshot(roots) -> "calls.Snapshot":
-    """calls.snapshot 照旧清点，清点成了的根目录顺带换上 find 的索引（清点本来就列了全部会话文件，不用 find 另外再列）"""
+    """清点（导入时换掉了 calls.snapshot），清点成了的根目录顺带换上 find 的索引（清点本来就列了全部会话文件，不用 find 另外再列）。
+    各根目录经 _tree 只收差别再拼，结果和 calls.snapshot 整份清点的一样（stats、subs、mains、listed 连先后都一样）；
+    同一个根目录列了两次这种少见的情形照旧整份清点（calls.snapshot 会把它清点两遍，拼的写法不照这个学）"""
     roots, t = list(roots), time.time()
-    snap = _snapshot(roots)
+    if not DELTA or len({str(r) for r in roots}) != len(roots):
+        snap = _snapshot(roots)
+    else:
+        snap = calls.Snapshot()
+        for root in roots:
+            try:
+                stats, subs, mains, listed = _tree(root)
+            except OSError as e:
+                print(f"清点 {root} 没成，那里的会话改成一个个查：{e}", flush=True)
+                continue
+            snap.stats.update(stats)
+            snap.subs.update(subs)
+            snap.mains[str(root)] = mains
+            snap.listed[str(root)] = listed
     for root in roots:
         if (mains := snap.mains.get(str(root))) is not None:
             _indexed(root, mains, t)

@@ -43,6 +43,33 @@
 .ask-card.sent .ask-no.chosen::before, .ask-card.sent .ask-no.chosen::after { background: #fff; }
 @media (prefers-reduced-motion: reduce) { .ask-act, .ask-btns button { transition: none; } }
 
+/* 选项卡片（markdown.js 的 optionCards，aws 号写的 <option>）：一项一行的淡灰底圆角小卡片，指上去底色深一档，字能选能复制；
+   右边两颗 30px 的圆按钮（item-row.js 的 onAsk）：下箭头放入输入框，平时灰色透明底，指上去白底主题色，点了（.done）闪一下主题色实心白箭头；
+   上箭头发送，和输入框的发送按钮一个样子（主题色实心、白箭头），指上去深一点，点了轻轻一缩。卡片右边留 12px，按钮不贴边。
+   新出现的那一行从下面浮上来淡入 */
+.md .md-opt { display: flex; align-items: center; gap: 12px; margin: 6px 0; padding: 6px 12px 6px 14px; border-radius: 10px;
+              background: var(--fill); user-select: text; -webkit-user-select: text;
+              animation: md-opt-in 0.22s ease both; transition: background-color 0.2s ease; }
+.md .md-opt:hover { background: var(--fill-hi); }
+.md-opt-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.md-opt-label, .md-opt-desc { display: block; }
+.md-opt-desc { font-size: 0.86em; color: var(--muted); }
+/* 选择题的问题（<decision question>）：卡片上方一行次要的灰字，跟着淡入 */
+.md .md-opt-q { display: block; margin: 0.6em 0 4px; color: var(--muted); animation: md-opt-in 0.22s ease both; }
+.md-opt-btns { flex: none; display: flex; gap: 6px; user-select: none; -webkit-user-select: none; }
+.md-opt-btn { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: none; border-radius: 50%; cursor: pointer;
+              transition: background-color 0.2s ease, color 0.2s ease, filter 0.2s ease; }
+.md-opt-put { background: transparent; color: var(--muted); }
+.md-opt-put:hover, .md-opt-put:focus-visible { background: var(--panel); color: var(--me-strong); }
+.md-opt-send { background: var(--me-strong); color: #fff; }
+.md-opt-send:hover, .md-opt-send:focus-visible { filter: brightness(0.9); }
+.md-opt-put.done { animation: md-opt-put 0.7s ease; }
+.md-opt-send.done { animation: md-opt-send 0.35s ease; }
+@keyframes md-opt-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes md-opt-put { 0%, 40% { background: var(--me-strong); color: #fff; } 100% { background: transparent; } }
+@keyframes md-opt-send { 40% { transform: scale(0.86); } 100% { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .md .md-opt, .md .md-opt-q, .md-opt-btn, .md-opt-btn.done { animation: none; transition: none; } }
+
 /* 示意图（markdown.js）：平时只露图，切到源码时只露源码；画不出来时写明原因、源码直接露出来，不给切 */
 .viz { position: relative; margin: 0.6em 0; }
 .viz:not(.src) > .pre-wrap, .viz.src > .viz-view { display: none; }
@@ -50,6 +77,10 @@
 .viz.bad > .viz-flip { display: none; }
 .viz.src .code-copy { right: 64px; }   /* 切换按钮还在右上角，复制按钮往左让 */
 .viz-view:empty { min-height: 48px; }   /* 还没画的先占个位，滚动时才有东西可「看到」 */
+/* 草稿里还没写完的示意图先写一行字占着（markdown.js 的 prepareDrawings）；画好的图淡入 */
+.viz-view.viz-wait { color: var(--muted); font-size: 13px; padding: 6px 0; }
+.viz-view.viz-in, .viz-view > :is(img, iframe, svg) { animation: fade-in 0.22s ease-out; }
+@media (prefers-reduced-motion: reduce) { .viz-view.viz-in, .viz-view > :is(img, iframe, svg) { animation: none; } }
 .viz.bad > .viz-view, .md .img-err { color: var(--err); font-size: 13px; }
 .viz.bad > .viz-view { margin-bottom: 6px; }
 /* 图大多照白纸画，深色模式下也垫白底，不然黑字黑线糊在深色气泡上。垫成一张白色大圆角卡片、四周留白：
@@ -86,6 +117,9 @@
 .result > summary::before, .result[open] > summary::before { content: none; }
 .slim-card.err .result > summary { color: var(--err); }
 .res-text { position: relative; margin-top: 4px; }
+/* 调用记录没有结果正文：用灰字说明，不画空结果框（tool-card.js 的 noOutput）。 */
+.slim-card .res-none { display: block; margin-top: 6px; color: var(--muted); }
+.slim-card.err .res-none { color: var(--err); }
 .res-text::before { content: ""; position: absolute; z-index: 1; left: 8px; top: 9px; bottom: 9px; width: 3px; border-radius: 999px;
                     background: var(--tone); }
 .res-text > pre { margin: 0; padding-left: 20px; }

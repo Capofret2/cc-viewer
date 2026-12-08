@@ -10,6 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from core import runtime, peak
 from ledger import users, reserve
+from accounts import agy_pool   # 反重力号的额度池（池键）
 from extapi import api_gateway
 from core.instance import REMOTE, base_account, DATA, FIVE_IN_WEEK, PAID, QUOTA_OF, plan_scale, week_scale, GPT, WEEK_ONLY, five_in_week, API, api_models, EXPIRES, owns
 from core.tabs import quota_log
@@ -131,8 +132,33 @@ def five_recent(account: str, cur: dict, now: float, rows=None) -> float | None:
 # 额度文件按 (inode, 修改时间, 大小) 缓存解析出的内容，没变的不再打开：写这些文件的（状态栏脚本、inbox、/usage 探测、keeper）
 # 都是先写临时文件再整个换上，内容一变 inode 和修改时间就跟着变。读不了、不是 JSON 的照旧跳过，也不缓存，下次再读
 _quota_files: dict[str, tuple[tuple, dict]] = {}   # 文件名 → ((inode, 修改时间 ns, 大小), 解析出的内容)
+_balance_files: dict[str, tuple[tuple, dict]] = {}   # API 号 → ((路径, inode, 修改时间 ns, 大小), 解析出的余额)
 _quota_log_win: list = [None, 0, {}]   # [挑的时候 quota_log 的最后一条（对象本身，认 is）, 条数, (号, 窗口) → 胜出的那条]
 _quota_cache_lock = threading.Lock()
+
+
+def _read_balances() -> dict[str, dict]:
+    """API 号的平台余额（usage_probe.save_balance 先写临时文件再换上）：同 _quota_reads 按 stat 缓存，挑号和查额度不再每次打开文件。"""
+    from accounts.usage_probe import BALANCE_DIR
+    out, keep = {}, {}
+    for a in API:
+        p = BALANCE_DIR / f"{a}.json"
+        try:
+            st = p.stat()
+            key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
+            hit = _balance_files.get(a)
+            bal = hit[1] if hit and hit[0] == key else json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(bal, dict):
+            keep[a] = (key, bal)
+            out[a] = dict(bal)
+        else:
+            out[a] = bal
+    with _quota_cache_lock:
+        _balance_files.clear()
+        _balance_files.update(keep)
+    return out
 
 
 def _quota_reads() -> list[tuple[str, dict]]:
@@ -179,6 +205,51 @@ def _quota_log_winners() -> dict:
     return win
 
 
+def account_quota(account: str, now: float | None = None) -> dict:
+    """发话只要一个号的额度，不顺带生成全站血条、API余额和高峰价。
+    读数仍走原目录缓存，保留文件内账号重定向、覆盖顺序和限额事件的原规则。"""
+    now = time.time() if now is None else now
+    if agy_pool.is_pool(account):   # 反重力号的额度池：读数在 antigravity/quota 里，换成同样的样子
+        return agy_pool.snap(account, now)
+    out = {}
+    for stem, snap in _quota_reads():
+        if (snap.get("account") or stem) != account:
+            continue
+        out = {k: {**snap[k], "ts": snap.get("ts")}
+               for k in LIMIT_KEYS.values() if isinstance(snap.get(k), dict)}
+        lanes = {k[len(LANE_PREFIX):]: {**v, "ts": snap.get("ts")}
+                 for k, v in snap.items() if k.startswith(LANE_PREFIX)
+                 and isinstance(v, dict) and v.get("used_percentage") is not None}
+        if lanes:
+            out["lanes"] = lanes
+        if isinstance(snap.get("lanes_gone"), list) and snap["lanes_gone"]:
+            out["lanesGone"] = list(snap["lanes_gone"])
+    for (acc, key), event in _quota_log_winners().items():
+        if acc != account:
+            continue
+        cur = out.get(key)
+        if not cur or (cur.get("ts") or 0) < event["ts"]:
+            out[key] = {"used_percentage": event["utilization"] * 100,
+                        "resets_at": event.get("resetsAt"), "ts": event["ts"]}
+    with history_lock:
+        read_history(now)
+        if out.get("five_hour"):
+            out["five_hour"] = {**out["five_hour"],
+                                "recent": five_recent(account, out["five_hour"], now)}
+        shares = lane_shares() if out.get("lanes") else {}
+    for lane, window in (out.get("lanes") or {}).items():
+        window["share"] = round(shares.get(lane, LANE_SHARE_GUESS), 4)
+    if account in WEEK_ONLY:
+        out.pop("five_hour", None)
+    for key in LIMIT_KEYS.values():
+        scale = plan_scale(account) if key == "five_hour" else week_scale(account)
+        if scale != 1 and (window := out.get(key)):
+            out[key] = {**window, "cap": 100 * scale,
+                        **{f: window[f] * scale for f in ("used_percentage", "recent")
+                           if window.get(f) is not None}}
+    return out
+
+
 def quota(limit: int = 50):
     """各号最新的 5 小时和本周额度，外加最近的限额事件记录（最新的在前）。
 
@@ -195,6 +266,9 @@ def quota(limit: int = 50):
         if lanes := {k[len(LANE_PREFIX):]: {**v, "ts": snap.get("ts")} for k, v in snap.items()
                      if k.startswith(LANE_PREFIX) and isinstance(v, dict) and v.get("used_percentage") is not None}:
             acc["lanes"] = lanes
+        # 这个号的 /usage 上根本没有的那几栏（usage_probe.lane_presence，比如 Pro 号的 Fable）：不给那个模型额度，lane_out 当成用完
+        if isinstance(snap.get("lanes_gone"), list) and snap["lanes_gone"]:
+            acc["lanesGone"] = list(snap["lanes_gone"])
     # 限额事件按时间先后，后来的盖掉先来的：每个（号、窗口）最后胜出的那条事先挑好（_quota_log_winners），按它们第一次出现的先后盖上去，
     # 和逐条盖的结果一模一样，连号、窗口在表里的先后都一样
     for (acc, key), e in _quota_log_winners().items():
@@ -235,11 +309,7 @@ def quota(limit: int = 50):
     # 不然用户看到的是一整周，实际到期以后就用不了了
     # API 号（DeepSeek）没有额度窗口：balances 是最近一次查到的平台余额（usage_probe.save_balance，号 → {total 元, available, ts…}），
     # peak 是此刻这个号上的调用按高峰还是空闲价算、到几点换（peak.py），账号面板上挂「高峰」「空闲半价」
-    from accounts.usage_probe import BALANCE_DIR
-    balances = {}
-    for a in API:
-        with contextlib.suppress(OSError, ValueError):
-            balances[a] = json.loads((BALANCE_DIR / f"{a}.json").read_text())
+    balances = _read_balances()
     return {"accounts": accounts, "log": quota_log[::-1][:limit], "fiveInWeek": FIVE_IN_WEEK,
             "fiveInWeekOf": {a: five_in_week(a) for a in (*GPT, *QUOTA_OF)}, "weekOnly": sorted(WEEK_ONLY), "expires": EXPIRES,
             "displayScaleOf": {a: float(g["display_scale"]) for a, g in GPT.items() if g.get("display_scale") is not None},
@@ -247,10 +317,59 @@ def quota(limit: int = 50):
                                            for a in API for m in [api_models(a)[0]] if peak.priced(m)}}
 
 
-limit_until: dict[str, float] = {}
-def cooling_until(account: str) -> float:
-    """这个号停到什么时候。"""
-    return limit_until.get(base_account(account), 0.0)
+limit_until: dict[str, float] = {}   # 号 → 上游报了限额以后停到什么时候（accounts.routes.cool 记）
+limit_hits: dict[str, float] = {}    # 号 → 上游上次报限额的时刻（同上），cooling_until 拿它判被拒以后窗口重置过没有
+WINDOW_SECS = {"five_hour": FIVE_SECS, "seven_day": 7 * 86400}   # 读数里两个窗口各多长：重置时刻往前推这么久就是窗口开始的时刻
+
+
+def refilled(snap: dict, hit: float, now: float) -> bool:
+    """上游在 hit 那一刻拒了这个号以后，它的限额窗口重置过、此刻读数也没有哪一栏用满：算回满了。snap 是 quota() 里这个号的那一份。
+    重置过认两种：读数里的重置时刻落在被拒之后、已经过了（重置以后还没有新读数）；读数的窗口是被拒之后才开始的（重置以后的新读数）。
+    读数只说还有一点余量不算：号被拒前后 /usage 仍可能显示 99%，光凭它放开会导致两个都被拒的号互相当成切号目标"""
+    reset = full = False
+    for key, span in WINDOW_SECS.items():
+        w = snap.get(key) or {}
+        at = w.get("resets_at")
+        if not at:
+            continue
+        if hit < at <= now or at - span > hit:
+            reset = True
+        if at > now and w.get("used_percentage") is not None and w["used_percentage"] >= (w.get("cap") or 100):
+            full = True
+    return reset and not full
+
+
+def cooling_until(account: str, now: float | None = None) -> float:
+    """这个号停到什么时候（上游报了限额，accounts.routes.cool），没停是 0；过了这个时刻就是不停了。
+    停着的时候号回满了（refilled）就当场放开、返回 0：上游没说停多久时一停就是半小时（LIMIT_AVOID），号在这半小时里重置了还当成用完，
+    停在它上面的会话会被误判为冷、自动切号也会跳过刚重置恢复的账号"""
+    account = base_account(account)
+    until = limit_until.get(account, 0.0)
+    now = time.time() if now is None else now
+    if until <= now or account not in limit_hits:
+        return until
+    snap = quota(limit=0)["accounts"].get(account) or {}
+    return 0.0 if refilled(snap, limit_hits[account], now) else until
+
+
+# 号用不了：额度看着充足的号遇到故障回不了话——封号、登录到期（「this login reached its time limit」）、没登录、欠费、代理断掉。
+# CLI 把这类回复标成 authentication_failed、billing_error，连不上的标成 server_error；读数还停在上一次查成功时的满额，挑号、预测拦截都看不出来，
+# 会话就一直留在它上面。和上游报限额（limit_until）分开记：限额等窗口重置就好，号坏了不会跟着窗口好起来，refilled 那套放开规则不适用。
+# accounts.routes.mark_broken 记，limit_block 拦（这个号上的请求不发、自动切号不挑它），route_rows 把它排到最后
+broken_marks: dict[str, tuple[float, float, str, str]] = {}   # 号 → (记下的时刻, 停到什么时候, 种类 auth/billing/network, 上游原文)
+probe_fails: dict[str, tuple[float, str]] = {}   # 号 → (最近一次查额度失败的时刻, 原因)：查成功就清掉；挂着时挑号把它排到最后（读数是旧的，不可信）
+
+
+def broken(account: str, now: float | None = None) -> str:
+    """这个号此刻是不是记成用不了：是就返回上游的原文（拦下说明里用），不是空串。过了时刻的当场清掉"""
+    account = base_account(account)
+    got = broken_marks.get(account)
+    if not got:
+        return ""
+    if got[1] <= (time.time() if now is None else now):
+        broken_marks.pop(account, None)
+        return ""
+    return got[3] or "上游拒绝了这次请求"
 
 
 # 单独限额的那几栏：/usage 里除了全模型的本周额度，还有只算某个模型的本周额度（「Current week (Fable)」，
@@ -267,15 +386,27 @@ def lane_of(model: str | None) -> str | None:
     return m[1].lower() if m else None
 
 
+def lane_gone(account: str, lane: str | None, snap: dict | None = None) -> bool:
+    """这个号的 /usage 上根本没有这一栏（quota() 的 lanesGone，usage_probe.lane_presence 认定的）：不给这个模型额度"""
+    if not lane:
+        return False
+    if snap is None:
+        snap = quota(limit=0)["accounts"].get(base_account(account)) or {}
+    return lane in (snap.get("lanesGone") or ())
+
+
 def lane_out(account: str, model: str | None, now: float, snap: dict | None = None) -> tuple[bool, float | None]:
     """这个号上这个模型单独那份本周额度是不是用完了：(用完没有, 几时重置，不知道是 None)。
-    读数里那一栏用满了、没过重置时刻算用完；上游刚按这一栏拒过（lane_until）也算，除非之后又有读数说没满（比如用了重置卡）"""
+    读数里那一栏用满了、没过重置时刻算用完；上游刚按这一栏拒过（lane_until）也算，除非之后又有读数说没满（比如用了重置卡）。
+    号的 /usage 上根本没有这一栏（lane_gone，例如 Pro 套餐不提供 Fable 栏）也算用完，没有重置时刻，等那一栏再出现"""
     lane = lane_of(model)
     if not lane:
         return False, None
     account = base_account(account)
     if snap is None:
         snap = quota(limit=0)["accounts"].get(account) or {}
+    if lane_gone(account, lane, snap):
+        return True, None
     w = (snap.get("lanes") or {}).get(lane) or {}
     at = w.get("resets_at") if (w.get("resets_at") or 0) > now else None
     full = w.get("used_percentage") is not None and w["used_percentage"] >= 100 and not (w.get("resets_at") and w["resets_at"] <= now)
@@ -285,14 +416,14 @@ def lane_out(account: str, model: str | None, now: float, snap: dict | None = No
 
 
 def can_pay(payer: str | None, account: str) -> bool:
-    """用绿的要付钱：限量号在多用户实例里要余额还没透支到 OVERDRAFT（和 users.paid_why 同一条线）。
+    """用绿的要付钱：限量号在多用户实例里要余额还没降到付钱的人的透支线（users.overdraft_of，和 users.paid_why 同一条线）。
     号主用自己的号不看余额：花的钱又流回他自己。"""
-    account = base_account(account)
+    account = agy_pool.base_of(base_account(account))   # 反重力号的池按号名看收不收钱、是不是号主
     if account in REMOTE and REMOTE[account].get('billing') == 'upstream':
         return payer is not None and payer == REMOTE[account].get('user')
     if account not in PAID or not users.MULTI or owns(payer, account):
         return True
-    return payer is not None and users.cached_balance(payer) > users.OVERDRAFT
+    return payer is not None and users.cached_balance(payer) > users.overdraft_of(payer)
 
 
 def live_uses() -> dict[str, dict]:
@@ -332,7 +463,10 @@ def estimate_tables(account: str, now: float | None = None) -> dict:
     """estimated 要读的各会话调用表，在拿预定的锁之前读好（reserve.tables_since）：要读会话记录，重启后冷读能有十几秒，
     以前在锁里读，看身份、看额度、事件循环里算花费全都等着这把锁。没有读数的号是空的（estimated 也用不上）。"""
     account, now = base_account(account), time.time() if now is None else now
-    snap = quota(limit=0)["accounts"].get(account) or {}
+    return _estimate_from_snapshot(account, now, account_quota(account, now))
+
+
+def _estimate_from_snapshot(account: str, now: float, snap: dict) -> dict:
     ts = [_since_of(w, now) for k in ("five_hour", "seven_day") if (w := snap.get(k))]
     return reserve.tables_since(account, min(ts)) if ts else {}
 
@@ -341,14 +475,16 @@ def room_for(payer: str | None, account: str, now: float, pay: bool | None = Non
              tables: dict | None = None) -> tuple[dict | None, dict]:
     # API用量与在途预算一起切换，预测必须拿到同一个时刻的快照。要读会话记录的那部分（estimate_tables）在拿锁之前读好，
     # 锁里只用内存里的数：调用的地方已经拿着这把锁（分预定、API 预算）时，由它们在拿锁之前读好交进来
+    base = base_account(account)
+    snap = account_quota(base, now)
     if tables is None:
-        tables = estimate_tables(account, now)
+        tables = _estimate_from_snapshot(base, now, snap)
     # 付不付得起钱（can_pay）要看余额，余额过了沿用时效（users.BAL_TTL）就要整本账重算，重启后冷算十几秒：也在拿锁之前算好。
     # 以前在锁里算（_heavy 见拿着这把锁就当场算），分预定一趟能拿着锁好几秒，看身份、看额度、新建会话的线程全等它
     if pay is None and not reserve._lock._is_owned():
         pay = can_pay(payer, account)
     with reserve._lock:
-        return _room_for(payer, account, now, pay, tables)
+        return _room_from_snapshot(payer, base, now, pay, tables, snap)
 
 
 def _room_for(payer: str | None, account: str, now: float, pay: bool | None = None,
@@ -356,7 +492,12 @@ def _room_for(payer: str | None, account: str, now: float, pay: bool | None = No
     """这个人此刻在这个号上还能用多少（reserve.split 拆好的几段，按读数加上之后的估算，别人的预定算用掉），和用到的读数。
     从没查到过这个号的额度是 None：不知道就没法预测（界面上这个号本来就写着「–」）。"""
     account = base_account(account)
-    snap = quota(limit=0)["accounts"].get(account) or {}
+    return _room_from_snapshot(payer, account, now, pay, tables, account_quota(account, now))
+
+
+def _room_from_snapshot(payer: str | None, account: str, now: float, pay: bool | None,
+                        tables: dict | None, snap: dict) -> tuple[dict | None, dict]:
+    # 一次检查使用同一份额度读数；预定和在途占用仍在原来的锁内现取。
     if not snap.get("five_hour") and not snap.get("seven_day"):
         return None, snap
     view = {k: dict(v) for k, v in snap.items() if isinstance(v, dict)}

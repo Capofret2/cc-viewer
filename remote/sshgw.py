@@ -21,6 +21,7 @@
 """
 import array
 import contextlib
+import ctypes
 import errno
 import hashlib
 import json
@@ -55,6 +56,21 @@ THROTTLE = Path(__file__).resolve().parent.parent / "gw_throttle.py"
 lock = threading.Lock()
 drivers = lambda: []   # noqa: E731  server 设成「现在所有的网页对话驱动」
 _sock: socket.socket | None = None
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+
+
+def _pidfd_open(pid: int) -> int:
+    """os.pidfd_open：部分 Python 3.12 发行版编译时未包含该符号，缺失时直接调内核同名的系统调用
+    （x86_64 上是 434，Linux 5.3 起有）。拿到的文件号在进程退出时变成可读，run_ssh 拿它和 ccssh 的连接一起 poll。"""
+    if hasattr(os, "pidfd_open"):
+        return os.pidfd_open(pid)
+    fd = _libc.syscall(434, ctypes.c_int(pid), ctypes.c_uint(0))
+    if fd < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return fd
 
 
 def say(fd: int, text: str):
@@ -146,9 +162,11 @@ def run_ssh(conn, fds, user: str, sid: str, name: str, cmd: str, sftp: bool = Fa
     mine = _load().get(user, {})
     if name not in mine:
         say(fds[2], f"ccssh：你没有登记叫 {name} 的目标（ccssh ls 看已登记的，ccssh add 登记）\n")
+        refused(user, sid, name, cmd, "没有登记这个目标")
         return 255
     if why := paused_why(mine, name) or workdev.why_not(sid, name):
         say(fds[2], f"ccssh：{why}\n")
+        refused(user, sid, name, cmd, why)
         return 255
     cfg = config_for(user, name, mine)
     t0 = time.time()
@@ -157,12 +175,17 @@ def run_ssh(conn, fds, user: str, sid: str, name: str, cmd: str, sftp: bool = Fa
                          close_fds=True, start_new_session=True, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
     gone = False
     # 用 poll 不用 select.select：文件号过了 1024，select.select 直接报错（本进程的文件数上限已提到 65536，见 server.main）
+    # ssh 的 pidfd 也一起等：ssh 一退出 poll 当场醒。只盯 ccssh 的连接时要等满 500 毫秒才看一眼 ssh 退了没有，
+    # 否则每条短连接会多等半个轮询周期
     watch = select.poll()
     watch.register(conn, select.POLLIN)
+    pidfd = None
     try:
+        pidfd = _pidfd_open(p.pid)
+        watch.register(pidfd, select.POLLIN)
         while p.poll() is None:
             r = watch.poll(500)
-            if r and not conn.recv(1):   # ccssh 被打断、退出了：别让 ssh 在那边接着跑
+            if any(fd == conn.fileno() for fd, _ in r) and not conn.recv(1):   # ccssh 被打断、退出了：别让 ssh 在那边接着跑
                 gone = True
                 with contextlib.suppress(OSError):
                     os.killpg(p.pid, signal.SIGTERM)
@@ -173,6 +196,8 @@ def run_ssh(conn, fds, user: str, sid: str, name: str, cmd: str, sftp: bool = Fa
                 break
         rc = p.wait()
     finally:
+        if pidfd is not None:
+            os.close(pidfd)
         cfg.unlink(missing_ok=True)
     note({"ts": t0, "user": user, "session": sid, "target": name, "cmd": cmd[:2000], "exit": rc,
           "secs": round(time.time() - t0, 1), **({"cut": True} if gone else {})})
@@ -182,6 +207,12 @@ def run_ssh(conn, fds, user: str, sid: str, name: str, cmd: str, sftp: bool = Fa
 def note(rec: dict):
     with lock, open(LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def refused(user: str, sid: str, name: str, cmd: str, why: str):
+    """门卫没放行的也记一行：没登记的名字、设备页暂停了的、这个会话没勾的工作设备。
+    以前只回一句话给 AI，被拒了几次、为什么，事后查不到。设备页不列它们（history 跳过），ccssh log 照列"""
+    note({"ts": time.time(), "user": user, "session": sid, "target": name, "cmd": cmd[:2000], "exit": 255, "secs": 0, "refused": why})
 
 
 def _proc(pid: int) -> tuple[str, int, int] | None:
@@ -416,7 +447,7 @@ def run_capture(user: str, name: str, cmd: str, who: str, timeout: int = 60) -> 
 
 
 def history(user: str, name: str | None = None, n: int = 50) -> list[dict]:
-    """这个人（某个目标）最近的连接记录，新的在后。只读日志末尾一段：日志只增不减，全读会越来越慢。"""
+    """这个人（某个目标）最近的连接记录，新的在后；门卫没放行的（refused）不算，设备页只列真连上去的。只读日志末尾一段：日志只增不减，全读会越来越慢。"""
     rows = []
     with contextlib.suppress(FileNotFoundError), open(LOG, "rb") as f:
         f.seek(0, os.SEEK_END)
@@ -424,7 +455,7 @@ def history(user: str, name: str | None = None, n: int = 50) -> list[dict]:
         for raw in f.read().splitlines():
             with contextlib.suppress(ValueError):
                 r = json.loads(raw)
-                if r.get("user") == user and (name is None or r.get("target") == name):
+                if r.get("user") == user and (name is None or r.get("target") == name) and not r.get("refused"):
                     rows.append(r)
     return rows[-n:]
 
@@ -465,6 +496,7 @@ def manage(req: dict, fds, user: str, sid: str) -> int:
         for r in rows[-n:]:
             say(out, f"{time.strftime('%m-%d %H:%M:%S', time.localtime(r['ts']))}  " + (f"{r['user']}  " if everyone else "")
                 + f"{r['target']}  退出码 {r['exit']}  {r['secs']} 秒" + ("（中途断开）" if r.get("cut") else "")
+                + (f"（没放行：{r['refused']}）" if r.get("refused") else "")
                 + f"  {r['cmd'][:200]}\n")
         return 0
     say(err, f"ccssh：不认识的操作 {op}\n")
@@ -475,6 +507,8 @@ def model_driver(pid):
     """内部认证只认实际子孙进程，不沿用 SSH 挂载的会话组/重连例外；不接受客户端自报账号。"""
     from convo import chat
     if d := chat.driver_of([pid], list(drivers()), starting=True):
+        if getattr(d, "no_model_auth", False):   # 反重力会话门卫认得出（工作设备要管），但它不用 Claude 的认证
+            raise PermissionError("Antigravity 会话不取 Claude 的认证信息")
         return d
     raise PermissionError("认不出认证请求所属的会话")
 

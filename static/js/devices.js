@@ -5,6 +5,7 @@
 // Claude 在对话里给的 #dev=<链接名字> 链接点开就是同一个添加窗口。只在开了 ssh 门卫的实例、登录以后有（me.devices）
 const { reactive, computed } = Vue;
 import { api, me, say, copyText, ago, who } from './util.js';
+import { applyReply } from './state-sync.js';
 
 export const OS_LABEL = { windows: 'Windows', mac: 'Mac', linux: 'Linux' };
 const STEPS = ['运行命令', '安装 SSH 服务', '允许 Claude 登录', '登记这台电脑', '建立连接'];
@@ -306,7 +307,8 @@ export function useDevices({ askClaude, meReady }) {
   function workText(tab) {
     return `Remotes · ${workCount(tab)}`;
   }
-  async function toggleWork(tab, d) {
+  async function toggleWork(tab, d, el) {
+    if (el) el.checked = workOn(tab, d.name);
     if (dev.workBusy) return;
     const off = tab.workOff || [];
     const next = off.includes(d.name) ? off.filter(n => n !== d.name) : [...off, d.name];
@@ -314,8 +316,9 @@ export function useDevices({ askClaude, meReady }) {
     if (tab.fresh) return void (tab.workOff = next);
     dev.workBusy = tab.id;
     try {
-      Object.assign(tab, await api(`/api/tabs/${tab.id}/devices`, { method: 'POST', body: { off: next } }));
+      applyReply(tab, await api(`/api/tabs/${tab.id}/devices`, { method: 'POST', body: { off: next } }));
     } catch (e) { dev.workError = `工作设备修改失败：${e.message}`; }
+    if (el) el.checked = workOn(tab, d.name);
     dev.workBusy = '';
   }
   // 小红点：一台自己的设备都没有（只有云电脑）时，从「＋ 添加设备」一路往外点到侧边栏的按钮上，加了第一台就一起消失

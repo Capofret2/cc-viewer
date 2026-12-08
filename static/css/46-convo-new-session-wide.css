@@ -29,7 +29,7 @@
 .log.fresh-page > form.composer { grid-row: 2; position: relative; bottom: auto; margin-top: 0; }
 /* 小标签那一排不再贴底悬浮，也不用淡出（底下没有滚过去的正文）；标签页栏另在窗口最底下，这一排不用加它的高度 */
 .log.fresh-page > .tools-slot { grid-row: 3; align-self: start; position: relative; bottom: auto; margin-bottom: 0;
-                                height: calc(var(--tools-slot-h) - var(--tabbar-h, 0px)); padding-bottom: 0; }
+                                height: calc(var(--tools-slot-h) - var(--tabbar-h, 0px)); padding-block: 0; }
 .log.fresh-page > .tools-fade { display: none; }
 /* 手机上的新会话页也不要这层淡出：它是十成的页面底色，会把从屏幕底下晕上来的云（.fresh-clouds）整条盖住。
    代价是选项多到能滚、往上翻时，选项会从小标签那排字后面直接走过去，不再淡掉 */

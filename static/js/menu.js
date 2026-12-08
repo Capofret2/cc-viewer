@@ -8,6 +8,13 @@ export function useMenu({ quote, refill, answer }) {
   // holding：安卓长按弹出菜单以后手指还没松开（见 longTouch），这时菜单不接触摸，浏览器自己的长按落到底下的正文上
   const menu = reactive({ items: [], x: 0, y: 0, selCopy: null, holding: false });
   function close() { menu.items = []; }
+  // 用户自己最近一次滚轮、触摸拖动、按键、按下（拖滚动条）的时刻，见下面滚动收起菜单那段；打开菜单时清零（右键、长按的那一下不算）
+  let userAt = 0;
+  // 按下那一刻的选区（气泡菜单的「引用回复」只引用选中的那段用）：要在按下时记，等菜单弹出来再看就晚了，
+  // macOS 上右键会先把指着的那个词选上、iPhone 双击也会选词，分不清是用户选的还是浏览器顺手选的。键盘的菜单键没有按下这一下，用当时的选区
+  let pressSel = null;
+  const selNow = () => { const s = getSelection(); return s && !s.isCollapsed && s.rangeCount ? { text: s.toString(), a: s.anchorNode, f: s.focusNode } : null; };
+  window.addEventListener('pointerdown', () => { pressSel = { at: performance.now(), sel: selNow() }; }, { capture: true, passive: true });
 
   // 「选择文字」：用浏览器的选区接口选中一整块，选区的高亮、手柄、原生工具条都归浏览器（脚本选的出不出手柄、工具条各家不一样）。
   // 网页看不出原生工具条有没有弹出来，所以选区下方一直补一个自己的「复制」；工具条一般在选区上方，两个不叠在一起。
@@ -25,6 +32,7 @@ export function useMenu({ quote, refill, answer }) {
   function open(e, items) {
     if (!items.length) return;
     e.preventDefault();
+    userAt = 0;
     Object.assign(menu, { items, x: e.clientX, y: e.clientY });
     // 贴着边打开时会伸出屏幕，量出真实尺寸再掰回来
     nextTick(() => {
@@ -101,13 +109,23 @@ export function useMenu({ quote, refill, answer }) {
     };
   }
 
-  // 点别处、滚动、按 Esc 都收起（菜单自己吃掉点击，不会自己关掉自己）
+  // 点别处、用户自己滚动、按 Esc 都收起（菜单自己吃掉点击，不会自己关掉自己）。
+  // 只收用户主动触发的滚动：避免 AI 输出新消息触发自动滚到底部时把刚弹出的右键菜单关掉。
+  // 滚动事件分不出是谁滚的，所以看滚动前 0.8 秒内有没有用户的滚轮、触摸拖动、按键、按下
   window.addEventListener('click', close);
-  window.addEventListener('scroll', close, true);
+  for (const t of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+    window.addEventListener(t, () => { userAt = performance.now(); }, { capture: true, passive: true });
+  }
+  window.addEventListener('scroll', () => { if (menu.items.length && performance.now() - userAt < 800) close(); }, true);
   window.addEventListener('keydown', e => e.key === 'Escape' && close());
 
   const api = {
     menu, open, close, say,
+    // 打开菜单前用户在 el 里选中的字（两头都在 el 里才算），没选就是空串
+    picked(el) {
+      const s = pressSel && performance.now() - pressSel.at < 1500 ? pressSel.sel : selNow();
+      return s && el?.contains(s.a) && el.contains(s.f) ? s.text.trim() : '';
+    },
     async copy(text, what = '') {
       close();
       const ok = await copyText(text);
@@ -155,9 +173,41 @@ export function useMenu({ quote, refill, answer }) {
   return api;
 }
 
+// 菜单项字前面的线条小图标（菜单项的 icon 写这里的名字，供会话区气泡、工具卡片等右键菜单使用）：
+// 16×16 的格子，只描线不填色，颜色、粗细由 22-core-menus.css 的 .menu-ico 定
+export const MENU_ICONS = {
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 4V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4H4"/>',
+  reply: '<path d="M6.5 4 2.5 8l4 4"/><path d="M2.5 8h7a4 4 0 0 1 4 4v.5"/>',
+  code: '<path d="M5 4.5 1.5 8 5 11.5"/><path d="M11 4.5 14.5 8 11 11.5"/><path d="M9.2 3 6.8 13"/>',
+  layers: '<path d="M8 2 14 5 8 8 2 5Z"/><path d="m2 8 6 3 6-3"/><path d="m2 11 6 3 6-3"/>',
+  select: '<path d="M5.5 2.5c1.6 0 2.5.6 2.5 2v7c0 1.4-.9 2-2.5 2"/><path d="M10.5 2.5c-1.6 0-2.5.6-2.5 2v7c0 1.4.9 2 2.5 2"/><path d="M6.5 8h3"/>',
+  // 收起、展开中间都有一条横线：只有两个往里收的箭头时，小尺寸下看着像关闭的叉
+  unfold: '<path d="M2.5 8h11"/><path d="m5.5 4.5 2.5-2.5 2.5 2.5"/><path d="m5.5 11.5 2.5 2.5 2.5-2.5"/>',
+  fold: '<path d="M2.5 8h11"/><path d="m5.5 2 2.5 2.5 2.5-2.5"/><path d="m5.5 14 2.5-2.5 2.5 2.5"/>',
+  terminal: '<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="m4.5 6 2 2-2 2"/><path d="M8.5 10.5h3"/>',
+  folder: '<path d="M1.5 4.2c0-.7.5-1.2 1.2-1.2h3.1l1.5 1.7h6c.7 0 1.2.5 1.2 1.2v6.6c0 .7-.5 1.2-1.2 1.2H2.7c-.7 0-1.2-.5-1.2-1.2Z"/>',
+  lines: '<path d="M2.5 4h11"/><path d="M2.5 8h11"/><path d="M2.5 12h7"/>',
+  alert: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.7"/><path d="M8 11.2v.05"/>',
+  braces: '<path d="M5.5 2.5H5c-.9 0-1.5.5-1.5 1.5v2c0 .9-.5 1.6-1.5 2 1 .4 1.5 1.1 1.5 2v2c0 1 .6 1.5 1.5 1.5h.5"/><path d="M10.5 2.5h.5c.9 0 1.5.5 1.5 1.5v2c0 .9.5 1.6 1.5 2-1 .4-1.5 1.1-1.5 2v2c0 1-.6 1.5-1.5 1.5h-.5"/>',
+  // 会话菜单（右上角「⋯」、标签页右键、侧边栏会话的「⋯」，app.js 的 tabMenu / sideMenu）使用的图标
+  eye: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/>',
+  close: '<path d="m4 4 8 8"/><path d="m12 4-8 8"/>',
+  closeOthers: '<rect x="2" y="2" width="12" height="12" rx="2.5"/><path d="m6 6 4 4"/><path d="m10 6-4 4"/>',
+  board: '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M10 2.5v11"/>',
+  pencil: '<path d="M10.5 2.5 13.5 5.5 5.5 13.5H2.5V10.5Z"/><path d="m8.5 4.5 3 3"/>',
+  tag: '<path d="M2.5 2.5h5.2L14 8.8a1.2 1.2 0 0 1 0 1.7l-3.5 3.5a1.2 1.2 0 0 1-1.7 0L2.5 7.7Z"/><circle cx="5.5" cy="5.5" r="1"/>',
+  monitor: '<rect x="1.5" y="2.5" width="13" height="8.5" rx="1.5"/><path d="M8 11v2.5"/><path d="M5 13.5h6"/>',
+  chat: '<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2Z"/>',
+  link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.9.9"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.9-.9"/>',
+  unlink: '<path d="M9.6 3.7l.3-.3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4"/><path d="M6.4 12.3l-.3.3a2.6 2.6 0 0 1-3.7-3.7l1.4-1.4"/><path d="m2.5 2.5 11 11"/>',
+  download: '<path d="M8 2.5v8"/><path d="m4.5 7 3.5 3.5L11.5 7"/><path d="M2.5 13.5h11"/>',
+  archive: '<rect x="1.5" y="2.5" width="13" height="3.5" rx="1"/><path d="M2.8 6v6.2c0 .7.5 1.3 1.2 1.3h8c.7 0 1.2-.6 1.2-1.3V6"/><path d="M6.5 9h3"/>',
+  pin: '<path d="M5.5 2.5h5"/><path d="M6.5 2.5v4L4.5 9h7l-2-2.5v-4"/><path d="M8 9v4.5"/>',
+};
+
 export const ContextMenu = {
   props: ['api'],
-  computed: { menu() { return this.api.menu; }, toast() { return toast; }, composerH() { return composerBox.h; } },
+  computed: { menu() { return this.api.menu; }, toast() { return toast; }, composerH() { return composerBox.h; }, icons() { return MENU_ICONS; } },
   methods: {
     pick(item) { item.run(); },
   },
@@ -170,12 +220,14 @@ export const ContextMenu = {
         <!-- dot 是标签色点的色相；stateDot 是侧边栏的状态点（unread、attention、run，样子同侧边栏会话行左边那颗）；
              check 是选中的那项，右边打勾（侧边栏的漏斗、标签筛选）；
              tone 给要小心的项上色：warn 橙（关闭其他标签页）、danger 红（删除分组）；
-             note 是不能点的一行小字（侧边栏会话的「⋯」最上面写接着聊要花多少），跟着菜单一起淡入 -->
+             note 是不能点的一行小字（侧边栏会话的「⋯」最上面写接着聊要花多少），跟着菜单一起淡入；
+             icon 是字前面的线条小图标（MENU_ICONS 里的名字，会话区气泡、工具卡片、会话的「⋯」和标签页右键菜单用） -->
         <template v-for="(it, i) in menu.items" :key="i">
         <p v-if="it.note" class="menu-note">{{ it.note }}</p>
         <button v-else class="dd-item" :class="[{ checked: it.check }, it.tone && 'tone-' + it.tone]" @click="pick(it)">
           <span><i v-if="it.stateDot" class="menu-state" :class="it.stateDot"></i><i v-else-if="it.dot != null" class="menu-dot"
-                :style="{ '--h': it.dot }"></i>{{ it.label }}</span>
+                :style="{ '--h': it.dot }"></i><svg v-else-if="it.icon" class="menu-ico" viewBox="0 0 16 16" aria-hidden="true"
+                v-html="icons[it.icon]"></svg>{{ it.label }}</span>
           <small v-if="it.hint">{{ it.hint }}</small>
           <svg v-if="it.check" class="menu-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>
         </button>

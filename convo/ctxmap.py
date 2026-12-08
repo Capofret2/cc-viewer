@@ -43,14 +43,21 @@ CATS = {"System prompt": "系统提示词", "System tools": "系统工具", "MCP
         "MCP server instructions": "MCP 说明", "Custom agents": "自定义子代理", "Memory files": "记忆文件",
         "Skills": "技能", "Messages": "消息"}
 # 附加信息（CLI 每轮自动塞进来的东西）的中文名
-ATTACH = {"total_tokens_reminder": "用量提醒", "deferred_tools_record": "延迟加载工具清单",
+ATTACH = {"total_tokens_reminder": "用量提醒",
           "deferred_tools_delta": "延迟加载工具变动", "mcp_instructions_delta": "MCP 说明变动",
           "agent_listing_delta": "子代理清单变动", "skill_listing": "技能清单", "instructions": "说明文件",
-          "prompt_snapshot": "提示词快照", "environment": "环境信息", "session_context": "会话背景",
-          "date": "日期", "model": "模型", "credential_org": "账号组织", "auto_mode": "自动模式说明",
+          "environment": "环境信息", "session_context": "会话背景",
+          "date": "日期", "model": "模型", "auto_mode": "自动模式说明",
           "remote_session_change": "远程会话变动", "silent_turn_reminder": "静默轮提醒",
           "compact_file_reference": "压缩前读过的文件", "file": "带进来的文件", "edited_text_file": "被改过的文件",
           "command_permissions": "命令权限", "todo_reminder": "待办提醒", "plan_mode": "计划模式说明"}
+# 记在会话记录里、但 CLI 拼请求时跳过、不发给模型的附加信息（CLI 2.1.318 判定「不发给 API」的那几种）：
+# 不占上下文，不出单元（否则「提示词快照」等记录会按字数分摊抢走同组的 token 估算）。
+NOT_SENT = {"thinking_drop", "credential_org", "prompt_snapshot", "prompt_render_point", "deferred_tools_record"}
+# CLI 的系统部分（get_context_usage 里消息以外的各格）已经算进去的附加信息：说明文件就是「记忆文件」那格，
+# MCP 说明变动就是「MCP 说明」那格（CLI 没拿到用量、自己数消息时也把这两种排除在外）。第一次请求之前那组分的是
+# 「第一次请求的上下文 − 系统部分」，本来就不含它们，再按字数分就算了两遍（attribute 里拿掉）。技能清单 CLI 算在消息里，不在此列
+IN_SYS = {"instructions", "mcp_instructions_delta"}
 
 
 QUN_HEAD = "【群聊】"   # groupchat.HEAD
@@ -449,7 +456,10 @@ def units_of(d: dict, tools: dict, cwd: str) -> list[dict]:
         raw = json.dumps(a, ensure_ascii=False)
         if QUN_HEAD in raw:   # 群聊会话附进来的新消息、压缩后带回的记录（groupchat.HEAD 开头，钩子附的）单算一项「群聊」
             return add(["群聊", f"{at} " + ("压缩后带回" if a.get("hookEvent") == "SessionStart" else "附加")], est(raw)) or out
-        add(["附加信息", ATTACH.get(kind, kind), short_path(str(name), cwd) if name else f"{at}"], est(raw))
+        if kind in NOT_SENT:
+            return out
+        add(["附加信息", ATTACH.get(kind, kind), short_path(str(name), cwd) if name else f"{at}"], est(raw),
+            **({"sys": 1} if kind in IN_SYS else {}))
     return out
 
 
@@ -515,8 +525,12 @@ def attribute(units: list[dict], base: int | None):
             u["t"], u["e"] = u["w"] * ratio, True
         return base
     if base is not None and reqs[0]["ctx"] - base > 0:
-        if pre:
-            spread(pre, reqs[0]["ctx"] - base, True)
+        # CLI 的系统部分里已经有的（IN_SYS：说明文件、MCP 说明变动）不再分这份，记成 drop，measure 从结果里拿掉
+        for u in pre:
+            if u.get("sys"):
+                u["t"], u["e"], u["drop"] = 0, False, True
+        if rest := [u for u in pre if not u.get("drop")]:
+            spread(rest, reqs[0]["ctx"] - base, True)
         return base
     for u in pre:
         u["t"], u["e"] = u["w"] * ratio, True
@@ -610,7 +624,8 @@ def measure(path: Path, usage: dict | None, cwd: str) -> tuple[list[dict], int |
                 u["p"] = ["思考", f"{u['ts']} 想完：{then}"]
     cli_msgs = next((c.get("tokens") for c in (usage or {}).get("categories") or [] if c.get("name") == "Messages"), None)
     base = (usage.get("totalTokens") or 0) - (cli_msgs or 0) if usage and cli_msgs is not None else None
-    return units, attribute(units, base), chain
+    base = attribute(units, base)
+    return [u for u in units if not u.get("drop")], base, chain
 
 
 def compose(path: Path, usage: dict | None, cwd: str) -> dict:

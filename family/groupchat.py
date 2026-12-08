@@ -59,6 +59,29 @@ _lock = threading.RLock()
 _groups: dict[str, dict] = {}     # 顶层会话 → 群聊记录
 _root: dict[str, str] = {}        # 成员 → 顶层会话
 broken = ""
+# 推送只读这份简短快照，写方在原群聊锁内一次替换每个成员的不可变元组。
+# 取名字、拼群消息即使很慢，也不应让事件循环等整把群聊锁。
+_read_views: dict[str, tuple] = {}
+_compact_guards: dict[str, threading.Lock] = {}
+
+
+def _publish_read(g: dict):
+    root, version, on = g["root"], g.get("v", 0), bool(g.get("on"))
+    for i, m in enumerate(g["members"], 1):
+        if _root.get(m["sid"]) == root:
+            _read_views[m["sid"]] = (version, on, i)
+
+
+def _copy_post(p: dict) -> dict:
+    # 正文字符串不可变，共用即可；to/at/for 会原地追加，须复制这一层。
+    return {**p, **{k: list(p[k]) for k in ("to", "at", "for") if isinstance(p.get(k), list)}}
+
+
+def _render_snapshot(g: dict, posts=None) -> dict:
+    """拿着群聊锁取得同一时刻的只读输入；文件读取和格式化在放锁后做。"""
+    return {"root": g["root"], "on": bool(g.get("on")), "v": g.get("v", 0),
+            "members": [{"sid": m["sid"]} for m in g["members"]],
+            "posts": [_copy_post(p) for p in (g["posts"] if posts is None else posts)]}
 
 
 class Bad(Exception):
@@ -74,6 +97,7 @@ def _load():
             _groups[g["root"]] = g
             for m in g["members"]:
                 _root[m["sid"]] = g["root"]
+            _publish_read(g)
     except (OSError, ValueError, KeyError) as e:
         broken = f"群聊记录读不出来（{type(e).__name__}: {e}），群聊会话先停用"
         print(broken, flush=True)
@@ -87,6 +111,7 @@ def _save(g: dict):
     if broken:
         return
     g["v"] = g.get("v", 0) + 1
+    _publish_read(g)
     diskq.rewrite(DIR / f"{g['root']}.json", json.dumps(g, ensure_ascii=False))
 
 
@@ -119,10 +144,9 @@ def num_of(sid: str) -> int:
 
 
 def version(sid: str) -> int | None:
-    """前端比对用（server.Tab.state）：开着的群聊的版本号，不在群聊里是 None。"""
-    with _lock:
-        g = _groups.get(_root.get(sid, ""))
-        return (g.get("v", 0), bool(g.get("on"))) if g else None
+    """推送只读已发布元组，不等待群聊渲染或持锁写盘。"""
+    hit = _read_views.get(sid)
+    return hit[:2] if hit is not None else None
 
 
 def _top(sid: str) -> str:
@@ -134,14 +158,12 @@ def _top(sid: str) -> str:
 
 
 def brief(sid: str) -> dict | None:
-    """给前端的开关状态（Tab.brief 的 qun）：不能用的不给。on 开着，me 这个会话是几号，top 是不是顶层（开关只在顶层会话上）。"""
+    """群聊开关快照；权限仍现查，成员号和版本来自同一次发布。"""
     if not allowed(sid):
         return None
-    with _lock:
-        g = _groups.get(_root.get(sid, ""))
-        on = bool(g and g.get("on"))
-        me = next((i for i, m in enumerate(g["members"], 1) if m["sid"] == sid), 0) if on else 0
-        return {"on": on, "me": me, "v": g.get("v", 0) if g else 0, "top": not (parent_of and parent_of(sid))}
+    v, on, me = _read_views.get(sid, (0, False, 0))
+    return {"on": on, "me": me if on else 0, "v": v,
+            "top": not (parent_of and parent_of(sid))}
 
 
 def _sync(g: dict) -> bool:
@@ -149,11 +171,14 @@ def _sync(g: dict) -> bool:
     if not kids:
         return False
     table = kids()
+    by_parent = {}
+    for child, parent in table.items():
+        by_parent.setdefault(parent, []).append(child)
     have = {m["sid"] for m in g["members"]}
     out, todo = [], [g["root"]]
     while todo:
         p = todo.pop()
-        for k in [k for k, v in table.items() if v == p]:
+        for k in by_parent.get(p, ()):
             out.append(k)
             todo.append(k)
     new = [k for k in out if k not in have and _root.get(k, g["root"]) == g["root"]]
@@ -164,6 +189,7 @@ def _sync(g: dict) -> bool:
     for k in sorted(new, key=lambda k: born.get(k, 0)):
         g["members"].append({"sid": k, "ts": born.get(k, time.time()), "seen": 0})
         _root[k] = g["root"]
+    _publish_read(g)
     return True
 
 
@@ -505,10 +531,12 @@ def wake_take(parent: str) -> str:
         _save(g)
         if not fresh:
             return ""
-        names = "、".join(dict.fromkeys(f"{_num(g, p['sid'])} 号「{_name(p['sid'])}」" for p in fresh))
+        g = _render_snapshot(g, fresh)
+        fresh = g["posts"]
         # 照实写为什么现在叫：带 --now、回传话的停下就叫；别的是进群以后几分钟用户都没说话（以前叫醒的话一律写成后者，--now 的也是，看着像没等就叫）
         why = ("这是开的时候、传话时带了 --now 的，或者是回你传话的，停下就叫醒你。" if w.get("now")
                else f"汇报进群 {WAKE_AFTER // 60} 分钟用户都没说话，查看器叫醒你看一眼。")
+    names = "、".join(dict.fromkeys(f"{_num(g, p['sid'])} 号「{_name(p['sid'])}」" for p in fresh))
     return (f"<{WAKE_TAG}>群里有新的汇报：{names}停下了，{why}"
             f"这句是查看器发的，不是用户说的话；群里的新消息附在这次请求里（【群聊】那段），说给你的那几条带着全文（最多 {FULL_MAX} 字）。"
             "用户交代的事还有没做完、这些结果能让它往下做的就接着做；要不要告诉用户、怎么说由你定，要说就用一两句话。</" + WAKE_TAG + ">")
@@ -651,10 +679,12 @@ def take(sid: str) -> list[str]:
         if m.get("inh") and n >= m["inh"][1]:
             m.pop("inh")
         _save(g)
-        names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
-        lines = [_line(g, i, p, names, sid) for i, p in todo]
+        todo = [(i, _copy_post(p)) for i, p in todo]
+        g = _render_snapshot(g, ())
         me = _num(g, sid)
-        who = roster(g) if note else ""
+    names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
+    lines = [_line(g, i, p, names, sid) for i, p in todo]
+    who = roster(g) if note else ""
     if not lines and not note:
         return []
     lines, dropped = _window(lines, WINDOW, SEGS * (SEG_MAX - 200))
@@ -675,14 +705,23 @@ def record(sid: str, mark: bool = True) -> list[str]:
         if not g:
             return []
         m = next((m for m in g["members"] if m["sid"] == sid), None)
-        names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
-        lines = [_line(g, i, p, names) for i, p in enumerate(g["posts"])]
-        me, who = _num(g, sid), roster(g)
-        if m and mark:
-            m["seen"] = len(g["posts"])
-            m.pop("inh", None)
-            m.pop("note", None)
-            _save(g)
+        state, posts = g, g["posts"]
+        n, inherit, note = len(posts), m.get("inh") if m else None, m.get("note") if m else None
+        g = _render_snapshot(g)
+        me = _num(g, sid)
+    names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
+    lines = [_line(g, i, p, names) for i, p in enumerate(g["posts"])]
+    who = roster(g)
+    if m and mark:
+        with _lock:
+            # 渲染期间新消息或另一次 take 可能已推进水位，不能把它退回，也不能吞掉新到的消息。
+            if _group(sid) is state and state["posts"] is posts and any(x is m for x in state["members"]):
+                m["seen"] = max(m["seen"], n)
+                if m.get("inh") == inherit:
+                    m.pop("inh", None)
+                if m.get("note") == note:
+                    m.pop("note", None)
+                _save(state)
     lines, dropped = _window(lines, WINDOW, SEGS * (SEG_MAX - 200))
     head = (f"{HEAD}你在一个群聊里，你是 {me} 号。{who}\n下面是群聊记录（用户说的话和每个成员每轮最后那句，按时间先后）。"
             + RULES.format(u=USER_CLIP, a=AI_CLIP)
@@ -697,9 +736,10 @@ def intro(parent: str) -> tuple[str, int] | None:
         if not g:
             return None
         n = len(g["posts"])
-        names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
-        lines = [_line(g, i, p, names) for i, p in enumerate(g["posts"])]
-        who, me = roster(g), len(g["members"]) + 1
+        g = _render_snapshot(g)
+    names = {x["sid"]: _name(x["sid"]) for x in g["members"]}
+    lines = [_line(g, i, p, names) for i, p in enumerate(g["posts"])]
+    who, me = roster(g), len(g["members"]) + 1
     lines, dropped = _window(lines, WINDOW, 10 ** 9)
     body = (f"你进了这个会话组的群聊，你是 {me} 号（开好以后才排上号）。{who}\n下面是到现在为止的群聊记录（用户说的话和每个成员每轮最后那句）。"
             + RULES.format(u=USER_CLIP, a=AI_CLIP) + (f"（太长了，前面还有 {dropped} 条没带上，要看就回忆。）" if dropped else "")
@@ -714,6 +754,9 @@ def handle(req: dict, user: str, sid: str) -> str:
         raise Bad(f"不认识的命令 {req.get('cmd')}")
     k = int(req.get("k") or 0)
     with _lock:
+        guard = _compact_guards.setdefault(sid, threading.Lock())
+    # 同一会话的几个压缩钩子共用一份结果，只在会话自己的锁上等，不占全群聊锁。
+    with guard:
         hit = _compact.get(sid)
         if not hit or time.time() - hit[0] > 60:
             hit = _compact[sid] = (time.time(), record(sid))
@@ -736,16 +779,17 @@ def view(sid: str) -> dict | None:
             return None
         if _sync(g):
             _save(g)
-        me = _num(g, sid)
-        members = [{"n": i, "sid": m["sid"], "name": _name(m["sid"])} for i, m in enumerate(g["members"], 1)]
-        posts = []
-        for i, p in enumerate(g["posts"]):
-            if (p["kind"] == "ai" and p["sid"] == sid) or sid in p.get("to", []):
-                continue
-            posts.append({"i": i, "ts": _iso(p["ts"]), "kind": p["kind"], "n": p["n"], "page": _num(g, p["sid"]) if p["kind"] == "user" else p["n"],
-                          "at": p.get("at", []), "to": [_num(g, x) for x in p.get("to", [])], "quiet": bool(p.get("quiet")),
-                          "text": p["text"].strip(), "long": False})
-        return {"on": True, "me": me, "v": g.get("v", 0), "members": members, "posts": posts}
+        g = _render_snapshot(g)
+    me = _num(g, sid)
+    members = [{"n": i, "sid": m["sid"], "name": _name(m["sid"])} for i, m in enumerate(g["members"], 1)]
+    posts = []
+    for i, p in enumerate(g["posts"]):
+        if (p["kind"] == "ai" and p["sid"] == sid) or sid in p.get("to", []):
+            continue
+        posts.append({"i": i, "ts": _iso(p["ts"]), "kind": p["kind"], "n": p["n"], "page": _num(g, p["sid"]) if p["kind"] == "user" else p["n"],
+                      "at": p.get("at", []), "to": [_num(g, x) for x in p.get("to", [])], "quiet": bool(p.get("quiet")),
+                      "text": p["text"].strip(), "long": False})
+    return {"on": True, "me": me, "v": g.get("v", 0), "members": members, "posts": posts}
 
 
 def full(sid: str, i: int) -> str:

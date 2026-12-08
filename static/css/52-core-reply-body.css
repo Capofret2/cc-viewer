@@ -10,7 +10,7 @@ pre code.hljs { background: transparent; padding: 0; }
 /* 看大图（img-view.js）：正文里能点开的图指上去是放大镜；点开后底下铺一层页面底色的磨砂（不压黑，和浅色界面一致），
    关闭键在右上角、缩小 / 放大 / 适应窗口 / 保存一排在底下正中，都是只有图标的圆按钮，白底浮着，样子同侧边栏里那几颗（悬停垫 --hover-fill）。
    层级压过弹窗（.mask 50、51），在右键菜单和底下的提示条（60、61）下面：保存时的「开始下载」要看得见 */
-.log :is(.md, .fold-body, .shot, .viz-view) img, .log .row.sending .bubble img, .log .viz-view > svg { cursor: zoom-in; }
+.log :is(.md, .fold-body, .shot, .viz-view) img, .log .row.sending .bubble img, .log .viz-view > svg, form.composer .attach img { cursor: zoom-in; }
 .log .bubble.folded .fold-body > img { cursor: inherit; }
 .img-view { position: fixed; inset: 0; z-index: 55; touch-action: none; user-select: none; -webkit-user-select: none; overflow: hidden; }
 .iv-shade { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);

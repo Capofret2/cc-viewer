@@ -52,6 +52,9 @@ def current(me, account, snapshot, titles, now=None):
         return recent(me, account, titles, now)
     w = snapshot.get("five_hour") or {}
     end, used, observed = w.get("resets_at"), w.get("used_percentage"), w.get("ts")
+    if w and end is None and used == 0:
+        # 反重力号的池：窗口第一次用了才开始计时，还没开始就是这一轮还没有用量（agy_pool.snap 记成用了 0、没有重置时刻）
+        return {**out, "status": "empty", "message": "这一轮还没开始，没有用量"}
     if any(not isinstance(v, (int, float)) or not math.isfinite(v) for v in (end, used, observed)):
         return out
     start = end - reserve.FIVE
@@ -94,9 +97,11 @@ def _weights(account, start, now, end=None):
     """这个号 [start, now] 里各会话（API 会话也算）的调用按原价单价算的点数：会话编号 → 点数。
     只认首次登记的归属；不能扫到分叉文件就把复制的旧请求再算一遍。会话记录里找不到、单价表里没有的请求不计。"""
     users.refresh_calls()
+    from accounts import agy_pool
+    base, pool = agy_pool.split(account)   # 反重力号的池：调用索引按号名记，只算归这个池的模型（同 reserve.spent_since）
     by = defaultdict(list)
     for ts, mid, acc, sid in list(api_calls.INDEX.order):
-        if acc == account and start <= ts <= now and (end is None or ts < end):
+        if acc == base and start <= ts <= now and (end is None or ts < end):
             by[sid].append(mid)
     table = rates.load()
     weights = {}
@@ -106,7 +111,11 @@ def _weights(account, start, now, end=None):
         total = 0.0
         for mid in mids:
             c = got.get(mid)
-            if not c or not rates.rate(table, c["model"]):
+            if c and c.get("engine") == "acp":
+                # 原生调用按号的专属价查（同 calls.calls_of）：记录里是原始模型名，单价表里 Gemini 只有带号的那条，
+                # 不换的话 Gemini 池的调用全查不到单价被跳过（整池「用量尚未齐全」），Claude/GPT 池按 Claude 订阅价分摊
+                c = {**c, "model": rates.native_model(c["model"], base, c["ts"])}
+            if not c or not rates.rate(table, c["model"]) or (pool and agy_pool.pool_of_model(c["model"]) != pool):
                 continue
             amount = rates.cost(table, c)
             if math.isfinite(amount) and amount > 0:

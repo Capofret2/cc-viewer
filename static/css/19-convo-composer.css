@@ -3,8 +3,9 @@
 .composer {
   /* --pad：上下内边距，右下角的按钮也离边这么远；--side：文字离左右两边的距离，两边一样宽 */
   --pad: 8px; --side: 16px;
-  /* 头顶 10px：最后一行自己的 6px 外边距关在 .log-body 里不再合并，加起来还是原来的 16px */
-  position: sticky; bottom: 12px; z-index: 7; margin-top: 10px;
+  /* 头顶 10px：最后一行自己的 6px 外边距关在 .log-body 里不再合并，加起来还是原来的 16px。
+     再加 --end-slack，自然位置比贴底的位置低一截，滚到底也一直吸着（39-core-chip-row.css） */
+  position: sticky; bottom: 12px; z-index: 7; margin-top: calc(10px + var(--end-slack));
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: var(--pad) var(--side);
   /* 白底（深色模式下是面板色）；阴影是均匀的一圈淡影，不是偏下的一道 */
   background: var(--panel);
@@ -193,3 +194,22 @@ html:not(.mm-room) .to-jump { right: 16px; }
 }
 .row.sending .plain { white-space: pre-wrap; word-break: break-word; }
 
+/* 边生成边推的正文：单独画的一行（index.html 的 .row.drafting）、接在已有气泡里的一段（item-row.js 的 .call-part.drafting），
+   和正式回复长得一样，只是淡一点，表示还在写、没写进记录。进出、长高的动画在 flow.js（minimap.js 的 flowLeave、v-grow），
+   落进记录换成正式的那一下从这个淡色亮回来（flow.js 的 FADED，改这里要跟着改） */
+.row.drafting > .bubble, .call-part.drafting { opacity: 0.8; }
+
+
+/* 缓存页面后台同步：借现成spinner转动，悬浮在回到底部键旁边，不参与排版。 */
+.logwrap > .cache-sync-orb { --composer-h: inherit; position: absolute; z-index: 9;
+  right: calc(var(--mm-r) + var(--mm-w) + 44px); bottom: calc(var(--composer-h) + var(--tools-slot-h) + 16px);
+  width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%;
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line);
+  box-shadow: 0 2px 8px #0001; pointer-events: none; }
+.cache-sync-orb .spinner.small { margin: 0; }
+html:not(.mm-room) .cache-sync-orb { right: 60px; }
+.sync-orb-enter-active, .sync-orb-leave-active { transition: opacity .15s ease, transform .15s ease; }
+.sync-orb-enter-from, .sync-orb-leave-to { opacity: 0; transform: scale(.85); }
+@media (prefers-reduced-motion: reduce) {
+  .sync-orb-enter-active, .sync-orb-leave-active { transition: none; }
+}

@@ -3,6 +3,7 @@
 // 点刻度平滑跳过去，悬停立刻预览。几何位置在重画时算好缓存，滚动时只移动三角
 const { ref, reactive, watch, nextTick, computed } = Vue;
 import { clock, frameOnce, who, isAuto, todoSplit } from './util.js';
+import { setGlue, snap, after, leave, evenOut } from './flow.js';
 
 // minPitch 是密度上限：刻度再多也不挤得比这更密，放不下的部分滑出窗口、在两端淡出
 const MM = { pad: 7, gap: 8, tickH: 3, minH: 64, cursorH: 10, minPitch: 5 };
@@ -32,6 +33,9 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
   const farFromTop = ref(false);
   let mmEls = [], mmTops = [], mmBots = [], mmAnim = 0;
   let atBottom = true;
+  // 用户自己往上翻了（滚轮往上、贴底期间往上拖）：不再跟到底，哪怕离底部还不到 80 像素，
+  // 等用户自己往下翻回底部（或者发话、点回到底部）再跟。不然边写边出时每一帧都把人拽回底部，翻不上去
+  let userUp = false, lastSeen = 0;
 
   // 窄屏（手机）上刻度尺是隐藏的，那就干脆不生成、不逐帧更新，省下滚动时的开销
   const narrowQuery = matchMedia('(max-width: 768px)');
@@ -99,7 +103,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     const log = scroller.value;
     if (!log) return;
     const from = log.scrollTop, dist = to - from;
-    const finish = () => (log.scrollTop = toEnd ? log.scrollHeight : to);
+    const finish = () => { mmAnim = 0; log.scrollTop = toEnd ? log.scrollHeight : to; };
     cancelAnimationFrame(mmAnim);
     if (Math.abs(dist) < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return finish();
     const dur = Math.max(speed.min, Math.min(speed.max, Math.abs(dist) * speed.perPx)), t0 = performance.now();
@@ -149,7 +153,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
   // 自动滚动：停在底部时跟随新内容；离底部远了就浮出「回到底部」按钮
   function measure(el) {
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    atBottom = gap < 80;
+    atBottom = gap < 80 && !userUp;
     // 手上这批底下卸掉过（tabs.js 的 cut）：贴着这批的底也还没到会话末尾，「回到底部」照样浮出来
     farFromBottom.value = gap > 400 || !!current.value?.cut;
     farFromTop.value = el.scrollTop > 400 || !!current.value?.offset;
@@ -192,6 +196,10 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     lastEl = el; lastTop = top; lastH = h; lastGap = gap;
   }
   const onScroll = e => {
+    // 用户往上翻过以后自己又往下翻回了底部附近：接着跟
+    const t = e.target;
+    if (userUp && t.scrollTop > lastSeen + 0.5 && t.scrollHeight - t.scrollTop - t.clientHeight < 80) userUp = false;
+    lastSeen = t.scrollTop;
     measure(e.target);
     trackDirection(e.target);
     if (current.value) current.value.lastTop = e.target.scrollTop;   // 切走后内容被释放了，回来时按它还原位置
@@ -279,15 +287,23 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
   // 保险：页面滚不动时滚轮也不会带来滚动事件，在顶上往上滚就直接去补（比如上一次补失败了）；在底下往下滚同样去接
   const onWheel = e => {
     const el = e.currentTarget;
+    // 滚轮往上：滚动事件还没来就先不跟了（边写边出时贴底每一帧都在拉，等滚动事件来再判断就被拽回去了）
+    if (e.deltaY < 0 && el.scrollTop > 0) userUp = true, atBottom = false;
     if (e.deltaY < 0 && el.scrollTop < 600) fetchEarlier();
     else if (e.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 600) fetchLater();
   };
   function scrollToEnd() {
-    nextTick(() => scroller.value && (scroller.value.scrollTop = scroller.value.scrollHeight));
+    nextTick(() => {
+      const el = scroller.value;
+      if (!el) return;
+      evenOut(el);   // 先补齐不足一像素的零头，滚到底才不差半个像素（flow.js）
+      el.scrollTop = el.scrollHeight;
+    });
   }
   // 用户自己发了话：不管刚才滚到哪儿，都跟到底部去（手上这批不在末尾就先换成末尾那段）
   function stickToBottom() {
     atBottom = true;
+    userUp = false;
     if (current.value?.cut) return backToBottom();
     scrollToEnd();
   }
@@ -296,6 +312,7 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
     const tab = current.value, el = scroller.value;
     if (!tab || !el) return;
     atBottom = true;
+    userUp = false;
     if (tab.cut) {
       tab.shift = true;
       try {
@@ -345,50 +362,77 @@ export function useMinimap({ scroller, rows, current, follow, loadEarlier, loadL
   // 硬拉到底，丢掉用户在那里看到的位置
   // 手上这批底下卸掉过（cut）时贴着的只是这批的底，不跟；刚接上、卸掉、换掉一段（shift）也不是新内容，不跟
   watch(() => [current.value?.id, current.value?.items.length, current.value?.running], ([id], [was]) => {
-    if (id === was && follow.value && atBottom && !current.value?.cut && !current.value?.shift) scrollToEnd();
+    if (id === was && current.value?.shown && follow.value && atBottom && !current.value?.cut && !current.value?.shift) scrollToEnd();
+  });
+  // 边生成边推的草稿变长了（tabs.js 的 draftN）：停在底部的同样跟着到底
+  watch(() => [current.value?.id, current.value?.draftN], ([id], [was]) => {
+    if (id === was && current.value?.shown && follow.value && atBottom && !current.value?.cut && !current.value?.shift) scrollToEnd();
   });
   // 不在底部时扶住眼前的内容（手机 Firefox 上往上翻着看时，底下来了新的工具调用，眼前的内容会被往下扯一段，
   // 在 Chromium、桌面 Firefox 里都没复现出来是哪一步扯的）：更新前记下对话区正中间是哪一行、在哪，更新完它要是挪了，
   // 就把滚动位置反着补回去，在这一帧画出来之前做完。浏览器自己的滚动锚定已经扶好的话补的量是 0。
-  // 取正中间那一点：顶上压着标题栏、底下压着输入框。更新后过几帧才变高的（图片晚到）管不到
-  // 同一处顺带给新冒出来的行一个淡入、往上浮一点的动画：更新前记下对话里已有的行，
-  // 更新后排在第一个旧行后面、又不是旧行的就是新来的（排在它前面的是往上补的更早内容，不动）。
-  // 用户自己的话不动：发出前那颗「发送中」气泡已经浮上来过了，记录到了再淡入一次会闪
-  watch(() => [current.value?.id, current.value?.items.length], ([id, n], [was, m]) => {
+  // 取正中间那一点：顶上压着标题栏、底下压着输入框。更新后过几帧才变高的（图片晚到）管不到。
+  // 新冒出来的行怎么进场、旧内容怎么让位在下面那个 watch（flow.js）
+  watch(() => [current.value?.id, current.value?.items.length], ([id], [was]) => {
     const el = scroller.value, body = el?.querySelector(':scope > .log-body');
-    // 按需接上、卸掉、换掉一段（shift）由 fetchLater 这些自己扶视口，接上来的是旧内容，也不做新消息的淡入
-    if (id !== was || !el || !body || current.value?.shift) return;
-    const old = n > m && !matchMedia('(prefers-reduced-motion: reduce)').matches ? new Set(body.children) : null;
-    // 停在底部、要跟到底的：记下原来最后一行在哪，跟到底以后旧内容不是一下子跳上去，而是带一点回弹滑上去
-    // （和权限栏弹出卡片同一条曲线，免得旧内容瞬移、只有新内容淡入）
-    const last = old && atBottom && follow.value ? body.lastElementChild : null, lastTop = last?.getBoundingClientRect().top;
-    let row = null, top = 0;
-    if (!atBottom) {
-      const box = el.getBoundingClientRect();
-      row = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('.log-body > .row');
-      if (row && el.contains(row)) top = row.getBoundingClientRect().top;
-      else row = null;
-    }
+    // 按需接上、卸掉、换掉一段（shift）由 fetchLater 这些自己扶视口
+    if (id !== was || !el || !body || current.value?.shift || atBottom) return;
+    const box = el.getBoundingClientRect();
+    const row = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('.log-body > .row');
+    if (!row || !el.contains(row)) return;
+    const top = row.getBoundingClientRect().top;
     nextTick(() => {
-      if (row?.isConnected && !atBottom) {
-        const d = row.getBoundingClientRect().top - top;
-        if (Math.abs(d) >= 1) el.scrollTop += d;
-      }
-      if (!old) return;
-      // 这时「跟到底」（上面那个 watch 排的 nextTick）已经先做完了
-      const lift = last?.isConnected ? last.getBoundingClientRect().top - lastTop : 0;
-      if (lift < -1) body.animate([{ transform: `translateY(${-lift}px)` }, { transform: 'none' }],
-                                  { duration: 420, easing: 'cubic-bezier(0.3, 1.45, 0.55, 1)' });
-      let seen = false;
-      for (const c of body.children) {
-        if (old.has(c)) { seen = true; continue; }
-        if (seen && c.classList.contains('row') && !c.classList.contains('k-user')) {
-          c.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
-        }
-      }
+      if (!row.isConnected || atBottom) return;
+      const d = row.getBoundingClientRect().top - top;
+      if (Math.abs(d) >= 1) el.scrollTop += d;
     });
   }, { flush: 'pre' });
 
+  // 内容带来的变化（推送来了新条目、工具结果，这一轮开始、结束，发送中那颗、草稿、后台任务这几行进出）不一下跳过去（flow.js）：
+  // 改界面之前记下视口附近的行，改完从原来的高度、位置弹到新的；停在底部时边弹边贴底，旧内容往上走、底下的状态块不动。
+  // 草稿只是多了字时不经过这里，由草稿气泡上的 v-grow 自己长。换了会话、按需接上卸掉一段（shift）、还在开的不动
+  watch(() => {
+    const t = current.value;
+    return t && [t.id, t.items, t.running, t.recordsLoading, t.recordPending, t.statePending, t.pending.length, t.drafting.length, t.bg?.length || 0, !!t.wake, !!t.autoGo, t.staged?.length || 0, t.cut];
+  }, (now, was) => {
+    const tab = current.value, el = scroller.value;
+    if (!now || !was || now[0] !== was[0] || !el || !tab.shown || tab.shift || tab.loading) return;
+    const s = snap(el, follow.value && atBottom && !tab.cut);
+    if (s) nextTick(() => after(el, s));
+  }, { flush: 'pre' });
+  // 每一帧弹完高度以后（flow.js）：停在底部、开着跟随的贴到底。上一帧刚贴过、这一帧却往上去了，又不是内容变矮被浏览器收回来的，
+  // 就是用户自己往上拖（触摸、拖滚动条、键盘），从此不贴，等用户自己回到底部。点「回到底部」的滚动动画进行中不贴
+  let gluedEl = null, gluedTop = 0, gluedAt = 0;
+  // 贴完以后、画出来之前又有东西改了正文高度（排在这一帧贴底之后的改界面）：正文的内容高度一变就再贴一次。
+  // ResizeObserver 的回调在排版之后、绘制之前，补齐、贴底照样赶在这一帧画出来之前。只看内容框，evenOut 改补白不触发，不会循环
+  const watched = new WeakSet();
+  const reGlue = new ResizeObserver(() => glueNow());
+  function glueNow() {
+    const el = scroller.value, tab = current.value;
+    const body = el?.querySelector(':scope > .log-body');
+    if (body && !watched.has(body)) { watched.add(body); reGlue.observe(body); }
+    if (!el || !tab || !follow.value || !atBottom || tab.cut || tab.shift || mmAnim) return;
+    const now = performance.now();
+    if (el === gluedEl && now - gluedAt < 120 && el.scrollTop < gluedTop - 1 && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      userUp = true;
+      atBottom = false;
+      return;
+    }
+    evenOut(el);
+    el.scrollTop = el.scrollHeight;
+    gluedEl = el; gluedTop = el.scrollTop; gluedAt = now;
+  }
+  setGlue(glueNow);
+  // 状态块、草稿这些行离场（index.html 里 <transition> 的 leave）：淡出、高度收到 0 再拿掉。
+  // 单独画的草稿行换成正式的那一行时直接拿掉，正式的接着它的高度长（flow.js 的 after）：落进记录了（tabs.js 的 landing），
+  // 或者思考那一行这时才写进记录、草稿挪进了它的气泡里（tabs.js 的 draftHost；字是直接推的，记录要等推送循环，常常晚到）。
+  // 不在眼前的标签页也直接拿掉
+  const flowLeave = (el, done) => {
+    const tab = current.value, mid = el.dataset.mid;
+    if (!tab?.shown || el.closest('.log') !== scroller.value || (mid && (tab?.landing || tab?.draftHost?.mid === mid))) return done();
+    leave(el, done);
+  };
+
   return { mm, mmSoon, mmClick, mmHover, onScroll, onWheel, farFromBottom, farFromTop, jumpPeek, jumpUp, jumpTurn, jumpGone, jumpEnd, peekJump, backToTop, backToBottom, scrollToEnd,
-           stickToBottom, recalibrate, fetchEarlier, fetchLater };
+           stickToBottom, recalibrate, fetchEarlier, fetchLater, flowLeave };
 }

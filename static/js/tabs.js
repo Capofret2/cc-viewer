@@ -1,12 +1,16 @@
 // 标签与推送：一个标签就是一个会话文件，自己带着条目、草稿、滚动容器和渲染缓存
 const { ref, reactive, computed, watch, nextTick } = Vue;
-import { api, store, say, fail, toast, me, fileName } from './util.js';
+import { api, store, say, fail, toast, me, fileName, splitProgress, rewriteNotes } from './util.js';
 import { randomKao } from './kao.js';
 import { setCallAccounts, setCallCovered, setCallFree, setCallPrices } from './points.js';
 import { foldPrefixes } from './item-row.js';
 import { mergeQun, loadQun } from './qun.js';
 import { phaseLine } from './phase.js';
 import { screenRename } from './screen-clock.js';
+import { renameHistory } from './input-history.js';
+import { diagnosticRename, diagnosticResult } from './diagnostics.js';
+import { mergeDraft, pruneDrafts } from './draft.js';
+import { LIVE_KEYS, applyLive, applyReply, pendingAfterRecords, pendingText, applyMetadata, recordRequest, recordsCurrent, needsRecords, applyRecovery, legacyState, hiddenSends } from './state-sync.js';
 
 // focus：有没有人正等着它（用户正在看、正在改名这些）。服务器先解析这种，后台恢复的排队；旧服务器不认这个字段，照常打开。
 // 只有恢复队伍里排着的后台标签页交 false，和切不切过去没有关系
@@ -14,6 +18,7 @@ export const openOnServer = (path, focus = true) => api('/api/tabs', { method: '
 
 // 一次只开一个会话时（没开底部标签页），换走或刷新页面后这个标签页还留不留：
 // 还没说第一句话的新会话标签页里写了东西、或者正在建会话的留着，别的收掉（app.js 换会话时、load 恢复时）
+const ON_WAY = new Set(['sending', 'accepted', 'handed', 'capacity_wait']);
 export const stays = tab => !!(tab.fresh && (tab.busy || tab.draft?.trim() || tab.attach?.length || tab.files?.length));
 
 // 碰到 404 时怎么重新打开：useTabs 起来以后换成它的恢复队伍（同一个标签页只开一次、按先后排，见 reopen），
@@ -25,9 +30,14 @@ let reopenVia = tab => openOnServer(tab.path).then(brief => Object.assign(tab, b
 export function takeRejected(tab, rejected) {
   const sent = rejected && tab.inflight?.[rejected.nonce];
   if (!sent) return;
+  if (rejected.nonce.startsWith('fifo1.')) {
+    for (const p of tab.pending) if (p.nonce === rejected.nonce) Object.assign(p, {state:'rejected',error:rejected.why});
+    delete tab.inflight[rejected.nonce]; return;
+  }
   delete tab.inflight[rejected.nonce];
   tab.pending = tab.pending.filter(x => !sent.ids.includes(x.id));
   tab.failed = { text: sent.text, images: sent.images, files: sent.files, error: rejected.why };
+  diagnosticResult(tab, sent.diagnostic || rejected.nonce, 'rejected');
 }
 
 // 当前的号被预测拦截拦下、服务器自动换了个号接着发（server.hand_over、Birth 的 switched）：提示一行，同一次只提示一回。
@@ -76,8 +86,13 @@ function calls(tab, visible, hiddenKey) {
   let cur = null;
   const flush = () => {
     if (!cur) return;
-    const all = cur, first = all[0], last = all[all.length - 1];
-    const parts = [];
+    const all = cur, first = all[0];
+    const parts = [], nativeThoughts = new Map();
+    // 思考是晚到的显示补充，挂在原步骤上；先收齐放到正文/工具之前，不制造一条末尾气泡。
+    for (const item of all) if (item.nativeThinking?.trim() && !nativeThoughts.has(item.nativeStep || item.mid))
+      nativeThoughts.set(item.nativeStep || item.mid, { kind: 'thinking', text: item.nativeThinking,
+        seq: 'native-think-' + (item.nativeStep || item.mid), mid: item.mid, ts: item.ts });
+    parts.push(...nativeThoughts.values());
     for (const item of all.filter(i => visible(i) && !(i.kind === 'thinking' && !i.text?.trim()))) {
       const prev = parts[parts.length - 1];
       if (item.nativeChunk && prev?.nativeChunk && item.kind === prev.kind && item.mid === prev.mid)
@@ -90,9 +105,10 @@ function calls(tab, visible, hiddenKey) {
     const cont = seen.has(first.mid);
     seen.add(first.mid);
     const hit = old.get(first.seq);
-    const row = hit && hit.all.length === all.length && hit.all[all.length - 1] === last && hit.done === done
+    const row = hit && hit.all.length === all.length && hit.all.every((item, k) => item === all[k]) && hit.done === done
       && hit.hiddenKey === hiddenKey && hit.thinkKey === thinkKey && hit.cont === cont ? hit : Object.freeze({
         kind: 'call', seq: first.seq, ts: first.ts, mid: first.mid, model: first.model, effort: first.effort, sidechain: first.sidechain,
+        pricingModel: first.pricingModel, nativePricing: first.nativePricing,
         // 同一次调用的几个条目各带一份用量，靠前的可能是流式写到一半的中间数：各项取最大
         use: all.reduce((u, i) => (i.use ? Object.fromEntries(Object.keys(u).map(k => [k, Math.max(u[k], i.use[k] || 0)])) : u),
                         { in: 0, cw: 0, cr: 0, out: 0, cw1h: 0 }),
@@ -120,7 +136,31 @@ function calls(tab, visible, hiddenKey) {
   }
   flush();
   callCaches.set(tab, next);
+  // 拆分发送的进度（util.js 的 splitProgress）只画这一轮第一次请求的：把那次请求挂到用户这句话上（item-row.js 的 splitNotes 在上方画灰字），
+  // 没变就沿用同一个对象，不然每次重算这句话都整行重画
+  // 整段重写（util.js 的 rewriteNotes）每一次都展示给用户：这一轮里每次请求的（子代理的也算）都挂到用户这句话上（rewriteOf），
+  // 中间几步折起来时照样看得到
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].kind !== 'user') continue;
+    let call = null;
+    const rewrites = [];
+    for (let j = i + 1; j < out.length && out[j].kind !== 'user'; j++) {
+      if (out[j].kind !== 'call') continue;
+      if (!out[j].sidechain) call ??= out[j];
+      if (rewriteNotes(out[j].parts).length) rewrites.push(out[j]);
+    }
+    const split = call && splitProgress(call.parts).length ? call : null;
+    if (split || rewrites.length) out[i] = withSplit(out[i], split, rewrites);
+  }
   return out;
+}
+const splitJoins = new WeakMap();
+function withSplit(user, call, rewrites) {
+  const hit = splitJoins.get(user);
+  if (hit && hit.call === call && hit.rewrites.length === rewrites.length && hit.rewrites.every((c, k) => c === rewrites[k])) return hit.row;
+  const row = Object.freeze({ ...user, splitOf: call, rewriteOf: rewrites });
+  splitJoins.set(user, { call, rewrites, row });
+  return row;
 }
 
 const TAIL = 300;   // 第一次打开只画末尾这些条：几千条的长会话首屏才不会卡着等
@@ -164,13 +204,16 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   function makeTab(brief) {
     const tab = reactive({
       ...brief,
-      items: [], gen: '', unread: 0, pending: [],
+      items: [], gen: '', unread: 0, pending: [], turnResults: brief.results || 0,
+      // 边生成边推的正文草稿（draft.js）；draftN 每并进一帧加一（minimap.js 据此跟到底）；landing：草稿刚落进记录换成正式气泡，这一下不播动画
+      drafting: [], draftN: 0, landing: false,
       // offset：手上这批条目之前还有多少条没取（0 就是从头都在）；earlier：正在往上补。
       // cut：手上这批的底下卸掉过、没到会话末尾（往上翻远了），这时 total 才是末尾在哪；later：正在往下接。
       // shift：刚换过、卸过手上这批（不是新消息），刻度尺那边别把它当新内容去跟到底、做淡入（minimap.js）
       offset: 0, earlier: false, cut: false, later: false, shift: false,
       failed: null,   // 上一句没发出去的话，旁边会给个重试按钮
       inflight: {},   // 已经交给查看器、还可能在后台被退回的话：编号 → { text, images, files, ids 气泡 }（见 takeRejected）
+      contentReady: false, recordsLoading: false, recordPending: false, recordFailures: 0, replyStates: {},
       loadError: '',  // 内容没取到（或推送来的没接上、补拉又失败）的原因，对话区底部显示并给个重试
       loading: !!brief.loading,   // 在恢复队伍里排着或正在开（见 reopen），对话区转圈写「正在加载」
       sending: false, staging: false, stopping: false,   // 正在发话 / 正在存待发的话 / 已经请求打断、等它停下
@@ -206,9 +249,31 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
         for (let i = r.length - 1; i >= 0; i--) if (r[i].kind === 'user') return r[i];
         return null;
       }),
+      // 边写边出的草稿画在哪：会话最后一个请求气泡就是这条回复的（思考那一行先写进了记录，气泡只有头部），草稿接在它里面（draftIn，
+      // item-row.js 的 drafts），落进记录时就地换成正式的那段；还没有它的，单独画一行和请求气泡一模一样的（draftOut，index.html 的 .row.drafting），
+      // 落进记录时换成正式的那一行。两种换的时候高度都不变，只从淡色亮回来
+      draftHost: computed(() => {
+        if (!tab.drafting.length) return null;
+        const r = tab.rows;
+        for (let i = r.length - 1; i >= 0; i--) if (r[i].kind === 'call') return tab.drafting.some(x => x.mid === r[i].mid) ? r[i] : null;
+        return null;
+      }),
+      draftIn: computed(() => {
+        const host = tab.draftHost;
+        return host ? tab.drafting.filter(x => x.mid === host.mid) : null;
+      }),
+      draftOut: computed(() => {
+        const host = tab.draftHost, by = new Map();
+        for (const x of tab.drafting) if (x.mid !== host?.mid) (by.get(x.mid) || by.set(x.mid, []).get(x.mid)).push(x);
+        return [...by].map(([mid, parts]) => ({ mid, parts }));
+      }),
       results: computed(() =>
         Object.fromEntries(tab.items.filter(i => i.kind === 'result').map(i => [i.id, i]))),
     });
+    if (brief.live) {
+      applyLive(tab, brief.live, true);
+      if (tab.stopForInput && !tab.fresh) queueMicrotask(()=>syncState(tab));
+    }
     return tab;
   }
   // 内容区挂上来了：要是之前看过、切走后被释放（超出常驻个数）又重画的，回到上次看到的位置
@@ -229,11 +294,23 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   // 位置都是「全局第几条」，手上这批从 tab.offset 开始
   const sameJson = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b));
   function apply(tab, { items, start, tablesDelta, ...meta }) {
+    if (!recordsCurrent(tab, meta)) return false;
     const had = tab.offset + tab.items.length, was = tipOf(tab);
+    if (meta.live) {
+      const first = !tab.inputRestoreEpoch || tab.inputRestoreEpoch !== meta.live.epoch;
+      applyLive(tab, meta.live);
+      if (first && tab.stopForInput && tab.liveEpoch === meta.live.epoch) {
+        tab.inputRestoreEpoch = tab.liveEpoch; queueMicrotask(()=>syncState(tab));
+      }
+    }
+    if (tab.liveEpoch) for (const k of LIVE_KEYS) delete meta[k];
+    if ('results' in meta) { tab.turnResults = meta.results; delete meta.results; }
+    delete meta.live;
     // 推送里那几张表只带了变了的条目（订阅时说了 delta=1，服务器 publish 才这么发）：思考跳数表并进已有的，不能整份换掉；
     // 回复对照表、预定付费表、特惠免掉表本来就是并进全局的（setCallAccounts / setCallCovered / setCallFree），不用另管。整段拉取给的是整份，照旧换
     if (tablesDelta && meta.think) meta.think = { ...(tab.think || {}), ...meta.think };
     const regen = 'gen' in meta && meta.gen !== tab.gen;
+    if (regen && tab.gen) tab.retiredGens = [...(tab.retiredGens || []), tab.gen].slice(-16);
     if (tab.cut && start >= had && !regen) {
       // 手上这批没到末尾（往上翻远了，底下卸掉了）：新来的离视口远着，不接，只记总数和状态（下面 meta 里的 total），回到底部时再取末尾
     } else if (start > had || start < tab.offset || regen) {
@@ -247,29 +324,46 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     }
     // 推送每次都带着整份 modes、staged、spent 这些，内容没变也是新对象，照旧整个赋值会让读它们的那几块（顶栏、输入框、标签栏）白画一遍。
     // 内容一样的就不换（按 JSON 比，键的先后不同算变了，照旧换）；原来没有的键照旧加上
-    for (const [k, v] of Object.entries(meta)) if (!(k in tab) || !sameJson(tab[k], v)) tab[k] = v;
+    const record = {};
+    for (const k of ['gen','total','v']) if (k in meta) { record[k] = meta[k]; delete meta[k]; }
+    applyMetadata(tab, Object.fromEntries(Object.entries(meta).filter(([k,v]) => !(k in tab) || !sameJson(tab[k],v))));
+    Object.assign(tab, record);
     if ('qun' in meta || tab.qunView) loadQun(tab);   // 群聊会话：开关变了、群里来了新气泡（版本号变了才真去取）
-    takeRejected(tab, meta.rejected);
+    takeRejected(tab, tab.liveEpoch ? tab.rejected : meta.rejected);
     noteSwitch(tab, meta.switched);
     setCallAccounts(meta.calls);   // 每条回复是哪个号发的：详情里写号名，限量号的点数换成对位色
     setCallPrices(meta.callPrices); // 预估随后由平台实扣替换，包含真实零扣费。
     setCallCovered(meta.covered);  // 由预定付了的回复各有几成：那一份点数写成蓝的
     setCallFree(meta.free);        // 特惠结算时记下的免了几成：那一份写成主题色
-    if ('phase' in meta) tab.phaseAt = Date.now();   // 阶段里的秒数是服务器发出时的，从收到这刻起前端接着数
+    if ('phase' in meta) { tab.phaseAt = Date.now(); tab.statePending = false; tab.stateError = ''; }   // 阶段里的秒数是服务器发出时的，从收到这刻起前端接着数
     if ('bg' in meta) tab.bgAt = Date.now();          // 后台任务跑了多久，同样从收到这刻起接着数
     // 打断生效了（或者这一轮自己结束了）。打断后 CLI 会马上拿排着的插话开新的一轮，「不在跑」只有几十毫秒、推送赶不上，
     // 所以结果消息数（results）和点打断时不一样了，也算被打断的那一轮已经停了（换了驱动时数会变小，也算）
-    if (!tab.running || (tab.stopping && tab.results !== tab.stopAt)) tab.stopping = false;
+    if (!tab.running || (tab.stopping && tab.turnResults !== tab.stopAt)) tab.stopping = false;
     // 状态那句话的全文卡片固定住了（chat.js 的 workTipPin）：这一轮结束就收掉，下一轮不带着
     if (!tab.running) tab.workPin = tab.workHover = false;
-    // 记录里出现了同样的话，或者这一轮已经结束了，发送中的气泡就撤掉
-    if (tab.pending.length) {
-      tab.pending = tab.pending.filter(p => (tab.running || !p.sent) &&
-        !tab.items.slice(Math.max(0, p.at - tab.offset)).some(
-          i => i.kind === 'user' && !i.dup && i.text.trim() === p.text));
+    // 只在正式消息接替时撤临时气泡，上一轮停下不能吃掉尚未落地的插话。
+    tab.pending = pendingAfterRecords(tab.pending, tab.items, tab.offset, tab.gen);
+    // 只把还在路上的打回待确认；核对出了结论的（send-fix.js）不再打回去，不然每次推送都重新核对一遍
+    for (const p of tab.pending) if (p.nonce && !p.messageUuid && !tab.running && p.sent && ON_WAY.has(p.state)) p.state = 'unknown';
+    for (const [nonce, sent] of Object.entries(tab.inflight)) if (!tab.pending.some(p => sent.ids.includes(p.id))) delete tab.inflight[nonce];
+    // 草稿只在正式记录接替或服务端确认作废后撤除；执行结束不代替记录证据。
+    const pruned = pruneDrafts(tab.drafting, tab.items, tab.running);
+    if (pruned) {
+      // 落进记录的那段直接换成正式气泡：单独画的草稿行不播离场（minimap.js 的 flowLeave），正式的那一行接着它的高度长、
+      // 不淡入、只从淡色亮回来（flow.js 的 after），不然同一段字会闪一下
+      if (pruned.landed) {
+        tab.landing = true;
+        clearTimeout(tab.landingTimer);
+        tab.landingTimer = setTimeout(() => (tab.landing = false), 400);
+      }
+      tab.drafting = pruned.keep;
     }
     const added = tipOf(tab) - was;
     if (added > 0 && tab.id !== active.value) tab.unread += added;
+    tab.contentReady = true;
+    tab.recordPending = !tab.cut && needsRecords(tab);
+    return true;
   }
   // 会话末尾在第几条：手上这批到了末尾就是它的结尾，没到（cut）就是服务器说的总数。推送接着它往后推，发话也从它往后找自己那句
   function tipOf(tab) {
@@ -278,6 +372,47 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   // 失败时把原因记在标签页上（对话区底部显示、带重试），再往外抛；只想补拉不想处理错误的调用方 catch 掉就行，不会静默。
   // 同一个标签页正在补拉时又要补拉（重连、推送接不上、重新打开几处同时来）：不并发再发，等这次完了再补一次，
   // 几个人一起等的也只补这一次（以前服务器重启后同一个网页对同一个标签页要取四五遍）
+  const stateReads = new WeakMap(), stateRetries = new WeakMap();
+  function syncState(tab) {
+    if (tab.fresh) return Promise.resolve();
+    if (stateReads.has(tab)) return stateReads.get(tab);
+    tab.statePending = true;
+    const askedEpoch = tab.liveEpoch, askedVersion = tab.liveVersion;
+    const p = api(`/api/tabs/${tab.id}/state?recover=1`).then(r => {
+      if (applyRecovery(tab, r, mergeDraft)) {
+        takeRejected(tab, tab.rejected);
+        if (tab.stopForInput && me.name) {
+          try {
+            const key='stop-input-v1:'+JSON.stringify([me.name,tab.id]), raw=sessionStorage.getItem(key);
+            if(raw){const x=JSON.parse(raw);let complete=true;
+              for(const [nonce,text] of Object.entries(x.inputs||{})) {
+                const receipt=x.epoch===tab.liveEpoch && r.live.receipts?.[nonce];
+                if(!receipt) {complete=false;if(!hiddenSends(tab)[nonce]&&!tab.pending.some(p=>p.nonce===nonce))tab.pending.push({id:nonce,nonce,text,part:0,mid:true,shots:[],state:'unknown',at:0,sent:false});}
+              }
+              if(complete)sessionStorage.removeItem(key);
+            }
+          } catch(e){tab.stateError='无法恢复本页保存的插话，请核对聊天记录';}
+        }
+      }
+      else if (r.live?.epoch === tab.liveEpoch && r.live.version < tab.liveVersion) tab.statePending = false;
+      tab.stateFailures = 0;
+      tab.recordPending = !tab.cut && needsRecords(tab);
+    }).catch(e => {
+      if (e.status === 404 && !tab.liveEpoch) { tab.statePending = false; return; }
+      if (tab.liveEpoch === askedEpoch && tab.liveVersion === askedVersion) tab.stateError = `状态待同步：${e.message}`;
+    }).finally(() => {
+      stateReads.delete(tab);
+      if (tab.stateError && !stateRetries.has(tab) && tabs.value.includes(tab) && !document.hidden) {
+        tab.stateFailures = (tab.stateFailures || 0) + 1;
+        stateRetries.set(tab, setTimeout(() => {
+          stateRetries.delete(tab);
+          if (tab.stateError && tabs.value.includes(tab) && !document.hidden) syncState(tab);
+        }, Math.min(10000, 1500 * 2 ** Math.min(tab.stateFailures, 3))));
+      }
+    });
+    stateReads.set(tab, p);
+    return p;
+  }
   const syncs = new WeakMap();   // tab → { p 正在补拉的这次, next 完了以后再补的那次 }
   function sync(tab) {
     if (tab.fresh) return Promise.resolve();   // 新会话标签页还没有会话可取
@@ -286,6 +421,8 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     if (job) return job.p.then(() => sync(tab));
     const cur = syncs.get(tab);
     if (cur) return (cur.next ||= cur.p.catch(() => {}).then(() => sync(tab)));
+    tab.recordsLoading = true;
+    const askedRecords = recordRequest(tab);
     const p = (async () => {
       try {
         // 手上这批没到末尾（cut）时只问末尾之后有没有新的，取回来也不接（apply），不然会把中间几千条一下全取回来
@@ -293,20 +430,37 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
           api(`/api/tabs/${tab.id}/items?since=${tipOf(tab)}&gen=${tab.gen}&tail=${TAIL}`));
         // 这份是服务器推第 r.v 次以前取的，等它回来的时候更新的推送已经到了、接上了：
         // 拿它覆盖会把推来的新条目截掉、把状态改回去，服务器认为都推过了不会再推，要刷新才看得到。同一代里比它旧就不用
-        if (r.gen === tab.gen && r.v != null && tab.v != null && r.v < tab.v) {
+        if (!recordsCurrent(tab, r, askedRecords)) {
+          tab.retryRecords = true;
           gapNote(tab, { kind: 'stale', have: tab.v, want: r.v });
         } else {
+          tab.retryRecords = false;
           apply(tab, r);
         }
         tab.loadError = '';
+        tab.recordFailures = 0;
         tab.okEpoch = epoch;
       } catch (e) {
         tab.loadError = e.message;
+        tab.recordFailures++;
         throw e;
       }
-    })().finally(() => syncs.delete(tab));
+    })().finally(() => {
+      syncs.delete(tab); tab.recordsLoading = false;
+      tab.recordPending = !tab.cut && (needsRecords(tab) || tab.retryRecords);
+      if (tab.recordPending || tab.loadError) scheduleRecords(tab);
+    });
     syncs.set(tab, { p, next: null });
     return p;
+  }
+  const recordTimers = new WeakMap();
+  function scheduleRecords(tab) {
+    if (recordTimers.has(tab) || document.hidden || !tabs.value.includes(tab)) return;
+    const timer = setTimeout(() => {
+      recordTimers.delete(tab);
+      if (tabs.value.includes(tab) && !document.hidden) sync(tab).catch(() => {});
+    }, Math.min(10000, 1500 * 2 ** Math.min(tab.recordFailures || 0, 3)));
+    recordTimers.set(tab, timer);
   }
   // 重新打开以后取一次内容：正在补拉的那次（多半就是碰到 404 等着重新打开的那次）开好以后会自己重取，不用再排一次
   const ensureSynced = tab => syncs.get(tab)?.p ?? sync(tab);
@@ -405,8 +559,9 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     if (!tab?.cut || tab.later) return false;
     tab.later = true;
     try {
+      const asked = recordRequest(tab);
       const r = await withTab(tab, () => api(`/api/tabs/${tab.id}/items?since=0&gen=&tail=${TAIL}`));
-      if (!tab.cut) return false;   // 等的时候已经接到末尾了
+      if (!tab.cut || !recordsCurrent(tab, r, asked)) return false;   // 等的时候已经接到末尾了
       tab.cut = false;
       apply(tab, r);
       return true;
@@ -447,14 +602,22 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     const tab = makeTab(brief);
     // 侧边栏的「最近」是一页页取的，没取到的不一定是新的：只有刚建成的才在列表还没重新取到时排到最上面（sessions.js 的 recentTabs）
     tab.bornAt = Date.now();
-    tab.pending = fresh.pending.map(p => ({ ...p, at: 0, sent: true }));
+    tab.pending = fresh.pending.map(p => ({ ...p, at: 0, sent: !p.localQueued }));
+    fresh.fifoPromoted = tab;
+    if (fresh.sendLane) { tab.sendLane = fresh.sendLane; tab.sending = !!tab.sendLane.n; }
+    tab.diagnosticAttempt = fresh.diagnosticAttempt;
     tabs.value.splice(i, 1, tab);
     screenRename(fresh.id, tab.id);   // 屏幕时间：新会话页上打字、看的时间跟到建成的会话
+    renameHistory(fresh.id, tab.id);   // 输入框历史：新会话页上发的那句跟到建成的会话
+    diagnosticRename(fresh.id, tab.id);
+    diagnosticResult(tab, fresh.birthAttempt || null, 'created');
     if (active.value === fresh.id) select(tab);
     await sync(tab).catch(() => {});
   }
   // 新会话标签页订阅到的推送（见 newFresh）
   async function onBirth(fresh, msg) {
+    if (msg.birthVersion != null && msg.birthVersion < (fresh.birthVersion || 0)) return;
+    if (msg.birthVersion != null) fresh.birthVersion = msg.birthVersion;
     const wait = fresh.birthWait;
     noteSwitch(fresh, msg.switched);
     if (msg.born) {
@@ -469,7 +632,8 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
       const last = msg.last ? phaseLine(msg.last) : null;
       const why = msg.gone ? '服务器已重启，无法确认新会话是否创建成功；请先在「最近会话」中查找，未找到再重新发送'
         : `${msg.error}${last ? `（最后状态：${last.src} · ${last.text}）` : ''}`;
-      return wait?.reject(new Error(why));
+      // birth 标明来历：gone 是不知道建没建（气泡转成待确认、去核对），error 是服务器明说没建成（chat.js 的 deliver）
+      return wait?.reject(Object.assign(new Error(why), { birth: msg.gone ? 'gone' : 'error' }));
     }
     Object.assign(fresh, { running: true, phase: msg.phase, phaseAt: Date.now() });
   }
@@ -577,9 +741,9 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     // 以前一起抄过来，刷新页面恢复的标签页手上一条都没有、代号却对上了，第一次取内容就从第 0 条全取（since=0），
     // 首屏只取末尾 TAIL 条落了空（5615 条的会话一打开就是 1466 行、九万多个节点，手机上滚动卡顿）；
     // 服务器重启后重新打开的，内容换了代也会拿新代号去接旧条目
-    const { gen, ...rest } = brief;
-    Object.assign(tab, rest);
+    applyReply(tab, brief, true);
     screenRename(old, brief.id);
+    diagnosticRename(old, brief.id);
     if (active.value === old && old !== brief.id) active.value = brief.id;
   }
   reopenVia = tab => reopen(tab).catch(e => { dropDead(tab, e); throw e; });
@@ -758,7 +922,10 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   let echoTimer = 0, connectTimer = 0;
   // 推送断了：浏览器报连接出错，或者 20 秒什么都没收到（正常 15 秒一次心跳）。看板上挂个红标签，重新收到东西就撤
   const pushLost = ref(false);
-  const syncAll = () => tabs.value.forEach(t => sync(t).catch(() => {}));
+  const syncAll = () => tabs.value.forEach(t => {
+    if (t.liveEpoch) syncState(t);
+    sync(t).catch(() => {});
+  });
   // 要订阅的：开着的标签页（一次只开一个会话时马上要收掉的那个除外，见 openWith），加上正在打开、等订阅上再取内容的。
   // 新会话标签页说出第一句话以后，订阅的是服务器给的那个编号（birth）
   const wanted = () => [...new Set([...tabs.value.filter(t => !t.leaving), ...opening.keys()]
@@ -781,13 +948,14 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
     if (source && ids.length === live.size && ids.every(id => live.has(id))) return;
     if (!source) lastSeen = Date.now();
     // delta=1：几张附带的表只收变了的条目（见 apply）。没重启的旧服务器不认这个参数，照旧发整份，apply 也照旧处理。
-    // side=1 同理：旧服务器不认，不回 sideFeed，侧边栏照旧轮询
-    const es = next = new EventSource(`/api/stream?ids=${ids.join(',')}&delta=1&side=1`);
+    // side=1 同理：旧服务器不认，不回 sideFeed，侧边栏照旧轮询。draft=1：要边生成边推的正文草稿，旧服务器不认就不推，回复照旧整段出现
+    const es = next = new EventSource(`/api/stream?ids=${ids.join(',')}&delta=1&side=1&draft=1&state=1`);
     es.onopen = () => {
       lastSeen = Date.now();
       pushLost.value = false;
       clearTimeout(retryTimer);
       retryTimer = 0;
+      es.stateFeed = false;
       es.every = 0;   // 心跳间隔等这次连上以后的第一个心跳再认：重连上的可能是重启成旧版本的服务器（不带间隔），不能照旧标黄
       es.side = false;   // 侧边栏下发同理，等这次连上以后的 sideFeed 再认，先照旧轮询
       if (es === source) onSideFeed?.(false);
@@ -843,10 +1011,20 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   function onPush(es, e) {
     lastSeen = Date.now();
     pushLost.value = false;
+    if (es !== source && es !== next) return;
     const msg = JSON.parse(e.data);
+    if (msg.stateFeed) { es.stateFeed = true; return; }
+    if (msg.sideError) { onSideFeed?.(false); onSide?.(msg); return; }
     if (msg.ping) {
       es.every = msg.every || 0;   // 新后端的心跳带着间隔（秒），见 pushEvery
+      if (es === source && !es.stateFeed && !msg.states) {
+        for (const t of tabs.value) if (t.liveEpoch) { legacyState(t); sync(t).catch(() => {}); }
+      }
       if (msg.v && es === source) reconcile(msg.v);
+      if (msg.states && es === source) for (const [id, version] of Object.entries(msg.states)) {
+        const t = tabs.value.find(t => t.id === id);
+        if (t && (t.liveEpoch !== version.epoch || t.liveVersion !== version.version)) syncState(t);
+      }
       return;
     }
     // 侧边栏随推送下发（server.side_feed_tick）：sideFeed 是新后端认得 side=1 的那一声，之后状态点、分身药丸和列表要重取都从这里来。
@@ -856,7 +1034,8 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
       if (es === source) onSideFeed?.(true);
       return;
     }
-    if (msg.side || msg.famDirty || msg.sideDirty) return onSide?.(msg);
+    // done：完工提醒（服务器 core/notify.py 在会话一轮做完时推，app.js 交给 notify.js）
+    if (msg.side || msg.famDirty || msg.sideDirty || msg.done) return onSide?.(msg);
     // 换连接那一会儿：旧连接收到的带内容的推送记下，新连接重放的同一条丢掉（只认带 start 的，补拉、删除这些照常处理）
     if ('start' in msg) {
       if (es === source && next) echo.add(e.data);
@@ -868,8 +1047,31 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
       const fresh = tabs.value.find(t => t.fresh && t.birth === msg.id);
       return fresh && onBirth(fresh, msg);
     }
-    const tab = tabs.value.find(t => t.id === msg.id);
+    const tab = [...tabs.value, ...opening.keys()].find(t => t.id === msg.id);
     if (!tab) return;
+    if (msg.live && !('start' in msg)) {
+      const wasRunning = tab.running;
+      if (!applyLive(tab, msg.live)) syncState(tab);
+      else {
+        tab.recordPending = !tab.cut && needsRecords(tab);
+        if ((wasRunning && !tab.running) || tab.recordPending) {
+          if (!syncs.has(tab)) sync(tab).catch(() => {});
+        }
+      }
+      takeRejected(tab, tab.rejected);
+      noteSwitch(tab, tab.switched);
+      return;
+    }
+    // 边生成边推的正文草稿（服务器 push_draft，订阅时说了 draft=1 才有）：不带 start、不算推送编号，不能走下面「接不上就补拉」那条路
+    if (msg.draft) {
+      if (mergeDraft(tab.drafting, msg.draft, tab.items)) {
+        tab.draftN++;
+        tab.draftWitnessAt = Date.now();
+        if (['checking', 'starting'].includes(tab.phase?.kind)) { tab.statePending = true; syncState(tab); }
+        for (const x of tab.drafting) x.t ??= Date.now();   // 草稿时间取实际收到时刻
+      } else if (!msg.draft.drop && !tab.drafting.some(x => x.mid === msg.draft.mid)) syncState(tab);
+      return;
+    }
     // 看不到这个会话了（会话归属的用户收回了可见范围）：已经显示的内容也撤掉，写明原因；推送也不再给它发
     if (msg.denied) return Object.assign(tab, { items: [], offset: 0, cut: false, loadError: msg.denied, running: false });
     // 会话归档了（这台设备之外归档的、跟着父会话一起归档的，或者同一会话经别的路径开着的标签页）：关掉，说是谁什么时候归档的、怎么取消。
@@ -915,7 +1117,10 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   // 连接「半死」时浏览器既不报错也不重连（手机切后台、锁屏、隧道断过一下），发出去的话就一直挂着「发送中」：
   // 服务器每 15 秒有一次心跳，超过 45 秒什么都没收到就当它断了，重连并补拉；切回前台、网络恢复时也立刻重连
   // 这几种重连都可能是真断过：连上以后算新的一轮
-  const reconnectLost = () => { dropped = true; onSideFeed?.(false); connect(); };
+  const reconnectLost = () => {
+    for (const t of tabs.value) if (!t.fresh) { t.statePending = true; t.recordsLoading = true; }
+    dropped = true; onSideFeed?.(false); connect();
+  };
   setInterval(() => {
     if (!loaded || !(source || next)) return;
     const quiet = Date.now() - lastSeen;
@@ -931,6 +1136,6 @@ export function useTabs({ show, onSettings, onResume, onSide, onSideFeed, single
   const pushEvery = () => source?.every || 0;
 
   return { tabs, active, current, scroller, rows, setLog, load, connect, select, close, openTab, openSid,
-           loadEarlier, loadLater, loadHead, loadTail, trim, tipOf, stepTab, ensureLoaded, newFresh, promote,
-           pushQuiet, pushEvery, pushLost, retrySync };
+           loadEarlier, loadLater, loadHead, loadTail, trim, tipOf, stepTab, ensureLoaded, newFresh, promote, takeBirth: onBirth,
+           pushQuiet, pushEvery, pushLost, retrySync, syncState, pendingText, retryQun: tab => loadQun(tab, true) };
 }

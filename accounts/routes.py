@@ -1,4 +1,4 @@
-"""号和额度的接口：额度、本轮额度、手动刷新、自动切号开关；挑号（推荐规则、新会话和压缩后用哪个号、下次用哪个号、等重置）、限额和冷却、预测拦截和拦下后的复核、换算系数自检，以及定时查额度、挑号的后台（换号的动作在 convo）（2026-11 从 server.py 拆出）"""
+"""号和额度的接口：额度、本轮额度、手动刷新；挑号（推荐规则、新会话和压缩后用哪个号、下次用哪个号）、限额和冷却、预测拦截和拦下后的复核、换算系数自检，以及定时查额度、挑号的后台（换号的动作在 convo）（2026-11 从 server.py 拆出）"""
 import asyncio
 import itertools
 import json
@@ -8,8 +8,8 @@ import time
 import traceback
 from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
-from core import api_calls, runtime, side, calls, hostfs, instance
-from accounts import routing
+from core import api_calls, call_jobs, runtime, side, calls, hostfs, instance, notify
+from accounts import routing, hot_slots
 from private import isolation
 from family import subsessions
 from convo import heat
@@ -20,11 +20,11 @@ from ledger.users import Who
 from datetime import datetime
 from core.files import project_roots
 from core.push import WatchRound, WatchState, watch_step
-from core.quota import LANE_SHARE_GUESS, LIMIT_KEYS, QUOTA_DIR, can_pay, history_five, history_lock, lane_of, lane_out, lane_until, limit_until, quota, read_history, room_for
+from core.quota import LANE_SHARE_GUESS, LIMIT_KEYS, QUOTA_DIR, can_pay, history_five, history_lock, lane_gone, lane_of, lane_out, lane_until, limit_hits, limit_until, quota, read_history, room_for, broken, broken_marks, probe_fails
 from core.routes import ShowTestsBody
 from core.runtime import AUTO, SWITCH_TEXT, config, hooks
 from core.side import heat_last, save_seen, session_titles, tab_heat, turn_done
-from core.tabs import Tab, said_in, settings, tabs
+from core.tabs import Tab, tab_model, said_in, settings, tabs
 from core.web import full_only, hidden_from, plain_sub, who
 
 router = APIRouter()   # server.py 在原来这批接口的位置 include_router，注册顺序和拆之前一样
@@ -97,6 +97,8 @@ def route_rows(me: Who, paid_ok: bool, environment: str | None, family: str = "c
     private, iso, solo = environment == "private", isolation.accounts(), isolation.private_only()
     # 正在挑号的会话闲了多久（分钟）：新会话是 None；给了编号却不在 route_last 里的，是 12 小时以上没调用过了，预计用量按 0 算
     own_idle = None if not sid else (now - route_last[sid]) / 60 if sid in route_last else math.inf
+    # 热会话名额按谁算（同 hot_slots.gate 的调用处）：已有的会话按它的归属用户，新会话按挑号的这个人
+    payer = (users.owner_of(sid) if sid else None) or me.name
     out = []
     for a in runtime.ACCOUNTS:
         # 只挑 family 这一家的号：自动挑号不该悄悄把新会话换成另一家的模型（GPT 号、API 号要用就自己选），
@@ -146,7 +148,17 @@ def route_rows(me: Who, paid_ok: bool, environment: str | None, family: str = "c
             why += "，" + how
         if model and lane_out(a, model, now, snaps.get(a) or {})[0]:
             key, U = (2, 0.0), 0.0
-            why += f"，{lane_of(model).title()} 单独的本周额度用完了"
+            lane = lane_of(model)
+            why += f"，这个号没有 {lane.title()} 的额度" if lane_gone(a, lane, snaps.get(a) or {}) else f"，{lane.title()} 单独的本周额度用完了"
+        if hot_slots.check(sid, a, payer, now):
+            # 热会话名额（accounts/hot_slots.py）：这个会话此刻在这个号上占不到名额，挑了也会被拦下，对它就当这个号用光了（同上面的 lane_out），
+            # 自己先用的预定也不往前提（同一个人在某号上已经占满名额时，新会话、冷了回来的会话不再自动挑到该号）
+            key, U, front = (2, 0.0), 0.0, False
+            why += "，热会话名额满了"
+        if (bad := broken(a, now)) or base_account(a) in probe_fails:
+            # 号用不了、或者最近一次查额度失败（读数是旧的，看着满也不可信）：排到最后，自己先用的预定也不往前提
+            key, U, front = (3, 0.0), 0.0, False
+            why += "，刚回不了话" if bad else "，最近一次查额度失败"
         out.append({"sort": (not front, cant, *key), "account": a, "key": key, "U": U,
                     "why": f"{why}（这个人付不起这个限量号）" if cant else why})
     out.sort(key=lambda x: x["sort"])   # 排序是稳定的：一样的保持账号表的顺序
@@ -181,28 +193,34 @@ def auto_account(me: Who, paid_ok: bool, environment: str | None, sid: str | Non
 switched_n = itertools.count(1)
 
 
-def may_switch(me: Who, sid: str | None) -> bool:
-    """这个会话能不能自动换号（被拦下时切号、压缩后重新挑号）：发话的人没在设置里关掉自动切号，而且它不是分身。
-    分身（subsessions.is_fork，整段分叉出去的子会话）和父会话、别的分身的缓存都在同一个号上，自动换号就是把冷的上下文整段重写一遍，
-    所以不自动换号；额度用完就停下，汇报里告诉父会话怎么接手（subsessions.TAKE_OVER）。"""
-    return users.auto_switch(me) and not (sid and subsessions.is_fork(sid))
+def may_switch(sid: str | None, forced: bool = False) -> bool:
+    """这个会话能不能自动换号（被拦下时切号、压缩后重新挑号、冷了以后重新挑号）：顶层会话一律能，没有开关
+    （自动切号始终开启、所有人一致，界面上不设开关；以前存下的「关」不认，见 ledger/users.py 读用户表那里）；
+    挂在别的会话下面的不换（分身、从头开的子会话都算，subsessions.parent_of）。
+    分身和父会话、别的分身的缓存都在同一个号上，自动换号就是把冷的上下文整段重写一遍；从头开的子会话也一样不换（子会话额度用完就停下），
+    由开它的会话管：额度用完就停下，汇报马上转回开它的会话、写明是额度停的和怎么接手（subsessions.TAKE_OVER、FRESH_LIMIT），
+    由那边决定换号接手还是等额度。升级成顶层会话（ccsub up）以后照普通会话的规矩换。
+    forced：传话加了 --force（family.routes.relay → convo.routes.hand_over），是开它的会话（或用户明确要求）认下整段重写、显式接手，
+    分身、子会话也换（带强制就是允许切号，冷了无需固守原号）。"""
+    return bool(forced or not (sid and subsessions.parent_of(sid)))
 
 
 def compact_pick(tab: "Tab", me: Who) -> str | None:
     """上下文压缩以后的第一轮发话（记录里的压缩分界比上一轮发话时多了）：按新建会话同一套挑号（default_account，
     auto 时先用的预定优先、再挑最宽裕的）重新挑一次，挑出来的和现在用的不一样就返回它。
-    压缩后上下文整段换成了摘要，这一轮的缓存本来就要重写，换号不会多写多少。发话的人关了自动切号就不换，分身也不换（may_switch，规矩简单：分身一律不自动换号）。
+    压缩后上下文整段换成了摘要，这一轮的缓存本来就要重写，换号不会多写多少。挂在别的会话下面的分身、子会话不换（may_switch，规矩简单：一律不自动换号）。
     这个标签页头一回发话（查看器刚启动、或标签释放后重新打开）只记下数到几、不换：不知道之前那几次压缩以后发没发过话。"""
     n, seen = tab.session.compacts, tab.compacts_seen
     tab.compacts_seen = n
-    if tab.account in API_ENTRIES or seen is None or n <= seen or not may_switch(me, tab.sid):
+    # aws 会话（Amazon Quick）绑定在号上的上游会话里，不自动换号（同 switch_target）：用户的默认号也是 aws 号时，压缩后也不换过去
+    if tab.account in API_ENTRIES or account_family(tab.account) == "awsquick" or seen is None or n <= seen or not may_switch(tab.sid):
         return None
     if k := tab.session.calls_after_compact:
         # 压缩发生在一轮中间（自动压缩），压缩完 CLI 已经接着发过请求，压缩后的上下文已经写进了现在这个号的缓存：
         # 这时再换号不是「本来就要重写」，而是把重建好的缓存整段丢掉，所以不换
         print(f"[压缩后重新挑号] 会话 {tab.sid}：压缩后已在 {tab.account} 上接着发了 {k} 次请求，缓存建在这个号上，不换", flush=True)
         return None
-    to, why = default_account(me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None, tab.sid, tab.model)
+    to, why = default_account(me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None, tab.sid, tab_model(tab))
     if not to or to == tab.account:
         return None
     if account_family(to) != account_family(tab.account):   # 不换到另一家的号，同 switch_target
@@ -242,19 +260,23 @@ def default_account(me: Who = users.NOBODY, paid_ok: bool | None = None,
 hooks.default_account = default_account   # 登记给 core（runtime.hooks）：Tab 和配置接口用它定没选过号的会话用哪个号
 
 
-@router.post("/api/settings/auto-switch")
-def set_auto_switch(body: ShowTestsBody, me: Who = Depends(who)):
-    """「自动切号」开关：登录的人一选就存下来，各设备一样。"""
-    users.set_auto_switch(me, body.on)
-    return {"autoSwitch": users.auto_switch(me)}
-
-
 @router.get("/api/quota/{account}/round")
 def quota_round(account: str, me: Who = Depends(who)):
     """本轮额度只给登录用户；隐藏会话在后端按所属人合并，不下发明细。"""
     from accounts import quota_round as rounds
     if not me.name:
         raise HTTPException(401, "请登录后查看本轮额度")
+    from accounts import agy_pool
+    if agy_pool.is_pool(account):
+        # 反重力号的额度池（agy_pool）：看得见、能用这个号才给；读数是这个池的两栏，没有 5 小时栏的池（WEEK_ONLY）照「最近 5 小时」统计
+        from core.quota import account_quota
+        agy_pool.check_access(me, account)
+        snap = account_quota(account, time.time())
+        if not snap and agy_pool.reading(agy_pool.base_of(account)):
+            # 读数里根本没有这个池（例如免费档只报了 Gemini 本周一栏）：直接写明，不写「请稍后重试」让人一直等
+            return {"account": account, "status": "empty", "reset": None, "remaining": None, "slices": [],
+                    "message": f"这个号的额度读数里没有 {agy_pool.POOLS[agy_pool.split(account)[1]]} 这一栏"}
+        return rounds.current(me, account, snap, session_titles)
     account = base_account(account)
     if account not in runtime.ACCOUNTS or hidden_from(me, account):
         raise HTTPException(404, "未找到该账号")
@@ -286,6 +308,10 @@ def get_quota(limit: int = 50, me: Who = Depends(who)):
         for key in ("accounts", "expires", "balances", "peak"):
             q[key] = {a: v for a, v in q[key].items() if not admins_only(a)}
         q["log"] = [e for e in q["log"] if not admins_only(e.get("account"))]
+    # 热会话名额（hot_slots.quota_extra）排到最后补：它只给 q 里已经有的号补 hotSlots，反重力号的 agyQuota 是 acp_viewer 启动时
+    # 追加到列表末尾的，排在它前面就会漏掉反重力号。按模块名认，热更新换了函数对象也照样排到最后
+    for f in sorted(QUOTA_EXTRA, key=lambda f: getattr(f, "__module__", "") == "accounts.hot_slots"):
+        f(q, me)
     return q
 
 
@@ -294,6 +320,16 @@ probe_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)   # 同�
 last_probe: dict[str, float] = {}   # 号 → 上次查 /usage 的时间
 probe_waiting: set[str] = set()     # 已经排好一次延后自动查的号
 AUTO_PROBE_GAP = 180   # 自动查同一个号至少隔这么久
+def promo_version(q: dict, me: Who):
+    """号主折扣的版本（reserve.owner_promo_version）：前端每分钟取额度时看到变了就重新要 /api/me（app.js），
+    号主改了折扣，别人开着的页面上特惠标签不用刷新就跟着变。手写特惠在配置里，改了走热重读的 configVersion。"""
+    q["promoVersion"] = reserve.owner_promo_version()
+
+
+# get_quota 拼好以后依次调 f(q, me) 往 q 里补：号主折扣的版本（promo_version），别的引擎的号（convo.acp_viewer.install 登记，8777 的反重力号）；
+# refresh_quota 同时跑 REFRESH_EXTRA 里的 async 函数，各自返回 {号名: 出错原因}，并进 errors
+QUOTA_EXTRA: list = [promo_version, hot_slots.quota_extra]   # hot_slots.quota_extra：限额的号补上热会话名额（hotSlots）
+REFRESH_EXTRA: list = []
 
 
 async def probe_account(account: str, source: str):
@@ -302,8 +338,20 @@ async def probe_account(account: str, source: str):
     account = base_account(account)
     from accounts.usage_probe import probe
     async with probe_locks[account]:
-        last_probe[account] = time.time()
-        got = await probe(account, QUOTA_DIR, source)
+        t0 = last_probe[account] = time.time()
+        try:
+            got = await probe(account, QUOTA_DIR, source)
+        except Exception as e:
+            # 查不到：读数还停在上一次查成功的时候，号可能已经坏了（封号、登录到期、代理断了）。记下来，挑号把它排到最后（route_rows），
+            # 隔 PROBE_FAIL_RETRY 再查（busy_probe），查成功就回到原来的位置
+            probe_fails[account] = (time.time(), f"{type(e).__name__}: {e}"[:300])
+            raise
+    probe_fails.pop(account, None)
+    if (m := broken_marks.get(account)) and m[2] == "auth" and m[0] < t0:
+        # 登录又查得动了（有人重新登录了这个号）：认证失败记的那一停当场放开。
+        # 连不上、欠费的照旧等到时刻：/usage 查得动不说明对话发得出去（欠费的号查余额照样成功）
+        broken_marks.pop(account, None)
+        print(f"[号用不了] {account} 记下认证失败以后又查得到额度了，放开", flush=True)
     if got is not None:   # 新读数到了：顺手核一下换算系数（coef_check），核不了只是少一次自检
         asyncio.create_task(asyncio.to_thread(coef_check_safe, account))
     return got
@@ -326,6 +374,8 @@ def after_turn(d: runtime.Driver):
     # 是子会话的话，记下它最后说的话，等着报回父会话（sub_tick）；blocked 说明这一轮是被额度拦下停的（预测拦截、上游报了限额、同组一起停），
     # 汇报里写明到达限额那一行、引它停下前说的话（不引那条断线报错），附上怎么接手。别的原因拦下的（预测出错、没有单价）照出错报
     quota_stop = d.blocked and getattr(d, "block_kind", "") in QUOTA_KINDS
+    # 完工提醒（core/notify.py）：顶层会话一轮做完，提醒会话所属用户（页面在前台推左上角的药丸，在后台推系统通知）。出错只记一行，不耽误下面的收尾
+    notify.turn_ended(tab, "limit" if quota_stop else "error" if (d.error or (d.last_reply or {}).get("error")) else "done", d.last_reply)
     # 传给它、还没确认进记录的话（say_watch 每 SAY_GAP 秒才看一次）：停下这一刻先核对，进了的这一轮就是回话，不能因为还没轮到核对就漏收
     if tab and (waiting := subsessions.unlanded(sid)):
         try:
@@ -339,18 +389,35 @@ def after_turn(d: runtime.Driver):
     path = tab.session.path if tab else None
     sid, account = d.session_id, d.account
     # 没开着标签页的（子会话、包装 SDK 的会话）要 calls.find 找记录：索引里没有时要经小助手重列整个环境，放进线程里找，不卡事件循环
-    asyncio.create_task(asyncio.to_thread(
-        lambda: (p := path or calls.find(sid)) and api_calls.record(p, account, api_calls.web_source(account))))
+    mids = dict(getattr(d, "_mid_times", {})) or {m: time.time() for m in getattr(d, "mids", ())}
+    async def remember():
+        while True:
+            try:
+                p = path or await asyncio.to_thread(calls.find, sid)
+                if p:
+                    await asyncio.to_thread(call_jobs.record, p, account, api_calls.web_source(account), mids)
+                return
+            except OSError as e:
+                print(f"会话 {sid} 的调用补记尚未排入：{e}；保留后重试", flush=True)
+                await asyncio.sleep(2)
+    asyncio.create_task(remember())
     asyncio.create_task(auto_probe(d.account))
 
 
 def note_mid(d: runtime.Driver, mid: str):
     """网页对话的 CLI 一发出请求，就记下这次调用是驱动的号发的（见 api_calls.note）。"""
+    account, source, sid = d.account, api_calls.web_source(d.account), d.session_id
+    if not hasattr(d, "_mid_times"):
+        d._mid_times = {}
+    at = d._mid_times.setdefault(mid, time.time())
     async def run():
-        try:
-            await asyncio.to_thread(api_calls.note, mid, d.account, api_calls.web_source(d.account), d.session_id)
-        except Exception as e:
-            print(f"记回复编号 {mid} 是 {d.account} 发的失败：{e}", flush=True)
+        while True:
+            try:
+                await asyncio.to_thread(call_jobs.note, mid, account, source, sid, at)
+                return
+            except OSError as e:
+                print(f"记回复编号 {mid} 是 {account} 发的暂未成功：{e}；保留后重试", flush=True)
+                await asyncio.sleep(2)
     asyncio.create_task(run())
 
 
@@ -368,9 +435,9 @@ async def auto_probe(account: str):
         probe_waiting.discard(account)
 
 
-# 号 → 上游上次报限额的时刻（chat.Driver._upstream_limit）。上游刚拒过的号，读数说还有余量也不可信（那次拒绝就是在读数说还有的时候发生的），
-# 这么久之内不当自动切号的目标：不然 A 被拒切到 B、B 被拒又按 A 的读数切回 A，能一直来回空转。和 AUTO_GO_MIN_GAP 同一个考虑
-limit_hits: dict[str, float] = {}
+# limit_hits：号 → 上游上次报限额的时刻（chat.Driver._upstream_limit；放在 core.quota，cooling_until 要用）。上游刚拒过的号，读数说还有余量也不可信（那次拒绝就是在读数说还有的时候发生的），
+# 这么久之内不当自动切号的目标：不然 A 被拒切到 B、B 被拒又按 A 的读数切回 A，能一直来回空转。和 AUTO_GO_MIN_GAP 同一个考虑。
+# 被拒以后限额窗口真的重置过、此刻读数没有哪一栏用满的，不等满这么久就放开（core.quota.refilled）
 LIMIT_AVOID = 1800      # 一次最多停这么久（上游给的再长也截到这里）
 LIMIT_UNKNOWN = 0       # 上游没说停多久就不停：号可能只是被瞬时拒了一下，锁住它比空转更糟
 
@@ -380,7 +447,7 @@ def cool(account: str, wait: float | None = None):
     网页和对外接口共用这一处，不能一边半小时、一边按上游。"""
     account = base_account(account)
     now = time.time()
-    limit_hits[account] = now          # 只作记录，查“上次被拒是什么时候”
+    limit_hits[account] = now          # 被拒的时刻：cooling_until 拿它判这以后窗口重置过没有（core.quota.refilled）
     limit_until[account] = now + min(LIMIT_UNKNOWN if wait is None else max(0.0, wait), LIMIT_AVOID)
 
 
@@ -415,7 +482,7 @@ def upstream_limit(d: runtime.Driver):
     """上游报了限额：记下时刻，当场重查这个号的额度（不等 AUTO_PROBE_GAP，/usage 不花额度）。
     别的会话挑号、这个会话额度恢复后自动继续（resets_of）都要按新读数来，上一次读数正是没看出它已经满了的那个"""
     # CLI 报的限额（5 小时、本周用满）是真用完了，不是瞬时拒绝，查不到要停多久就按 LIMIT_AVOID 停半小时，不按 LIMIT_UNKNOWN：
-    # 按 0 停等于不停，读数还说有余量时 switch_target 会在两个都被拒的号之间来回切。
+    # 按 0 停等于不停，读数还说有余量时 switch_target 会在两个都被拒的号之间来回切。号在这半小时里重置了就提前放开（core.quota.cooling_until）。
     # 只拒了某个模型的（「You've reached your Fable limit」，那个模型单独的本周额度用满）只停这个号上的这个模型（lane_until），
     # 号照常给别的模型用；停多久同样按 LIMIT_AVOID，重查回来的读数说那一栏满了，就由读数管到它重置
     if lane := lane_of_text(getattr(d, "upstream_why", "")):
@@ -432,6 +499,33 @@ def upstream_limit(d: runtime.Driver):
     asyncio.create_task(run())
 
 
+# 号用不了（core.quota.broken_marks）停多久：登录失效、欠费多半自己好不了，停得久，期间有人重新登录、查得到额度了就提前放开（probe_account）；
+# 连不上多半是代理或链路的事，停一会儿再让会话去试
+BROKEN_AVOID = {"auth": 6 * 3600, "billing": 6 * 3600, "network": 600}
+BROKEN_NAMES = {"auth": "认证失败", "billing": "欠费", "network": "连不上"}
+
+
+def mark_broken(account: str, kind: str, why: str):
+    """记下这个号用不了（chat.Driver._upstream_broken 经 upstream_broken 调）：BROKEN_AVOID 之内 limit_block 拦它、自动切号不挑、挑号排最后"""
+    account = base_account(account)
+    now, span = time.time(), BROKEN_AVOID.get(kind, 600)
+    broken_marks[account] = (now, now + span, kind, (why or "").strip()[:500])
+    print(f"[号用不了] {account} {BROKEN_NAMES.get(kind, kind)}，{span // 60} 分钟内不发、不挑：{(why or '')[:200]}", flush=True)
+
+
+def upstream_broken(d: runtime.Driver, kind: str, why: str):
+    """驱动看到这个号回不了话（认证失败、欠费、连着几轮连不上）：记下（mark_broken），当场重查一次额度（查不动就进 probe_fails）。
+    拦下由驱动自己做（block_kind 是 account），切号照上游报了限额一样由 switch_tick 等这一轮停下再换"""
+    mark_broken(d.account, kind, why)
+
+    async def run():
+        try:
+            await probe_account(d.account, "usage-auto")
+        except Exception as e:
+            print(f"{d.account} 记成用不了以后重查额度也失败：{e}", flush=True)
+    asyncio.create_task(run())
+
+
 @router.post("/api/quota/refresh", dependencies=[Depends(full_only)])
 async def refresh_quota(me: Who = Depends(who)):
     """手动刷新额度：能用的号同时各开一次交互界面跑 /usage（不发消息、不花额度），结果记进 quota/。
@@ -441,8 +535,11 @@ async def refresh_quota(me: Who = Depends(who)):
     async with quota_lock:
         names = [a for a in runtime.ACCOUNTS if a not in runtime.BANNED and a not in API_ENTRIES
                  and a not in REMOTE and a not in REMOTE_GPT]
-        got = await asyncio.gather(*(probe_account(a, "usage") for a in names), return_exceptions=True)
+        got, extra = await asyncio.gather(asyncio.gather(*(probe_account(a, "usage") for a in names), return_exceptions=True),
+                                          asyncio.gather(*(f() for f in REFRESH_EXTRA), return_exceptions=True))
     errors = {a: str(r) for a, r in zip(names, got) if isinstance(r, BaseException)}
+    for r in extra:   # 挂进来的别的引擎（反重力号）：整个查不了也写进 errors，不当成没有
+        errors.update({"反重力": str(r)} if isinstance(r, BaseException) else r)
     return {**get_quota(me=me), "errors": errors}
 
 
@@ -469,6 +566,10 @@ def limit_head(snap: dict, sp: dict, now: float) -> str:
     return "5-hour limit reached"
 
 
+class CapacityLimit(str):
+    """只有预计可用额度不足，才可留在发送前队列等待；不是所有429都能重试。"""
+
+
 def limit_block(path, payer: str | None, account: str, model: str | None, new_bytes: int = 0, images: int = 0,
                 call_account: dict | None = None, last: dict | None = None, tool: bool = False,
                 extra: float = 0.0, extra_how: str = "", out_tokens: float | None = None) -> str:
@@ -479,14 +580,22 @@ def limit_block(path, payer: str | None, account: str, model: str | None, new_by
     extra 是同时还要花的（5 小时百分点，比如派出去的子代理的第一次请求），extra_how 说它是什么；out_tokens 指定输出多少（压缩用）。"""
     account = base_account(account)
     now = time.time()
+    if b := broken(account, now):
+        # 号用不了（认证失败、欠费、连不上，core.quota.broken）：读数看着够也不发；自动切号、发话前的检查都走这里，也就不会再挑它
+        return f"{b}（这次请求暂停发送）"
     sp, snap = room_for(payer, account, now)
     # 这个模型单独的那份本周额度（Fable 那一栏）用完了：只拦这个模型，号照常给别的模型用（lane_out）
     lane = lane_of(model)
     if lane and (got := lane_out(account, model, now, snap))[0]:
-        return f"{lane_head(lane, got[1], now)}（{lane.title()} 模型单独的本周额度已用完，换用其他模型或等它重置）"
+        if lane_gone(account, lane, snap):   # 这个号根本没有这个模型的额度（Pro 号和 Fable），等不到重置
+            return f"{lane_head(lane, None, now)}（这个号没有 {lane.title()} 模型的额度，换用其他模型或换号）"
+        return CapacityLimit(f"{lane_head(lane, got[1], now)}（{lane.title()} 模型单独的本周额度已用完，换用其他模型或等它重置）")
     if sp is None:
         return ""
-    cost, how = reserve.next_cost(path, account, model, new_bytes, images, call_account, last, tool, out_tokens)
+    try:
+        cost, how = reserve.next_cost(path, account, model, new_bytes, images, call_account, last, tool, out_tokens)
+    except ValueError as e:
+        return str(e)   # 不能按最贵价伪装成额度不足，也不能按零价放行
     cost += extra
     if cost <= sp["total"]:
         # 整号够，再看这个模型单独的那份：按读数（读数之后的用量分不出模型，不补）够不够这一次，换成本周百分点比
@@ -496,7 +605,7 @@ def limit_block(path, payer: str | None, account: str, model: str | None, new_by
             return ""
         w = snap["lanes"][lane]
         at = w["resets_at"] if (w.get("resets_at") or 0) > now else None
-        return (f"{lane_head(lane, at, now)}（预测拦截：下一次请求预计要用本周额度的 {pct(need)}（{how}{extra_how}），"
+        return CapacityLimit(f"{lane_head(lane, at, now)}（预测拦截：下一次请求预计要用本周额度的 {pct(need)}（{how}{extra_how}），"
                 f"{lane.title()} 模型单独的那份此刻只剩 {pct(lr)}）")
     # 没有 5 小时限额的号，换成本周额度的百分点给人看（算的时候用的是计价单位，见 instance.py 的 week_only）
     # 这段说明会话里的 AI 也看得到（工具被拒的理由），所以不提查看器、号和查看器账号，只说额度
@@ -508,7 +617,7 @@ def limit_block(path, payer: str | None, account: str, model: str | None, new_by
         full, _ = room_for(payer, account, now, pay=True)
         if full and cost <= full["total"]:
             return f"余额不足，预定额度也不足以支付本次请求（{detail}）"
-    return f"{limit_head(snap, sp, now)}（{detail}）"
+    return CapacityLimit(f"{limit_head(snap, sp, now)}（{detail}）")
 
 
 COMPACT_OUT = 20000   # 压缩上下文那次请求大约输出多少 token（写摘要；实测一次 20673）
@@ -557,7 +666,10 @@ def quota_guard(d: runtime.Driver, inp: dict) -> str:
             extra_how = f"，再加上派出去的子代理的第一次请求约 {pct(extra)}"
         return limit_block(path, payer, d.account, d.model, 0, 0, accs, last, tool=True, extra=extra, extra_how=extra_how)
     if ev == "UserPromptSubmit":
-        return limit_block(path, payer, d.account, d.model, len((inp.get("prompt") or "").encode()), 0, accs, last)
+        # 开新的一轮（后台任务通知、约好的叫醒也是）：额度之外再过热会话名额（hot_slots.py），满了就不发，CLI 在会话里记一行原因。
+        # 网页发的话交给 CLI 之前已经过了一道、放行记着，这里照样放
+        return limit_block(path, payer, d.account, d.model, len((inp.get("prompt") or "").encode()), 0, accs, last) \
+            or (hot_slots.gate_tab(tab, payer) if tab and tab.driver is d else "")
     if ev == "PreCompact":
         return limit_block(path, payer, d.account, d.model, 0, 0, accs, last, out_tokens=COMPACT_OUT)
     return ""
@@ -586,6 +698,9 @@ def quota_check(d: runtime.Driver) -> str:
 # 够就原号放开、替会话归属的用户发 SWITCH_TEXT 接着干（缓存还热着，一分不多花）；不够、查失败（拿不准就不放）才算真用完（used_up），
 # 这时才自动切号、分身组一起停。上游自己报了限额的不用复核，当场算用完。
 QUOTA_KINDS = ("predict", "check", "upstream", "group")   # chat.Driver.block_kind 里算额度的几种，other 不算
+# 自动切号认的：额度类的，加上号用不了（account：认证失败、欠费、连不上，chat.Driver._upstream_broken）。
+# account 不是额度用完，不进 QUOTA_KINDS：等窗口重置好不了，「额度恢复后自动继续」和子会话汇报里的限额那一行都不该认它
+SWITCH_KINDS = QUOTA_KINDS + ("account",)
 RECHECK_FRESH = 20   # 读数是拦下前这么多秒以内查的，不用再查，直接算用完；同一个号几个会话前后脚被拦，也共用这么近的一次重查
 recheck_probes: dict[str, tuple[float, asyncio.Task]] = {}   # 号 → (开始重查的时刻, 任务)
 
@@ -620,7 +735,7 @@ def on_block(d: runtime.Driver):
     if traffic_quota.is_traffic(d.blocked):
         d.block_kind = "other"   # 流量限额拦下的不是额度用完：不复核、不切号、不自动接着干（ledger/traffic_quota.py）
         return
-    if d.block_kind == "upstream":
+    if d.block_kind in ("upstream", "account"):   # 号用不了的同上游报限额：不用复核，当场算用完、分身组一起停
         used_up(d)
     elif d.block_kind in ("predict", "check"):
         d.recheck = {"t": d.blocked_at, "probe": None}
@@ -728,6 +843,8 @@ def coef_check(account: str):
 
 
 BUSY_PROBE_GAP = 30   # 后台循环隔多久看一次：号上有网页对话正在干活、离上次查超过 AUTO_PROBE_GAP，就查一次
+AWS_IDLE_GAP = 900    # Amazon Quick 的号闲着时多久查一次额度（问它自己的 quickproxy，不发消息、不花额度）
+PROBE_FAIL_RETRY = 600   # 查额度失败的号（probe_fails）隔多久再查一次
 
 
 def busy_probe():
@@ -737,11 +854,19 @@ def busy_probe():
     for acc in {d.account for d in list(chat.LIVE) if d.alive and d.running and d.account}:
         if acc not in probe_waiting and time.time() - last_probe.get(base_account(acc), 0) >= AUTO_PROBE_GAP:
             asyncio.create_task(auto_probe(acc))
+    # Amazon Quick 的号没人在用时也隔 AWS_IDLE_GAP 查一次：会话额度是滚动的，闲着也会回升，不能一直挂着上次用完时的数（aws_quota）
+    from accounts import aws_quota
+    for acc in aws_quota.accounts():
+        if acc not in runtime.BANNED and acc not in probe_waiting and time.time() - last_probe.get(acc, 0) >= AWS_IDLE_GAP:
+            asyncio.create_task(auto_probe(acc))
+    # 查额度失败的号挑号排在最后，没人用就没有每轮结束那次自动查，会一直排在最后：隔 PROBE_FAIL_RETRY 再查，查成功就回到原来的位置
+    for acc in list(probe_fails):
+        if acc not in runtime.BANNED and acc not in probe_waiting and time.time() - last_probe.get(acc, 0) >= PROBE_FAIL_RETRY:
+            asyncio.create_task(auto_probe(acc))
 
 
-# ---------- 挑号：各号上的会话、冷了的会话下次用哪个号、等重置（推荐规则） ----------
+# ---------- 挑号：各号上的会话、冷了的会话下次用哪个号（推荐规则） ----------
 ROUTE_GAP = 60   # 后台每隔这么多秒重算一次各号上有哪些会话（route_scan）和输入框上显示的下次用哪个号（next_pick）
-WAIT_SLACK = 30  # 等重置：过了原号窗口重置这么多秒再看原号（重置时刻一过，读数按满的算，见 reserve.rest）
 route_errs: set[str] = set()   # 挑号这块已经说过的出错（同一个错只说一次）
 
 
@@ -782,10 +907,16 @@ def next_pick(tab: Tab, paid: dict) -> str | None:
     """所见即所得的挑号：缓存已经接不上的会话（过了时效、压缩过、现在的号额度不够了……heat.judge 说冷了的），
     下次发话换到哪个号。后台每 ROUTE_GAP 秒挑一次，输入框上显示的就是它，发话时照它换（hand_over），不再另挑；不换是 None。
     热着的会话留在原号（原号接不了时照旧由预测拦截那一关切号）；用户自己点过号、还没发话的不挑（manual_pick）；
-    发话的人关了自动切号的、分身（may_switch）、没有归属用户的、GPT 号和 API 号上的会话都不挑。按会话归属的用户的设置挑（default_account），
+    挂在别的会话下面的分身和子会话（may_switch）、没有归属用户的、GPT 号和 API 号上的会话都不挑。按会话归属的用户的设置挑（default_account），
     和压缩后重新挑号（compact_pick）同一个规矩。paid 是这一趟里各人的 paid_ok（要算余额，同一个人只算一次）。在线程里调。"""
     if tab.manual_pick or tab.prep or (tab.driver and tab.driver.running):
         return None
+    return cold_pick(tab, paid)
+
+
+def cold_pick(tab: Tab, paid: dict, forced: bool = False) -> str | None:
+    """next_pick 去掉「这会儿该不该挑」那几条以后的部分：会话冷了就按归属用户的设置重新挑号（default_account），不换是 None。在线程里调。
+    forced：传话加了 --force（convo.routes.hand_over 在新的一轮里调，那时 tab.prep 已经挂上）：分身、子会话也挑（may_switch 的 forced）。"""
     acc = tab.account
     if acc in API_ENTRIES or not plain_sub(acc) or workflows.is_run(tab.sid) or users.is_archived(tab.sid):
         return None
@@ -793,15 +924,15 @@ def next_pick(tab: Tab, paid: dict) -> str | None:
     if users.MULTI and not owner:
         return None
     me = Who(owner, owner in users.ADMINS) if users.MULTI else users.MASTER
-    if not may_switch(me, tab.sid) or users.use_why(me, tab.sid):
+    if not may_switch(tab.sid, forced) or users.use_why(me, tab.sid):
         return None
-    h = side.heat_now.get(tab.sid)
-    h = heat.aged(h, time.time()) if h else tab_heat(tab)   # 最近一小时没动过的会话后台没算，当场算（一定是冷的）
+    h = side.cached_heat(tab.sid)
+    h = h if h else tab_heat(tab)   # 最近一小时没动过的会话后台没算，当场算（一定是冷的）
     if "err" in h or h.get("warm") or h.get("ago") is None:
         return None
     if owner not in paid:
         paid[owner] = users.paid_ok(me, tab.sid)
-    to, _ = default_account(me, paid[owner], "private" if isolation.for_sid(tab.sid) else None, tab.sid, tab.model)
+    to, _ = default_account(me, paid[owner], "private" if isolation.for_sid(tab.sid) else None, tab.sid, tab_model(tab))
     if not to or to == acc or account_family(to) != account_family(acc):
         return None
     return to
@@ -828,34 +959,3 @@ async def route_tick():
         await asyncio.to_thread(route_preview)
     except Exception as e:   # 这一趟没算成：留着上一趟的，同一个错只说一次
         route_note(f"算挑号那一圈出错：{type(e).__name__}: {e}\n{traceback.format_exc()}")
-
-
-def wait_reset(tab: Tab, me: Who, paid_ok: bool, target: str) -> float | None:
-    """等重置：当前的号 5 小时满了、本周没满，主会话缓存在这个号上、
-    而且撑得到它的窗口重置（离重置不到一小时，到那时还没过缓存时效），要换去的号 target 作废压力又不到 0.3 倍满速
-    （它的额度晚点用也不会白白作废）时，这次先不换号、等原号重置：换过去要整段重写，等的话缓存还热着，一分不多花。
-    返回原号窗口重置的时刻；不等是 None。在线程里调（要读额度和调用表）。"""
-    acc, now = base_account(tab.account), time.time()
-    if acc in WEEK_ONLY or acc in API_ENTRIES or not plain_sub(acc):
-        return None
-    sp, snap = room_for(users.owner_of(tab.sid), acc, now)
-    if sp is None or sp["weekBound"]:
-        return None   # 没查到读数的、本周额度不够的（等 5 小时窗口重置也没用）不等
-    at = (snap.get("five_hour") or {}).get("resets_at") or 0
-    if not now < at <= now + 3600:
-        return None
-    last = heat_last(tab.session.path)
-    if not last or last["account"] != acc \
-            or reserve.cache_miss(last["end"], last["model"], last["account"], acc, tab.model, at):
-        return None
-    rows = route_rows(me, paid_ok, "private" if isolation.for_sid(tab.sid) else None, account_family(acc), tab.sid)
-    row = next((r for r in rows if r["account"] == base_account(target)), None)
-    if row is None or row["U"] >= routing.RHO * routing.FULL * plan_scale(row["account"]):   # 满速按那个号自己的满额（Max 5x 是 Pro 的五倍）
-        return None
-    return at
-
-
-def wait_text(until: float) -> str:
-    """等重置时给用户看的那句话（发话被退回时显示）：只说要等多久、为什么值得等，不讲挑号的机制。"""
-    m = max(1, math.ceil((until - time.time()) / 60))
-    return f"这个号的 5 小时额度 {m} 分钟后恢复，到时候再发不用把上下文重新写一遍；着急的话可以在右下角换一个号再发"

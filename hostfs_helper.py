@@ -7,6 +7,26 @@
 大文件也不用经这里转一遍。每个请求一个线程，某个挂载卡住只卡住那一个请求。查看器那头一关就退出。
 只用标准库。
 """
+# 共用环境的小助手可交给 Go 版双跑前台 bin/hostfs-dual（存在该二进制时启用）。
+# 前台用 Go 版回所有请求，另拉一份这个文件（带 CC_HOSTFS_PY=1，走下面的旧代码）当影子，只读的请求两边比对；对不上或出错就当场改由旧的回，
+# 并写下切回标记 ~/.cc_viewer/hostfs_dual/tripped（有它就一直走旧的）。开关文件在才换；退回就删开关文件（前台两秒内转给旧的）。独立环境用的是另装的拷贝，不经过这里。
+import os as _os
+import pwd as _pwd
+import sys as _sys
+
+if _os.environ.get("CC_HOSTFS_PY") != "1":
+    _me = _pwd.getpwuid(_os.getuid())
+    _next = _os.path.dirname(_os.path.abspath(__file__)) + "_next"
+    _on = _os.path.join(_next, "ops", "hostfs", "on")
+    _dual = _os.path.join(_me.pw_dir, ".cc_viewer", "hostfs_dual")
+    if not _me.pw_name.startswith("cciso_") and _os.path.exists(_on) and not _os.path.exists(_os.path.join(_dual, "tripped")):
+        _os.environ.update(CC_HOSTFS_PYTHON=_sys.executable, CC_HOSTFS_HELPER=_os.path.abspath(__file__),
+                           CC_HOSTFS_DUAL_DIR=_dual, CC_HOSTFS_DUAL_ON=_on)
+        try:
+            _os.execv(_os.path.join(_next, "bin", "hostfs-dual"), ["hostfs-dual"])
+        except OSError as _e:   # 前台起不来就照旧走下面的旧代码，在查看器日志里写明
+            print(f"读文件小助手双跑前台起不来（{_e}），这次照旧用 Python 小助手", file=_sys.stderr, flush=True)
+
 import array
 import base64
 import errno
@@ -22,6 +42,57 @@ import threading
 sock = socket.socket(fileno=os.dup(0))
 os.close(0)
 send_lock = threading.Lock()
+# 清点只回变化（tree2）：查看器每几秒清点一趟 projects 底下全部会话文件，文件多时整份回包可达数 MB，
+# 光查看器那边解析就占它全局锁的百分之几。这里记住每个 (根目录, 式样) 上一次给出的那一份，查看器带着它手上那份的号来问，
+# 号是这个进程上一次给的就只回差别（tree_diff），查看器照着拼出来和整份的一样（连先后）；号对不上（小助手重新拉起过、别处先问过）整份给
+TREES = {}   # (根目录, 式样) → (号, {路径: [大小, 修改时间]})
+TREES_LOCK = threading.Lock()
+TOKEN = os.urandom(8).hex()   # 这个小助手进程的标识：查看器手上的号不是这个进程发的就整份给
+_gen = [0]
+
+
+def list_tree(root: str, patterns) -> dict:
+    """一趟清点 root 底下符合这几个式样的文件 → [大小, 修改时间]，取的时候没了的不列；同 tree 那段"""
+    out = {}
+    for pattern in patterns:
+        for p in pathlib.Path(root).glob(pattern):
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out[str(p)] = [st.st_size, st.st_mtime]
+    return out
+
+
+def tree_diff(old: dict, new: dict):
+    """把 old 改成 new 的改法，先后照 new（查看器照它拼出来的和整份给的一样，连先后都一样）：
+    edit 是一串 ["k", n]（沿用 old 接下来的 n 个）、["d", n]（去掉 old 接下来的 n 个）、["i", [[路径, 大小, 修改时间], …]]（插进这几个）；
+    set 是沿用的里面大小或修改时间变了的 [[在 new 里的下标, 大小, 修改时间], …]。
+    沿用的在 new 里的先后和 old 里不一样（列目录的先后变了）就没法这样说，返回 None，整份给"""
+    pos = {k: i for i, k in enumerate(old)}
+    edit, chg, j = [], [], 0
+    for n, (k, v) in enumerate(new.items()):
+        i = pos.get(k)
+        if i is None:
+            if edit and edit[-1][0] == "i":
+                edit[-1][1].append([k, *v])
+            else:
+                edit.append(["i", [[k, *v]]])
+            continue
+        if i < j:
+            return None
+        if i > j:
+            edit.append(["d", i - j])
+        if edit and edit[-1][0] == "k":
+            edit[-1][1] += 1
+        else:
+            edit.append(["k", 1])
+        j = i + 1
+        if old[k] != v:
+            chg.append([n, *v])
+    if j < len(old):
+        edit.append(["d", len(old) - j])
+    return {"edit": edit, "set": chg}
 
 
 def flags_of(mode: str) -> int:
@@ -66,6 +137,19 @@ def handle(req: dict):
                     continue
                 out[str(p)] = [st.st_size, st.st_mtime]
         return out, None
+    if op == "tree2":   # 同 tree，只是 base（查看器手上那份：[TOKEN, 号]）是这个进程上一次给的就只回差别（hostfs.tree_delta、core/where.py）
+        key = (req["root"], tuple(req["patterns"]))
+        new = list_tree(req["root"], req["patterns"])
+        with TREES_LOCK:
+            _gen[0] += 1
+            gen = _gen[0]
+            last = TREES.get(key)
+            TREES[key] = (gen, new)
+        if last is not None and req.get("base") == [TOKEN, last[0]]:
+            d = tree_diff(last[1], new)
+            if d is not None:
+                return {"token": TOKEN, "gen": gen, **d}, None
+        return {"token": TOKEN, "gen": gen, "full": new}, None
     if op == "stats":   # 一次查好几个文件 → 各自 [大小, 修改时间 ns, inode]，查不了的是 null（hostfs.stat_many：侧边栏一页几百张卡片不用一个个来回）
         out = []
         for p in req["paths"]:

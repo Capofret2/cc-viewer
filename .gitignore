@@ -24,6 +24,9 @@
 !/ccgroup
 !/cctodo
 !/ccrecall
+!/ccagy
+!/ccmem
+!/cctimer
 !/static/
 !/sdk_client/
 !/tokenizers/

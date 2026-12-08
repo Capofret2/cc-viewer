@@ -50,17 +50,18 @@ from ledger import voice_usage   # 语音识别按时长的花费（DeepSeek）�
 from core import calls       # 每次调用的 token 数（和气泡、拟合同一份）
 from core import rates       # 点数单价
 from ledger import reserve     # 预定额度：付预定的钱、预定付掉的调用（见 ledger）
+from accounts import agy_pool  # 反重力号的调用按模型归到额度池，号主折扣按池查（_charge_rows、me_info）
 from ledger import spentdisk   # 拆分结果存盘：重启后第一次算账直接读回预写好的合计（_total、earnings）
 from core import instance
 from private import isolation   # 独立环境；can_see 全部会话一次要问几千次，不在函数里 import
 from core.instance import ADMINS, CALL, DATA, MULTI, OWNERS, PAID, PAID_SINCE, PROMO, TERMINAL_OWNER
 from core.instance import PRICE_STEPS, price_step   # 按时间生效的调价：进账本的那份乘倍数（_charge_rows），/api/me 交给前端
 
-USERS_FILE = DATA / "users.json"            # 用户名 → {salt, hash, ts, defaultAccount, features, autoSwitch, vibrate, sharedEnv, avatar}；newUser 是以前注册时打的标记，
+USERS_FILE = DATA / "users.json"            # 用户名 → {salt, hash, ts, defaultAccount, features, vibrate, sharedEnv, avatar, overdraft}；newUser 是以前注册时打的标记，
                                             # simpleUi 是经典模式弃用以前存的界面选择，bottomTabs 和 features 里的 tags 是已经删掉的两个开关存的，都不再用
 LOGINS_FILE = DATA / "logins.json"          # 登录凭据的散列 → {user, exp}；cookie 里是凭据本身
 GRANTS_FILE = DATA / "grants.jsonl"         # 发额度：一笔一行 {ts, user, amount, note, by}
-PLANS_FILE = DATA / "grant_plans.json"      # 额度计划：计划编号 → {user, total, parts, days, start, note, by, ts, revoked?: {ts, by}}（见 grant_plan）
+PLANS_FILE = DATA / "grant_plans.json"      # 额度计划：计划编号 → {user, total, parts, days, start, note, by, ts, revoked?: {ts, by}, stopped?: {ts, by}}（见 grant_plan、stop_plan）
 OWNERS_FILE = DATA / "session_owners.json"  # 会话编号 → {owner, visible, ts}
 RESERVE_CLOSED_FILE = DATA / "reserve_closed.json"   # 号主关了别人预定的号 → {by, ts}（见 set_reserve_open）
 # cookie 只认主机不认端口，两个实例经同一个地址访问时会互相看到，名字里带上数据目录区分开。
@@ -192,6 +193,10 @@ def _load_lines(path: Path) -> list[dict]:
 
 
 users: dict[str, dict] = _load(USERS_FILE, {})
+# 「自动切号」开关已取消（顶层会话始终自动切号，所有人一致，accounts.routes.may_switch）：
+# 以前存下的 autoSwitch（关）一律不认，读进来就丢掉，下次存盘时文件里跟着没了
+for _u in users.values():
+    _u.pop("autoSwitch", None)
 logins: dict[str, dict] = _load(LOGINS_FILE, {})
 grants: list[dict] = _load_lines(GRANTS_FILE)
 plans: dict[str, dict] = _load(PLANS_FILE, {})
@@ -252,6 +257,49 @@ def _check_name(name: str) -> str:
     return name
 
 
+def display_of(name: str | None) -> str | None:
+    """界面上显示的名字：本人改过就是改的那个（users.json 的 display），没改过就是注册名。注册名照旧是主键，别处一律存它、比它"""
+    return (users.get(name) or {}).get("display") or name if name else name
+
+
+def display_map() -> dict[str, str]:
+    """改过名字的人：注册名 → 显示的名字，交给前端（/api/me 的 names），前端画名字时查它"""
+    with _lock:
+        return {n: u["display"] for n, u in users.items() if u.get("display")}
+
+
+def _name_owner(name: str, but: str | None = None) -> str | None:
+    """这个名字已经被谁占着（注册名或改过的名字，不分大小写，免得 Ykx、ykx 认不出谁是谁），but 是自己、不算占用"""
+    key = name.casefold()
+    for n, u in users.items():
+        if n != but and (n.casefold() == key or (u.get("display") or "").casefold() == key):
+            return n
+    return None
+
+
+def set_display(who: Who, name: str | None, display: str) -> str:
+    """改名：只改界面上显示的名字，注册名照旧是主键、登录照样能用它；改的名字也能用来登录（见 login）。
+    本人改自己的，查看器账号能替别人改（name 是注册名，不给就是自己）。填空或填回注册名就是恢复。返回改好以后显示的名字"""
+    _need_multi()
+    if not who.name:
+        raise HTTPException(401, "请先登录再改名")
+    name = name or who.name
+    if name != who.name:
+        need_admin(who)
+    display = _check_name(display) if display.strip() else name
+    with _lock:
+        if name not in users:
+            raise HTTPException(404, f"用户「{name}」不存在")
+        if _name_owner(display, name) is not None:
+            raise HTTPException(409, f"名字「{display}」已被占用")
+        if display == name:
+            users[name].pop("display", None)
+        else:
+            users[name]["display"] = display
+        _save(USERS_FILE, users)
+    return display
+
+
 def _check_password(password: str):
     if len(password) < 4:
         raise HTTPException(400, "密码至少 4 位")
@@ -277,7 +325,8 @@ def register(name: str, password: str) -> str:
     name = _check_name(name)
     _check_password(password)
     with _lock:
-        if name in users:
+        # 注册名之间照旧只查一模一样的（以前就是这样，已有的人不受影响）；和别人改过的名字不分大小写也不能撞，不然登录时认不出是谁
+        if name in users or any((u.get("display") or "").casefold() == name.casefold() for u in users.values()):
             raise HTTPException(409, f"用户名「{name}」已被占用")
         salt = secrets.token_bytes(16)
         # 独立环境要弃用了：新注册的人照存的来用共用环境（sharedEnv，查看器账号在用户管理里照样能改），
@@ -331,10 +380,39 @@ def _verify(name: str, password: str) -> bool:
     return bool(u) and hmac.compare_digest(_hash(password, bytes.fromhex(u["salt"])), u["hash"])
 
 
+# 反向代理外层的密码框同时支持查看器自己的网页账号：外层 nginx 先比对共用口令，不匹配时转来这里（ledger/routes.py 的 outer_gate）。
+# 浏览器过了密码框以后每个请求都带着账号密码，nginx 每个请求都要问；scrypt 一次几十毫秒，所以按「账号密码」的摘要记住结果，
+# 连同当时那人的密码哈希一起记：改了密码哈希就变了，记的作废重算。对不上的也记一分钟：输错时浏览器在路上的几个请求会一起带着错密码来
+_OUTER_OK_S, _OUTER_BAD_S, _OUTER_MAX = 600, 60, 2000
+_outer_seen: dict[str, tuple[bool, str | None, float]] = {}
+
+
+def outer_ok(name: str, password: str) -> bool:
+    name = name.strip()
+    key = hashlib.sha256(f"{name}\0{password}".encode()).hexdigest()
+    now = time.time()
+    with _lock:
+        # 注册名找不到再按改过的名字找（不分大小写）；空名字不找，也只比改过名字的人：
+        # 不然空名字会对上第一个没改过名字的人（他的 display 是空的），拿空密码去算他的哈希
+        if name and name not in users:
+            name = next((n for n, u in users.items() if u.get("display") and u["display"].casefold() == name.casefold()), name)
+        cur = (users.get(name) or {}).get("hash")
+        hit = _outer_seen.get(key)
+        if hit and hit[1] == cur and hit[2] > now:
+            return hit[0]
+        ok = _verify(name, password)
+        if len(_outer_seen) >= _OUTER_MAX:
+            _outer_seen.clear()
+        _outer_seen[key] = (ok, cur, now + (_OUTER_OK_S if ok else _OUTER_BAD_S))
+        return ok
+
+
 def login(name: str, password: str) -> str:
     _need_multi()
     name = name.strip()
     with _lock:
+        if name not in users:   # 注册名找不到再按改过的名字找（不分大小写；改名时查过重，最多一个人）
+            name = next((n for n, u in users.items() if (u.get("display") or "").casefold() == name.casefold()), name)
         if not _verify(name, password):
             raise HTTPException(401, "用户名或密码错误")
         return _issue(name)
@@ -446,22 +524,22 @@ def set_show_tests(who: Who, on: bool):
         _save(USERS_FILE, users)
 
 
-def auto_switch(who: Who) -> bool:
-    """发话、新建会话时当前的号被预测拦截拦下，要不要按自动挑号的排法换一个过得去的号接着发（server.switch_target）。
-    默认开着，所有人都一样，在设置里关了才记成 False；游客和单用户实例没处关，一律开着。"""
-    return not (MULTI and who.name) or users.get(who.name, {}).get("autoSwitch", True) is not False
+def aws_rewrite_ask(who: Who) -> bool:
+    """aws 会话（Amazon Quick 的号）要整段重写时，先弹框问这个人（convo.routes.answer_rewrite），还是直接替他确认、接着发（convo.routes.rewrite_tick）。
+    默认问，在设置里关了才记成 False；游客和单用户实例没处关，一律问。"""
+    return not (MULTI and who.name) or users.get(who.name, {}).get("awsRewriteAsk", True) is not False
 
 
-def set_auto_switch(who: Who, on: bool):
+def set_aws_rewrite_ask(who: Who, on: bool):
     if not (MULTI and who.name):
         raise HTTPException(400, "请登录后保存此设置")
     with _lock:
         if who.name not in users:
             raise HTTPException(404, f"用户 {who.name} 不存在")
         if on:
-            users[who.name].pop("autoSwitch", None)
+            users[who.name].pop("awsRewriteAsk", None)
         else:
-            users[who.name]["autoSwitch"] = False
+            users[who.name]["awsRewriteAsk"] = False
         _save(USERS_FILE, users)
 
 
@@ -557,18 +635,20 @@ def set_avatar(who: Who, data: bytes | None) -> str:
 
 # 简洁模式的新会话页上，这几项选不选得到由用户自己在设置里开关：人设卡、共用环境（关着就只用自己的独立环境）。
 # 标签那一项现在对所有人一直有、没有开关（以前存的 features.tags 不再读）。
-# persona 在设置里叫「二次元」：前端拿它同时管新会话页的颜文字和人设卡，键名不变，以前存的选择照旧算数
-FEATURES = ("persona", "shared")
+# persona 在设置里叫「二次元」：前端拿它同时管新会话页的颜文字和人设卡，键名不变，以前存的选择照旧算数。
+# eat 是账号页的「吃什么」开关（tools/eat.py）：开着侧边栏才有那一行入口，未切换过默认关闭
+FEATURES = ("persona", "shared", "eat")
+OFF_UNLESS_SET = ("eat",)
 
 
 def features(who: Who, used) -> dict | None:
     """这几项开没开。用户自己切过的照存的来；没切过的按用没用过定（used() 现算，server.used_features）：
-    用过就开着，没用过就关着，以后用上了自然就开了。游客和单用户实例是 None，前端全都显示。"""
+    用过就开着，没用过就关着，以后用上了自然就开了（OFF_UNLESS_SET 里的没切过就是关）。游客和单用户实例是 None，前端全都显示。"""
     if not (MULTI and who.name):
         return None
     mine = users.get(who.name, {}).get("features", {})
-    seen = used() if any(k not in mine for k in FEATURES) else {}
-    return {k: bool(mine[k]) if k in mine else bool(seen.get(k)) for k in FEATURES}
+    seen = used() if any(k not in mine for k in FEATURES if k not in OFF_UNLESS_SET) else {}
+    return {k: bool(mine[k]) if k in mine else (False if k in OFF_UNLESS_SET else bool(seen.get(k))) for k in FEATURES}
 
 
 def set_feature(who: Who, key: str, on: bool):
@@ -627,6 +707,24 @@ def owner_of(sid: str) -> str | None:
     if TERMINAL_OWNER and SID_RE.fullmatch(sid):
         return TERMINAL_OWNER
     return None if MULTI else CALL
+
+
+# 只保存侧栏分组要用的归属，不把可见权限缓存进去；由现有 _owners_ver 当场失效。
+_side_owners = None
+
+
+def side_owner_snapshot():
+    """归属快照供侧栏建候选索引，不能用来放行权限；调用方不可改动返回的映射。"""
+    global _side_owners
+    key = (id(owners), _owners_ver, TERMINAL_OWNER, MULTI, CALL)
+    hit = _side_owners
+    if hit is not None and hit[0] == key:
+        return hit   # 没变时不等登记存盘持有的锁；权限仍现查
+    with _lock:
+        key = (id(owners), _owners_ver, TERMINAL_OWNER, MULTI, CALL)
+        if _side_owners is None or _side_owners[0] != key:
+            _side_owners = (key, {sid: rec["owner"] for sid, rec in owners.items() if rec})
+        return _side_owners
 
 
 def sees_own(who: Who, sid: str) -> bool:
@@ -825,14 +923,39 @@ def set_archived(who: Who, sids: list[str], on: bool):
 
 # ---------- 限量号 ----------
 
-# 余额降到这个数（点）或更低，记在他头上的限量号就不能再用了，等查看器账号发额度
+# 余额降到这个数（点）或更低，记在他头上的限量号就不能再用了，等查看器账号发额度。
+# 这是大家默认的线；查看器账号能在用户管理里给某个人单独设一条（users.json 里他那条的 overdraft，见 set_overdraft）
 OVERDRAFT = 0
+
+
+def overdraft_of(name: str | None) -> float:
+    """这个人的透支线（点）：单独设过就用他自己的，没设过用 OVERDRAFT。拦发话（paid_why）、挑号时能不能付钱（quota.can_pay）、
+    下预定查余额、余额看板标停用都按它，几处必须是同一条线。"""
+    v = users.get(name, {}).get("overdraft") if name else None
+    return OVERDRAFT if v is None else float(v)
+
+
+def set_overdraft(who: Who, name: str, value: float | None):
+    """查看器账号在用户管理里给某人单独设透支线（点，负数就是允许透支到多少）；None 是去掉，回到大家默认的 OVERDRAFT。
+    线是每次现读的，改完马上生效，不用清余额缓存。"""
+    _need_multi()
+    need_admin(who)
+    if value is not None and not math.isfinite(value):
+        raise HTTPException(400, "透支线须是有效的数字")
+    with _lock:
+        if name not in users:
+            raise HTTPException(404, f"用户「{name}」不存在")
+        if value is None:
+            users[name].pop("overdraft", None)
+        else:
+            users[name]["overdraft"] = value
+        _save(USERS_FILE, users)
 
 
 def paid_why(who: Who, sid: str | None = None, blue_on=None, account: str | None = None) -> str:
     """限量号现在为什么不能用；空字符串就是能用。sid 为 None 是新建会话（建出来就是自己的）。
     要登录（单用户实例总是登录着的）；已有的会话还得有主人；花费记在谁头上（会话主人，新建的就是自己），
-    谁的余额就不能透支到 OVERDRAFT。单用户实例只有一个人，不按余额拦。
+    谁的余额就不能降到他的透支线（overdraft_of，没单独设的是 OVERDRAFT）。单用户实例只有一个人，不按余额拦。
     blue_on(付钱的人) 为真：他在这个号上还有预定的蓝，用蓝不扣钱，余额不够也能用（用完蓝就由预测拦截停下）。
     给了 account、付钱的人又是这个号的号主，也不按余额拦：花的钱又流回他自己（earnings）。"""
     if who.name is None:
@@ -845,11 +968,11 @@ def paid_why(who: Who, sid: str | None = None, blue_on=None, account: str | None
     if account and instance.owns(payer, account):
         return ""
     if MULTI:
-        balance = cached_balance(payer)
-        if balance <= OVERDRAFT and not (blue_on and blue_on(payer)):
+        balance, line = cached_balance(payer), overdraft_of(payer)
+        if balance <= line and not (blue_on and blue_on(payer)):
             whose = "您的" if payer == who.name else f"会话主人 {payer} 的"
             # 点只是存账的单位，给人看的一律换成元（和账本一样；1 点 = reserve.FEN 分）
-            return (f"{whose}余额为 {balance * reserve.FEN / 100:.2f} 元，降至 {OVERDRAFT * reserve.FEN / 100:g} 元后无法继续使用限量号，"
+            return (f"{whose}余额为 {balance * reserve.FEN / 100:.2f} 元，降至 {line * reserve.FEN / 100:g} 元后无法继续使用限量号，"
                     "请联系管理员发放额度")
     return ""
 
@@ -1043,7 +1166,8 @@ def _charge_rows(own):
     """网页和外部API共用计价、特惠、预定分摊规则，保留整批读取的性能优化。"""
     idx, rows = api_calls.INDEX, []
     billed = [acc in PAID and _paid_then(acc, c["ts"]) and mid not in idx.remote for mid, c, _, acc in own]
-    got = iter(reserve.shares([(mid, acc, t) for (mid, _, t, acc), b in zip(own, billed) if b]))
+    # 反重力号的调用按模型归到额度池（agy_pool.call_account）：两个池的号主折扣各定各的（reserve.owner_factor）
+    got = iter(reserve.shares([(mid, agy_pool.call_account(acc, c.get("model")), t) for (mid, c, t, acc), b in zip(own, billed) if b]))
     for (mid, c, t, acc), b in zip(own, billed):
         paid = blue = None
         unknown = False
@@ -1211,8 +1335,10 @@ def _cost_key(path: Path, snap: calls.Snapshot | None = None) -> tuple:
 def session_cost(path: Path, table: dict, snap: calls.Snapshot | None = None) -> tuple[float, float, int, int]:
     """按会话与运行身份缓存；沿用已有的余额性能优化，不混用不同用户的结果。snap 见 all_sessions_snapshot。"""
     global _cost_table
-    if table != _cost_table:
-        _cost.clear()
+    if table is not _cost_table:
+        from ledger import agg
+        if not agg.same_table(_cost_table, table):   # 只多了还没调用的号的价（热加 API 号）不清，见 agg.same_table
+            _cost.clear()
         _cost_table = table
     key = _cost_key(path, snap)
     identity = (str(path), getattr(path, "run_as", None))
@@ -1264,8 +1390,10 @@ def _taken(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool) ->
     if sid.startswith("api-"):
         return {r[5]: rates.cost(table, r[2]) - (rates.cost(table, r[3]) if r[3] else 0.0)
                 if r[2] else 0.0 for r in api_rows(sid)}
-    if table != _takings_table:
-        _takings.clear()
+    if table is not _takings_table:
+        from ledger import agg
+        if not agg.same_table(_takings_table, table):   # 同 session_cost
+            _takings.clear()
         _takings_table = table
     key = (api_calls.INDEX.count(sid), reserve.settled_n.get(sid, 0), reserve.promo_version(), platform_costs.version_of(sid))   # 先取依据再算，理由同 _split_rows
     hit = _takings.get(sid)
@@ -1291,13 +1419,12 @@ def _taken(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool) ->
 def took_of(sid: str, table: dict, snap: calls.Snapshot | None, settled: bool, st=None) -> dict[str, float] | None:
     """号主收入要的「回复编号 → 照常扣的钱」：统一汇总（st）里有就直接拿它算好的（agg.Rec.took，依据同 _split_rows、含文件大小，
     所以用不着 SETTLE 那条规矩），查不了照旧 _taken。找不到会话文件是 None。snap 见 agg.lookup"""
-    if st is not None and sid.startswith("api-") and (st.table is table or st.table == table):
-        from ledger import agg
+    from ledger import agg
+    if st is not None and sid.startswith("api-") and agg.same_table(st.table, table):
         rec = agg.api_rec(st, sid)
         if rec is not None and rec.took is not None:
             return rec.took
-    elif st is not None and (st.table is table or st.table == table):
-        from ledger import agg
+    elif st is not None and agg.same_table(st.table, table):
         try:
             hit = agg.lookup(st, sid, snap)
         except (OSError, ValueError) as e:
@@ -1428,6 +1555,8 @@ def grant(who: Who, name: str, amount: float, note: str) -> dict:
 # 到期不靠定时任务：计划只记一次（PLANS_FILE），账本算账时把已经到期的那几期当成收到的额度并进去（plan_grants），
 # 到点自然就进了余额，实例停着、重启都不会漏发或重发。
 # 撤销就是当作这个计划没发生过（和别的撤销一个逻辑）：已经发出去的几期一起收回，记录留着、标上撤销。
+# 终止是半路停下：终止那一刻已经到期的几期照旧算数，之后的不再发；stopped 记下时刻，到期判断都拿它截断（_plan_cut）。
+# 终止过的还能再撤销，那时就全部收回。
 PLAN_PARTS, PLAN_DAYS = 4, 7
 
 
@@ -1439,6 +1568,12 @@ def _plan_items(p: dict) -> list[dict]:
              "amount": each if i < n - 1 else round(p["total"] - each * (n - 1), 4)} for i in range(n)]
 
 
+def _plan_cut(p: dict, now: float) -> float:
+    """到哪个时刻为止到期的几期算发了：平时是此刻，终止了的是终止那一刻（之后到期的不再发）。"""
+    st = p.get("stopped")
+    return min(now, st["ts"]) if st else now
+
+
 def plan_grants(name: str, now: float | None = None) -> list[dict]:
     """名下计划里已经发出去的各期，写成和 grants.jsonl 一样的一笔笔（多 plan、part、parts 三个字段），账本把它们和直接发的并在一起。"""
     now = time.time() if now is None else now
@@ -1448,32 +1583,34 @@ def plan_grants(name: str, now: float | None = None) -> list[dict]:
     for pid, p in mine:
         if p.get("revoked"):
             continue   # 撤销了就当没发生过，发过的几期也不算
+        cut = _plan_cut(p, now)
         for it in _plan_items(p):
-            if it["due"] <= now:
+            if it["due"] <= cut:
                 out.append({"ts": it["due"], "user": name, "amount": it["amount"], "note": p["note"], "by": p["by"],
                             "plan": pid, "part": it["i"], "parts": p["parts"]})
     return out
 
 
 def plan_view(pid: str, p: dict, now: float | None = None) -> dict:
-    """给界面的一份计划：每一期发了没有（done）、撤销掉了没有（dropped，撤销了就每期都是），已经发了多少（given）。"""
+    """给界面的一份计划：每一期发了没有（done）、不再发了没有（dropped：撤销了就每期都是，终止了就是终止以后才到期的那几期），
+    已经发了多少（given）。"""
     now = time.time() if now is None else now
-    rv = bool(p.get("revoked"))
-    items = [{**it, "done": it["due"] <= now and not rv, "dropped": rv} for it in _plan_items(p)]
+    rv, cut, st = bool(p.get("revoked")), _plan_cut(p, now), p.get("stopped")
+    items = [{**it, "done": it["due"] <= cut and not rv, "dropped": rv or bool(st and it["due"] > st["ts"])} for it in _plan_items(p)]
     return {"id": pid, "user": p["user"], "total": p["total"], "parts": p["parts"], "days": p["days"], "start": p["start"],
-            "note": p["note"], "by": p["by"], "revoked": p.get("revoked"), "items": items,
+            "note": p["note"], "by": p["by"], "revoked": p.get("revoked"), "stopped": st, "items": items,
             "given": round(sum(it["amount"] for it in items if it["done"]), 4)}
 
 
 def plans_of(name: str, current: bool = False) -> list[dict]:
-    """某人的计划，新的在前。current 是账号页上给本人看的：撤销了的不给（已经发的照旧在账本里），
+    """某人的计划，新的在前。current 是账号页上给本人看的：撤销了、终止了的不给（已经发的照旧在账本里），
     发完以后再留一期的工夫（最后一期之后再过一个间隔）就不再显示。"""
     now = time.time()
     with _lock:
         mine = [(pid, dict(p)) for pid, p in plans.items() if p["user"] == name]
     out = []
     for pid, p in mine:
-        if current and (p.get("revoked") or now > p["start"] + p["parts"] * p["days"] * 86400):
+        if current and (p.get("revoked") or p.get("stopped") or now > p["start"] + p["parts"] * p["days"] * 86400):
             continue
         out.append(plan_view(pid, p, now))
     out.sort(key=lambda v: -v["start"])
@@ -1525,6 +1662,32 @@ def revoke_plan(who: Who, pid: str) -> dict:
             _save(PLANS_FILE, plans)
         except HTTPException:
             p.pop("revoked", None)
+            raise
+        view = plan_view(pid, p, now)
+    forget_balance(p["user"])
+    return view
+
+
+def stop_plan(who: Who, pid: str) -> dict:
+    """终止计划：已经发了的几期照旧算数，还没到期的不再发；记录留着、标上谁什么时候终止的。没存下来就撤回内存里的改动。
+    和撤销不同，不收回已发的；终止过的还能再撤销（那时就全部收回）。"""
+    need_admin(who)
+    with _lock:
+        p = plans.get(pid)
+        if not p:
+            raise HTTPException(404, "这个额度计划不存在")
+        if p.get("revoked"):
+            raise HTTPException(400, "这个额度计划已经撤销了")
+        if p.get("stopped"):
+            raise HTTPException(400, "这个额度计划已经终止过了")
+        now = time.time()
+        if all(it["due"] <= now for it in _plan_items(p)):
+            raise HTTPException(400, "这个额度计划已经全部发放完了，无需终止")
+        p["stopped"] = {"ts": now, "by": who.name}
+        try:
+            _save(PLANS_FILE, plans)
+        except HTTPException:
+            p.pop("stopped", None)
             raise
         view = plan_view(pid, p, now)
     forget_balance(p["user"])
@@ -1587,17 +1750,41 @@ _led: dict[str, tuple] = {}
 _led_miss = threading.local()
 
 
+# 依据的写法版本：放在原来放配置对象（instance._conf）的位置，各项的下标不变（_ledger_mine 按下标取他是号主的号和外部接口会话），
+# 热补丁换 _led_basis 时新旧写法交替也取得对；以后依据换了写法就加一，记住的旧账一律对不上、各重算一次
+_LED_FORMAT = 2
+
+
+class _SameTable:
+    """按人缓存账本的依据里放单价表用它包一层，比的时候按 agg.same_table 比、不按对象比：热加 API 号、原生号时 instance.reload
+    清空单价表重建（rates._tables.clear()），新表只多了还没有调用的号自己的价，谁的账都不变（与统一汇总口径一致）；
+    按对象比的话，加一个号所有人记住的账本都要作废重算"""
+    __slots__ = ("table",)
+
+    def __init__(self, table):
+        self.table = table
+
+    def __eq__(self, other):
+        from ledger import agg
+        return isinstance(other, _SameTable) and agg.same_table(self.table, other.table)
+
+    __hash__ = None
+
+
 def _led_basis(name: str, st) -> tuple:
     """按人缓存的账本除了汇总里各会话的那一条以外用到的全部东西（先读到最新再取，同 _ledger_now 开头）：
-    汇总的全局依据和单价表、配置（热重读会换掉）、这个人第几代账（发额度、下单、撤单）、会话登记和独立环境登记的版本、额度计划已经到期的各期、
+    汇总的全局依据和单价表、这个人第几代账（发额度、下单、撤单）、会话登记和独立环境登记的版本、额度计划已经到期的各期、
     预定的批（下单、撤销、读进别的进程写的）、他是号主的号和调用索引读到哪儿（号主收入）、他的外部接口会话和它们此刻的依据、
-    语音识别记了几次（自己的；是号主时连同别人的，见 voice_usage.version）"""
+    语音识别记了几次（自己的；是号主时连同别人的，见 voice_usage.version）。
+    配置不放进依据：热重读对已有的号只认下架、到期、额度倍数和几样开关，账本用不到；账本用到的限量号名单、号主、GPT 号只在加新号时变，
+    新号还没有调用，谁的账都不变。名单变动波及已有调用时全局依据（agg._paid_version）会变，号主的号在 mine 里。以前放的是配置对象，
+    热重读每次都换掉它（什么都没认下也换），同步脚本跑一次，所有人记住的账本就都作废；那个位置现在放依据的写法版本（_LED_FORMAT）"""
     refresh_calls()
     ext = api_usage.external_sessions(name)
     mine = tuple(sorted((acc, since) for acc, (user, since) in OWNERS.items() if user == name))
     order = api_calls.INDEX.order
     from ledger import agg
-    return (st.glob, id(st.table), id(rates.load(price=True)), id(instance._conf), _ledger_gen.get(name, 0), _owners_ver, isolation.VERSION,
+    return (st.glob, _SameTable(st.table), _SameTable(rates.load(price=True)), _LED_FORMAT, _ledger_gen.get(name, 0), _owners_ver, isolation.VERSION,
             tuple((g["plan"], g["part"]) for g in plan_grants(name)), len(reserve.batches), len(reserve.dropped), len(reserve.cancelled),
             mine, (id(order), len(order)) if mine else None, tuple((sid, agg._basis(sid)) for sid in ext),
             voice_usage.version(name, bool(mine)))
@@ -1641,8 +1828,8 @@ def _ledger_now(name: str, snap: calls.Snapshot | None, st=None, owned=None) -> 
     from ledger import agg
     refresh_calls()
     table = rates.load(price=True)   # 收钱用的单价（乘过 rates.PRICE，GPT 模型再打折）
-    if st is not None and not (st.table is table or st.table == table):
-        st = None   # 单价表刚换，那一份是按旧单价算的
+    if st is not None and not agg.same_table(st.table, table):
+        st = None   # 单价表刚换、换的地方碰到已有的调用（同 agg.view），那一份是按旧单价算的
     if owned is not None:
         mine, sids = list(owned[1].get(name, ())), list(owned[0].get(name, ()))
     else:
@@ -1757,12 +1944,16 @@ def me_info(who: Who) -> dict:
     # promo：限时特惠（号 → {from, until, factor, label}），前端按它挂标签、算气泡上的花费；
     # autoPromo：自动特惠（号 → {factor, label, windows}，reserve.auto_promo_view），用法一样
     # 号主自己定的折扣（reserve.owner_promo_view）和限时特惠同一个样子，并进 promo 一起给，前端不用另外认
+    # overdraft：他自己的透支线（overdraft_of），前端拿它先提示限量号还能不能用
     promo = {a: list(ps) for a, ps in PROMO.items()}
     for a, segs in reserve.owner_promo_view().items():
-        promo[a] = promo.get(a, []) + segs
+        base = agy_pool.base_of(a)   # 反重力号的池键（号主给两个池各定了折扣）：并上号名的限时特惠，前端有池键就按池找（points.js）
+        promo[a] = promo.get(a, list(PROMO.get(base, ())) if base != a else []) + segs
     out = {"name": who.name, "admin": who.admin, "multi": MULTI, "stale": who.stale, "paid": sorted(PAID),
-           "paidSince": PAID_SINCE, "guestName": GUEST_NAME, "overdraft": OVERDRAFT, "promo": promo,
-           "autoPromo": reserve.auto_promo_view(), "priceSteps": PRICE_STEPS}
+           "paidSince": PAID_SINCE, "guestName": GUEST_NAME, "overdraft": overdraft_of(who.name), "promo": promo,
+           "autoPromo": reserve.auto_promo_view(), "priceSteps": PRICE_STEPS,
+           # names：改过名字的人（注册名 → 显示的名字），前端画名字时查它；只给登录了的人
+           "names": display_map() if who.name else {}}
     for label in ("promo", "autoPromo"):
         values = out[label]
         out[label] = {**values, **{name: values[e["account"]] for name, e in instance.API_ENTRIES.items()
@@ -1774,13 +1965,14 @@ def me_info(who: Who) -> dict:
         # avatar：头像的版本，没传过是空字符串（见 set_avatar）；旧后端不给，前端就没有换头像这一项
         # plans：还在发的额度计划，账号页上画进度条（plans_of 的 current）；旧后端不给，前端就不画
         out.update(balance=led["balance"], unrated=led["unrated"], granted=led["granted"], newUser=is_new(who.name),
-                   owns=sorted(a for a in instance.ACCOUNTS if instance.owns(who.name, a)), avatar=avatar(who),
+                   # 原生反重力号不在号表里，另从 NATIVE 列，本轮额度里号主才有它两个池的折扣条
+                   owns=sorted(a for a in {*instance.ACCOUNTS, *instance.NATIVE} if instance.owns(who.name, a)), avatar=avatar(who),
                    plans=plans_of(who.name, current=True))
     return out
 
 
 def board(since: float | None = None) -> list[dict]:
-    """余额看板：谁都能看，查看器账号不列；按余额从多到少排，一样多按名字。透支到 OVERDRAFT 的标出来（限量号已经用不了）。
+    """余额看板：谁都能看，查看器账号不列；按余额从多到少排，一样多按名字。余额降到各自透支线（overdraft_of）的标出来（限量号已经用不了）。
     带上注册时间，since 不为 None 时再带上每人这个时刻以后的用量（recent，同 roster）和屏幕时间（screen，口径同用量统计页），换别的排法由前端做。"""
     # 统一汇总在就全从它拿（最多晚几秒，同 cached_balance 的口径），不另清点；不在才一次清点，所有人的账都从这里找文件、查大小（见 all_sessions_snapshot）
     st = _agg_view()
@@ -1804,7 +1996,7 @@ def board(since: float | None = None) -> list[dict]:
         led = ledger(n, snap, st, owned)
         # 花掉的连付预定的钱一起算（下了单钱就花掉了），收到的连号主收入一起算，收到 − 花掉 = 余额
         out.append({"name": n, "ts": users.get(n, {}).get("ts"), "granted": led["granted"] + led["earned"], "balance": led["balance"],
-                    "spent": led["spent"] + led["reserved"], "blocked": MULTI and led["balance"] <= OVERDRAFT,
+                    "spent": led["spent"] + led["reserved"], "blocked": MULTI and led["balance"] <= overdraft_of(n),
                     **({"recent": recent.get(n, {"all": {}, "paid": {}, "blue": {}, "bought": 0.0}), "screen": scr(n)} if since is not None else {})})
     out.sort(key=lambda u: (-u["balance"], u["name"]))
     return out
@@ -1820,8 +2012,9 @@ def roster(since: float | None = None) -> dict:
     for n in names():
         led = ledger(n, snap, st, owned)
         out.append({"name": n, "ts": users.get(n, {}).get("ts"), "admin": n in ADMINS or not MULTI, "newUser": is_new(n, shared),
+                    "overdraft": users.get(n, {}).get("overdraft"),   # 单独设的透支线（点），None 是没设、按默认的 OVERDRAFT
                     **{k: led[k] for k in ("balance", "unrated")}, "granted": led["granted"] + led["earned"],   # 同余额看板
                     "spent": led["spent"] + led["reserved"],
                     "grants": led["grants"], "plans": plans_of(n),
                     "recent": recent.get(n, {"all": {}, "paid": {}, "blue": {}, "bought": 0.0})})
-    return {"users": out, "orphan": recent.get(None, {"all": {}, "paid": {}, "blue": {}}) if MULTI else None}
+    return {"users": out, "orphan": recent.get(None, {"all": {}, "paid": {}, "blue": {}}) if MULTI else None, "overdraft": OVERDRAFT}

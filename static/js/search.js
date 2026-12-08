@@ -1,25 +1,44 @@
 // 找话：在当前会话里精确找到第几条并跳过去，或者扫一遍全部会话看哪些里面有。
-// 结果能按来源筛：用户说的、Claude 的回复、思考、工具、其他，筛选在服务器那边做，名额不会被别的类占掉
-const { reactive, nextTick } = Vue;
+// 结果能按来源筛：用户说的、Claude 的回复、思考、工具、其他，筛选在服务器那边做，名额不会被别的类占掉。
+// 全部会话里正文（用户和 Claude 说的话）读回忆的正文索引，很快；思考、工具、其他要把会话记录原文整份读一遍，勾上会明显变慢，
+// 所以默认只勾正文，那几类标黄色感叹号；支持只搜最近几天说的话，范围越短越快
+const { reactive, nextTick, computed } = Vue;
 import { api, clock, persistRef, who } from './util.js';
 import { unfold } from './item-row.js';
 
 export const SEARCH_GROUPS = { get user() { return who.me; }, text: 'Claude', thinking: '思考', tool: '工具', other: '其他' };
+// 全部会话里要读会话记录原文的几类（服务器 core/routes.py 的 SLOW_GROUPS）
+export const SLOW_KINDS = ['thinking', 'tool', 'other'];
+// 全部会话的时间范围（天），0 是不限
+export const SEARCH_DAYS = [7, 14, 30, 90, 0];
 
 export function useSearch({ current, openTab, ensureLoaded }) {
   const search = reactive({
     // ran：这批结果是拿哪个词搜的（跳过去时描这个词；框里的字可能已经又改过了）
+    // searched：这批结果真的找过哪几类（没找的不写数字）；note：服务器说没找全的原因；took：用了几秒；
+    // daysOf：这批结果只找了最近几天（null 是没限时间：当前会话、旧后端）；found：全部会话里命中的会话一共几个（只列前 80 个，旧后端不给）
     open: false, q: '', ran: '', scope: 'tab', loading: false, error: '',
     hits: [], sessions: [], more: false, done: false, input: null, counts: {},
+    searched: [], note: '', took: null, daysOf: null, found: null,
   });
-  // 勾着哪几类，记在这台设备上
-  const kinds = persistRef('searchKinds', Object.keys(SEARCH_GROUPS));
+  // 勾着哪几类，记在这台设备上。默认只勾正文（用户说的、Claude 的回复）；键名换过一次：以前默认五类全勾、存下的也是全勾，
+  // 不换的话老设备上照旧全勾、照旧慢
+  const kinds = persistRef('searchKinds2', ['user', 'text']);
   function toggleKind(k) {
     const on = kinds.value.includes(k);
     if (on && kinds.value.length === 1) return;   // 至少留一类
     kinds.value = on ? kinds.value.filter(x => x !== k) : [...kinds.value, k];
     if (search.done) runSearch();
   }
+  // 全部会话只找最近几天说的话，同样记在这台设备上
+  const days = persistRef('searchDays', 30);
+  function setDays(d) {
+    if (days.value === d) return;
+    days.value = d;
+    if (search.done && search.scope === 'all') runSearch();
+  }
+  // 在全部会话里勾了要读原文的那几类：下面写一行提醒会明显变慢
+  const slowOn = computed(() => search.scope === 'all' && kinds.value.some(k => SLOW_KINDS.includes(k)));
 
   function openSearch(scope) {
     search.open = true;
@@ -29,7 +48,8 @@ export function useSearch({ current, openTab, ensureLoaded }) {
 
   async function runSearch() {
     const q = search.q.trim();
-    Object.assign(search, { error: '', hits: [], sessions: [], more: false, done: false, counts: {} });
+    Object.assign(search, { error: '', hits: [], sessions: [], more: false, done: false, counts: {},
+                            searched: [], note: '', took: null, daysOf: null, found: null });
     if (!q || (q.length < 2 && /^[\x00-\x7f]$/.test(q))) {   // 和服务器一样：中文一个字也有得找，英文单个字母命中太多
       search.error = q ? '英文至少两个字母，中文至少一个字' : '';
       return;
@@ -41,9 +61,14 @@ export function useSearch({ current, openTab, ensureLoaded }) {
     search.loading = true;
     try {
       const tid = search.scope === 'tab' ? current.value.id : '';
-      const r = await api(`/api/search?q=${encodeURIComponent(q)}${tid ? `&tid=${tid}` : ''}&kinds=${kinds.value.join(',')}`);
+      const span = days.value;   // 发请求那一刻的范围：等回来的工夫里可能又换了
+      const r = await api(`/api/search?q=${encodeURIComponent(q)}${tid ? `&tid=${tid}` : `&days=${span}`}&kinds=${kinds.value.join(',')}`);
+      // 旧后端不认 days（回的结果里没有 days），找的是全部时间、五类也都找了：照实写，不能让人以为只找了最近几天
+      const old = !tid && r.days === undefined;
       Object.assign(search, { hits: r.hits || [], sessions: r.sessions || [], more: !!r.more, done: true,
-                              counts: r.counts || {}, ran: q });
+                              counts: r.counts || {}, ran: q, searched: r.searched || Object.keys(SEARCH_GROUPS),
+                              note: r.note || (old && span ? '服务器版本较旧，时间范围没有生效，找的是全部时间' : ''),
+                              took: r.took ?? null, daysOf: !tid && !old && span ? span : null, found: r.found ?? null });
     } catch (e) {
       search.error = e.message;
     }
@@ -146,5 +171,6 @@ export function useSearch({ current, openTab, ensureLoaded }) {
                             result: '工具结果', system: '系统', attachment: '附件', task: '后台任务', subreport: '分身、子会话汇报', handoff: '交给分身', relay: '传话' }[h.kind] || h.kind}`
     + (h.ts ? ` · ${clock(h.ts)}` : '');
 
-  return { search, openSearch, runSearch, jumpTo, openFound, hitLabel, SEARCH_GROUPS, searchKinds: kinds, toggleKind };
+  return { search, openSearch, runSearch, jumpTo, openFound, hitLabel, SEARCH_GROUPS, searchKinds: kinds, toggleKind,
+           SLOW_KINDS, SEARCH_DAYS, searchDays: days, setSearchDays: setDays, slowOn };
 }

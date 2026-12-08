@@ -26,3 +26,6 @@
 .gp-label.dropped { text-decoration: line-through; opacity: 0.7; }
 .gp.revoked .gp-fill { background: var(--muted); }
 .gp.revoked .gp-dot.done { background: var(--muted); border-color: var(--muted); }
+/* 终止、撤销以后圆点和日期当场跟着变（余下几期变虚线、划掉），渐变过去，不跳 */
+.gp-dot { transition: background-color 0.2s ease, border-color 0.2s ease; }
+.gp-label { transition: opacity 0.2s ease; }

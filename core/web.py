@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from convo import personas
 from tools import todos, workflows
 from ledger import users, reserve
+from accounts import agy_pool
 from core.instance import WEB_ENTRIES, base_account, web_account, API, account_family, admins_only
 from ledger.users import Who
 from core.quota import quota
@@ -84,6 +85,9 @@ def check_paid(me: Who, sid: str | None, account: str):
     account = base_account(account)
     def blue_on(payer):
         now = time.time()
+        if agy_pool.native(account):   # 反重力号按池预定：哪个池里还有蓝都放行，用的模型归哪个池由预测拦截再管
+            return any(reserve.blue_left(payer, k, agy_pool.snap(k, now), now) > 0
+                       for k in (agy_pool.key(account, p) for p in agy_pool.POOLS))
         return reserve.blue_left(payer, account, quota(limit=0)["accounts"].get(account) or {}, now) > 0
     if why := users.paid_block(me, sid, account, blue_on):
         raise HTTPException(403, why)

@@ -47,9 +47,10 @@ from core import where   # 按调用记录找会话文件（_path_of）
 from core import compacts
 from core import peak
 from core import rates
+from accounts import agy_pool   # 反重力号按额度池预定：池键当号用（见那里开头）
 # 换算按号取：GPT 号（ChatGPT 的订阅）的 5 小时窗口折合本周、合几点都和实例里的 Claude 号不一样（见 instance.py）
 from core.instance import ADMINS, AUTO_ACCOUNTS, AUTO_PROMOS, DATA, EXPIRES, FIVE_IN_WEEK, NO_RESERVE, OWNERS, WEEK_ONLY, five_in_week, pts_per_five, week_end
-from core.instance import base_account, model_family, plan_scale, week_scale
+from core.instance import GPT, account_family, base_account, model_family, plan_scale, price_step, week_scale
 from core.instance import promo_factor as fixed_promo_factor   # 手写的限时特惠；加上自动特惠的是下面的 promo_factor
 
 FILE = DATA / "reservations.jsonl"          # 预定：一批一行
@@ -229,11 +230,14 @@ def _read_history():
         with contextlib.suppress(ValueError, KeyError, TypeError):
             r = json.loads(raw)
             _note_week(r)
-            w = r.get("five_hour") or {}
-            if w.get("resets_at"):
-                s, got = float(w["resets_at"]) - FIVE, _starts[r["account"]]
-                if not any(abs(x - s) < 600 for x in got[-5:]):   # 状态栏和 /usage 报的重置时刻会差一分钟左右
-                    got.append(s)
+            # 反重力号的读数放在 agy 键下、两个池各一栏（antigravity.quota_save），窗口按池键记（agy_pool）
+            lanes = [(r["account"], r.get("five_hour") or {})] if r.get("engine") != "agy" else \
+                [(agy_pool.key(r["account"], p), (r.get("agy") or {}).get(f"{p}_five") or {}) for p in agy_pool.POOLS]
+            for acc, w in lanes:
+                if w.get("resets_at"):
+                    s, got = float(w["resets_at"]) - FIVE, _starts[acc]
+                    if not any(abs(x - s) < 600 for x in got[-5:]):   # 状态栏和 /usage 报的重置时刻会差一分钟左右
+                        got.append(s)
     _hist_off += end
 
 
@@ -317,7 +321,8 @@ def _rebuild_auto(now: float | None = None):
     以前的调用一分没变；可 promo_gen 是统一汇总的全局依据，也在各处会话花费缓存的键里，一加就是几万个会话从头重算
     （会话多的实例上一趟几十分钟，期间账本、页面顶上的身份、卡片花费都挤在算账线程池里排队，查看器几乎卡死）。
     变动最早的那一刻（_first_change）晚于现在加 PROMO_SLACK 就不加：已经发生的调用都在它之前，按时刻查的折扣（promo_factor）一分不差；
-    以后落进新时段的调用进来时，会话的依据（文件大小、调用条数）本来就变了，会照新时段重算。now 只给检查脚本回放额度历史用。"""
+    以后落进新时段的调用进来时，会话的依据（文件大小、调用条数）本来就变了，会照新时段重算。
+    这个号在变动那一刻（往前留 PROMO_SLACK）以后没有过调用也不加（新号第一次报额度，时段当场开始，可它一次调用都没有）。now 只给检查脚本回放额度历史用。"""
     global promo_gen
     now = time.time() if now is None else now
     for acc in _week_dirty:
@@ -342,7 +347,15 @@ def _rebuild_auto(now: float | None = None):
         old = _auto.get(acc, [])
         if wins != old:
             _auto[acc] = wins
-            if _first_change(old, wins) <= now + PROMO_SLACK:
+            first = _first_change(old, wins)
+            # 还得这个号在变动那一刻（往前留 PROMO_SLACK）以后有过调用，才算波及：新加的号第一次报额度，离重置不到 hours 小时的话
+            # 时段当场开始，但它还没有任何调用，不改变任何会话的账目（避免无谓触发全量会话重算）。
+            # by_acc 每行第一项是到这一条为止最晚的调用时刻、只增不减，看最后一行就够；调用索引还没开始记、变动早于开始记的时刻
+            # （那以前的调用不知道是哪个号发的），照旧当作波及
+            idx = api_calls.INDEX
+            rows = idx.by_acc.get(acc)
+            late = rows[-1][0] if rows else -math.inf
+            if first <= now + PROMO_SLACK and (late >= first - PROMO_SLACK or idx.start is None or first - PROMO_SLACK < idx.start):
                 promo_gen += 1
     _week_dirty.clear()
 
@@ -382,12 +395,19 @@ FOREVER = 4102444800.0   # 2100 年：号主定的折扣没有截止时刻，给
 
 
 def owner_factor(account: str | None, t: float | None) -> float:
-    """号主定的折扣：t 这一刻这个号收原价的几成，没定过（或 t 在第一次定之前）是 1。"""
-    f = 1.0
-    for ts, k in _owner_promo.get(account or "", ()):
-        if t is None or ts > t:
-            break
-        f = k
+    """号主定的折扣：t 这一刻这个号收原价的几成，没定过（或 t 在第一次定之前）是 1。
+    反重力号的两个额度池（池键「号#gemini」「号#other」）各定各的：以前按号名定的折扣两个池都认，
+    号名和池键两边谁后定以谁为准（支持两个池分别设置折扣）。别的号只看号名，和以前一样。"""
+    if t is None:
+        return 1.0
+    f, at = 1.0, None
+    base = agy_pool.base_of(account)
+    for key in ((base, account) if base != account else (account,)):   # 时刻相同时池键的算后定
+        for ts, k in _owner_promo.get(key or "", ()):
+            if ts > t:
+                break
+            if at is None or ts >= at:
+                f, at = k, ts
     return f
 
 
@@ -397,19 +417,22 @@ def promo_label(f: float) -> str:
 
 
 def set_owner_promo(account: str, factor: float, by: str, now: float):
-    """号主定自己名下的号从现在起收原价的几成（谁能定由 server 的接口核好）。写不进文件就报错，内存里也不改。"""
-    global promo_gen
+    """号主定自己名下的号从现在起收原价的几成（谁能定由 server 的接口核好）。写不进文件就报错，内存里也不改。
+    不加 promo_gen：折扣从 now 起才算，已经发生的调用一分不变；以后的调用进来时，各处花费缓存的依据（调用条数、索引代数）本来就会变，
+    会照新折扣重算。若递增全局代数会导致几万个会话无谓地从头重算，理由同 _rebuild_auto。"""
     with _lock:
         _append(OWNER_PROMO_FILE, {"account": account, "ts": now, "factor": factor, "by": by})
         _owner_promo[account].append((now, factor))
-        promo_gen += 1   # 会话花费的缓存跟着重算
 
 
 def owner_promo_view() -> dict:
     """/api/me 给前端的号主折扣：号 → [{from, until, factor, label}]，和手写特惠同一个样子，前端并进 promo 一起用。不打折的那几段不给。"""
     with _lock:
         out = {}
-        for acc, got in _owner_promo.items():
+        for acc, own in list(_owner_promo.items()):
+            # 反重力号的池键：按 owner_factor 的规矩把号名定的旧折扣并进来再分段（谁后定以谁为准，时刻相同池键在后）
+            base = agy_pool.base_of(acc)
+            got = sorted(_owner_promo.get(base, []) + own, key=lambda x: x[0]) if base != acc else own
             segs = [{"from": ts, "until": got[i + 1][0] if i + 1 < len(got) else FOREVER, "factor": k, "label": promo_label(k)}
                     for i, (ts, k) in enumerate(got) if k < 1]
             if segs:
@@ -417,16 +440,24 @@ def owner_promo_view() -> dict:
         return out
 
 
+def owner_promo_version() -> int:
+    """号主折扣一共改过几次（全部号加起来，只增不减）：/api/quota 带给前端（promoVersion，accounts.routes.promo_version 挂上），
+    变了前端重新要 /api/me。号主改了折扣后，其他已打开的页面无需刷新即可同步更新特惠标签。"""
+    with _lock:
+        return sum(len(got) for got in _owner_promo.values())
+
+
 def promo_factor(account: str | None, t: float | None) -> float:
     """t 这一刻在这个号上花的钱按原价的几成进账本：手写的限时特惠、号主定的折扣和自动特惠都算，取低的；都不在就是 1。
     不知道时刻的按原价（取不到不能当成打折）。实际免了几成还要看绿条够不够（_settle、free_of）。"""
-    f = fixed_promo_factor(account, t)
+    base = agy_pool.base_of(account)   # 反重力号的池键：限时特惠、自动特惠按号名，号主定的折扣按池（owner_factor）
+    f = fixed_promo_factor(base, t)
     if t is not None:
         f = min(f, owner_factor(account, t))
-    if t is None or not AUTO_PROMOS or account not in AUTO_ACCOUNTS:
+    if t is None or not AUTO_PROMOS or base not in AUTO_ACCOUNTS:
         return f
     _refresh_auto()
-    return min([f] + [k for a, b, k, _ in _auto.get(account, ()) if a <= t < b])   # 几段重叠取低的
+    return min([f] + [k for a, b, k, _ in _auto.get(base, ()) if a <= t < b])   # 几段重叠取低的
 
 
 def auto_promo_view() -> dict:
@@ -573,7 +604,9 @@ def blue_left(user: str | None, account: str, snap: dict, now: float) -> float:
 # ---------- 下一次请求要花多少 ----------
 
 def _points(c: dict, table: dict) -> float:
-    return rates.cost(table, c)
+    """一次调用按单价算多少点（额度这边用：预定扣用量、读数以后补的用量）；反重力号的 Gemini 模型乘扣额度的权重（agy_pool.quota_weight），
+    账本只用预定付的比例（frac），不受影响"""
+    return rates.cost(table, c) * agy_pool.quota_weight(c.get("model"))
 
 
 def _path_of(sid: str | None) -> Path | None:
@@ -583,7 +616,13 @@ def _path_of(sid: str | None) -> Path | None:
     在 where 那边登记过，不用等清单也不重列"""
     if not sid or sid.startswith("api-"):
         return None
-    return where.find(sid, api_calls.INDEX.last.get(sid))
+    p = where.find(sid, api_calls.INDEX.last.get(sid))
+    if p is None:
+        # 纯反重力会话的记录在 agy 的镜像目录，where 不认（见 acp_viewer.mirror_file）；开窗服务这类没加载反重力的进程用不着
+        import sys
+        if (av := sys.modules.get("convo.acp_viewer")) is not None and hasattr(av, "mirror_file"):
+            p = av.mirror_file(sid)
+    return p
 
 
 def tables_since(account: str, t: float) -> dict[str, dict]:
@@ -591,7 +630,7 @@ def tables_since(account: str, t: float) -> dict[str, dict]:
     拿 _lock 之前先读好交给 spent_since（server.room_for、process），锁里就不碰文件：在锁里冷读记录的话（比如刚重启时），
     所有等这把锁的（看身份、看额度、事件循环里算花费）会一起卡上几十秒。"""
     out = {}
-    for _, _, sid in api_calls.INDEX.since(account, t):
+    for _, _, sid in api_calls.INDEX.since(agy_pool.base_of(account), t):   # 反重力号的池按号名查索引
         if sid not in out:
             p = _path_of(sid)
             out[sid] = calls.session_calls(p) if p else {}
@@ -603,7 +642,8 @@ def spent_since(account: str, t: float, live: dict | None = None, tables: dict |
     live 是网页对话的驱动从流事件里当场记下的请求（回复编号 → {model, use}）：刚发出的那次 CLI 往往还没写进记录，靠它补上。
     tables 是事先读好的调用表（tables_since）；里面没有的会话（读完以后才有调用的）照旧当场读。"""
     table, by_sid = rates.load(), defaultdict(list)
-    for _, mid, sid in api_calls.INDEX.since(account, t):
+    base, pool = agy_pool.split(account)   # 反重力号的额度池：调用索引按号名记，只算归这个池的模型
+    for _, mid, sid in api_calls.INDEX.since(base, t):
         by_sid[sid].append(mid)
     # 各会话的调用表先备齐，再一起和 API 记录合并（merge_many 只读一次新增记录、拿一次锁）；求和的先后和以前一样，一位不差
     originals = {}
@@ -617,7 +657,8 @@ def spent_since(account: str, t: float, live: dict | None = None, tables: dict |
     pts = 0.0
     for sid, mids in by_sid.items():
         got = merged[sid]
-        pts += sum(_points(got[m] if m in got else live[m], table) for m in mids if m in got or m in (live or {}))
+        pts += sum(_points(c, table) for c in (got[m] if m in got else live[m] for m in mids if m in got or m in (live or {}))
+                   if pool is None or agy_pool.pool_of_model(c.get("model")) == pool)
     return pts / pts_per_five(account)
 
 
@@ -651,6 +692,20 @@ def priced_model(model: str, table: dict, hint: str | None = None) -> str:
     return max(names) if names else model
 
 
+def model_for(account: str | None, model: str | None, called: str | None, prev: str | None) -> str | None:
+    """历史只读调用没有目标号时沿用证据；有目标号则共用执行层解析，不另造兜底。"""
+    if not account:
+        return model or called
+    if base_account(account) in rates.NATIVE:
+        # 反重力号的模型由 agy 自己认（acp_viewer 照号的模型表核对），不走 resolve_model：它照 account_family 把反重力号当 Claude 号，
+        # 会话选着的 Gemini 模型认不出来而退回 Claude 默认模型，就会误判成「换了模型」按整段重写估
+        return model or called
+    from core.files import resolve_model
+    # 上次调用的号查不到（prev 是 None）也认上次的模型：真正拉起 CLI 时（core.tabs.tab_model）会话没存选定模型就用记录里上次的模型，
+    # 不看上次是哪个号，所以下一次请求还是这个模型（若查不到号就按默认模型比，会误判成「换了模型」按整段重写估）
+    observed = called if not prev or base_account(prev) == base_account(account) else None
+    return resolve_model(account, model, observed=observed)
+
 def cache_ttl(model: str | None) -> int | None:
     """上一次请求写下的缓存多久没用就失效：一律按 CACHE_TTL（先全部按一小时统一）。
     DeepSeek 是 None，不按时间失效（官方：不再使用后一般几个小时到几天才清空，没有准的时限，说一小时就失效是错的）。"""
@@ -667,11 +722,42 @@ def cache_miss(at: float | None, call_model: str | None, prev: str | None, accou
     if prev and account and base_account(prev) != base_account(account):
         return "account"
     if model and call_model and not same_model(model, call_model):
-        return "model"
+        # agy 的思考强度绑在模型编号上：会话选着的是基础名（claude-opus-5-5），生成记录里记的是 agy 实际解析出的带档位编号
+        # （claude-opus-5-5-high，agy_print.settle_native）。反重力号比的时候去掉档位，不然每一轮过后都判成「换了模型」、按整段重写估
+        # 避免每轮结算带档位后缀后输入框误报「换了模型」。换档位算不算换缓存，和 Claude 号换思考强度一样不管。
+        # 只认反重力号：中转站自己接了后缀的名字（foo-1-high）说不准是不是同一份缓存，不跟着认
+        bare = [m.rsplit("-", 1)[0] if m.rsplit("-", 1)[-1] in ("low", "medium", "high", "xhigh", "max") else m
+                for m in (_base(model), _base(call_model))]
+        if not (base_account(account or prev) in rates.NATIVE and bare[0] == bare[1]):
+            return "model"
     ttl = cache_ttl(call_model)
     if at is not None and ttl is not None and (time.time() if now is None else now) - at > ttl:
         return "idle"
     return ""
+
+
+# 主会话最后一次调用以后，后台的分叉（会话保温、写会话摘要）也碰过它的缓存：缓存期限从那时重新算起。
+# 分叉不进主会话的记录（保温的连记录都不写），只能问它们自己记下的：convo/keepwarm.py、convo/summaries.py 的 touched_at、touched_since，
+# 由 convo.routes 导入时登记在这里（reserve 被回忆、开窗服务单独导入时没有登记，照旧只看记录）。
+# 冷热与预测拦截同时参考后台保温等触碰缓存的时刻，避免被保温续着的会话一过一小时仍显示为变冷
+TOUCHES: list = []   # [(sid, 最后一次调用的时刻) → 之后最后一次碰到缓存的时刻或 None]
+TOUCHED: list = []   # [since → 这之后碰过缓存的会话编号集合]
+
+
+def last_touch(sid: str | None, end: float | None) -> float | None:
+    """主会话最后一次调用（时刻 end）以后，后台分叉最后一次碰到它缓存的时刻；没有、不比 end 晚是 None。"""
+    if not sid or end is None:
+        return None
+    got = max((t for f in TOUCHES if (t := f(sid, end))), default=None)
+    return got if got and got > end else None
+
+
+def touched_since(since: float) -> set[str]:
+    """这之后被后台分叉碰过缓存的会话（会话冷热的后台一趟要把它们也算上：记录文件没动，缓存却还热着）。"""
+    out: set[str] = set()
+    for f in TOUCHED:
+        out |= f(since)
+    return out
 
 
 def latest_call(got: dict) -> tuple[str, dict] | None:
@@ -735,7 +821,11 @@ def next_cost(path: Path | str | None, account: str, model: str | None, new_byte
             ed = ctxedit.edit_after(calls.Path(path).stem, at)
         # 驱动当场记下的那次没有时间（ts 是 None），是刚刚发的，缓存不会失效；能不能接着缓存只按 cache_miss 那一条规矩。
         # 之后压缩过的，时效从压缩那一刻算（压缩那次请求刚用过系统提示词那段缓存）
-        miss = cache_miss(cp[0] if cp else at, last["model"], prev, account, model)
+        model = model_for(account, model, last["model"], prev)
+        t0 = cp[0] if cp else at
+        if path and t0 is not None and (touch := last_touch(calls.Path(path).stem, at)):
+            t0 = max(t0, touch)   # 之后保温、摘要分叉碰过缓存，时效从那时算（同会话冷热，heat.judge）
+        miss = cache_miss(t0, last["model"], prev, account, model)
         cached = not miss
         if cp:
             _, base, post = cp
@@ -752,23 +842,23 @@ def next_cost(path: Path | str | None, account: str, model: str | None, new_byte
             cw = u["out"] + new + (0 if cached else ctx)
             cr = ctx if cached else 0
         out = statistics.median(c["use"]["out"] for _, c in cs[-5:])
-        use_model = model or last["model"]
+        use_model = model_for(account, model, last["model"], prev)
         how = f"上下文 {ctx / 1000:.0f}k，" + {
             "": "刚压缩过上下文，压缩后的内容要重新写入缓存" if cp else
                 "改过上下文，改动位置之后的内容要重新写入缓存" if ed else "接着上一次的缓存",
             "account": "换了号，整段要重新写入缓存", "model": "换了模型，整段要重新写入缓存",
             "idle": "离上一次请求超过一小时，缓存已失效，整段要重新写入"}[miss]
     else:
-        cw, cr, out, use_model = SYSTEM_GUESS + new, 0, 0, model or ""
+        cw, cr, out, use_model = SYSTEM_GUESS + new, 0, 0, model_for(account, model, None, None)
         how = "会话的第一次请求"
     if out_tokens is not None:
         out = out_tokens
     table = rates.load()
     use_model = priced_model(use_model, table, last["model"] if cs else None)
-    r = rates.rate(table, use_model) or max(table.values(), key=lambda x: x["cw"], default=None)
+    r = rates.rate(table, rates.billing_model(use_model, account))
     if not r:
-        return 0.0, how + "，没有单价，估不出来"
-    return (cw * r["cw"] + cr * r["cr"] + out * r["out"]) / 1e6 / pts_per_five(account), how
+        raise ValueError(f'无法预测费用：模型 {use_model or "未确定"} 没有单价')
+    return (cw * r["cw"] + cr * r["cr"] + out * r["out"]) / 1e6 * agy_pool.quota_weight(use_model) / pts_per_five(account), how   # 反重力号 Gemini 模型乘扣额度的权重
 
 
 # ---------- 调用记在哪一批上 ----------
@@ -850,7 +940,8 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
         todo = sorted(_pending.items(), key=lambda kv: kv[1][0])
         first: dict[tuple[str, str], float] = {}   # (用户, 号) → 最早那批预定的下单时刻
         for b in batches:
-            k = (b["user"], b["account"])
+            # 池键的预定按号名记：调用索引里反重力号的调用记的是号名，读到用量（模型）才知道归哪个池
+            k = (b["user"], agy_pool.base_of(b["account"]))
             first[k] = min(first.get(k, math.inf), b["ts"])
         booked = set(first)
     if not todo:
@@ -874,9 +965,11 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
                 per_sid[sid] = api_usage.billable_for(sid, calls.session_calls(p) if p else {})
             c = per_sid[sid].get(mid)
         looked[mid] = (user, c)
+    # 反重力号的调用按模型归到额度池（池键）：由这个池上的预定付，绿的也按这个池的额度算
+    eff = {mid: agy_pool.call_account(acc, looked[mid][1].get("model")) if looked[mid][1] else acc for mid, (ts, acc, sid) in todo}
     pre = {}   # 号 → 事先读好的调用表（不拿锁），结算时 green_left 用
     if prefetch:
-        for acc in {acc for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
+        for acc in {eff[mid] for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
             try:
                 pre[acc] = prefetch(acc)
             except Exception as e:   # 读不成就照旧在锁里当场读，结果一样，只是慢
@@ -885,7 +978,7 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
     # 刚重启、账本全空时一趟要拿着锁好几秒，看身份、看额度、新建会话全在等
     pays = {}
     if prepay:
-        for key in {(looked[mid][0], acc) for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
+        for key in {(looked[mid][0], eff[mid]) for mid, (ts, acc, sid) in todo if looked[mid][1] and (looked[mid][0], acc) in booked}:
             try:
                 pays[key] = prepay(*key)
             except Exception as e:   # 算不成就照旧在锁里当场算
@@ -894,7 +987,7 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
         table, done = rates.load(), []
         for mid, (ts, acc, sid) in todo:
             user, c = looked[mid]
-            mine = [b for b in batches if b["user"] == user and b["account"] == acc and b["ts"] <= ts] if user else []
+            mine = [b for b in batches if b["user"] == user and agy_pool.base_of(b["account"]) == acc and b["ts"] <= ts] if user else []
             if not mine:   # 会话归属的用户在这个号上没有当时就有的预定：照常付钱，不用记
                 done.append(mid)
                 continue
@@ -908,6 +1001,13 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
                 if now - ts > GIVE_UP:
                     done.append(mid)
                 continue
+            if agy_pool.native(acc):
+                # 反重力号：只有这次调用归的那个池上的预定能付；认不出模型的调用不归哪个池，照常付钱
+                acc = eff[mid]
+                mine = [b for b in mine if b["account"] == acc]
+                if not mine:
+                    done.append(mid)
+                    continue
             _settle(mid, ts, user, acc, sid, c, mine, table,
                     lambda u, a, t=pre.get(acc), p=pays.get((user, acc)): green_left(u, a, t, p))
             done.append(mid)
@@ -919,7 +1019,7 @@ def process(owner_of, green_left, prefetch=None, prepay=None):
 def _settle(mid, ts, user, acc, sid, c, mine, table, green_left):
     # 特惠（promo_factor）：免掉的那几成要有绿的（大家共用的额度）来出、不碰预定，进账本的那几成才由预定付；
     # 绿的不够就少免，用完了（剩下的全是自己的预定）就不免，整次由预定付
-    k, full, free = promo_factor(acc, ts), _points(c, table), 0.0
+    k, full, free = promo_factor(acc, ts), _points(c, table), 0.0   # 反重力号的池各有号主折扣（owner_factor），特惠按号名
     if k < 1.0 and full > 0:
         free = min(1.0 - k, max(0.0, green_left(user, acc)) * pts_per_five(acc) / full)
     pts, parts = full * (1 - free), []
@@ -1002,7 +1102,7 @@ def paid_batches(user: str) -> list[dict]:
 def sold(account: str) -> list[dict]:
     """在这个号上下过的每一批，不管是谁下的（撤销了的也在，收钱按 charged）：号主的收入里有这份（users.earnings）。"""
     with _lock:
-        return [b for b in batches + dropped if b["account"] == account]
+        return [b for b in batches + dropped if agy_pool.base_of(b["account"]) == account]   # 反重力号两个池上的预定都算这个号的
 
 
 def bought_since(since: float, price=lambda account: 1.0) -> dict[str, float]:
@@ -1085,7 +1185,8 @@ def plan(account: str, snap: dict, user: str, now: float, est5: float = 0.0, est
             weeks.append({"start": start, "end": until, "max": max(0.0, wcap - booked), "mine": mine_pct})
     return {"windows": wins, "weeks": weeks, "weekMax": week_free, "weekReset": RW, "weekExpires": RW < week["resets_at"],
             "split": sp, "five": None if week_only else F, "week": W, "cap": cap, "weekCap": wcap,
-            "lock": mine["lock"], "k": k, "ptsPerFive": pts_per_five(account), "weekOnly": week_only}
+            "lock": mine["lock"], "k": k, "ptsPerFive": pts_per_five(account), "weekOnly": week_only,
+            "step": step_of(account, now)}   # 调价倍数：面板的价格乘它，下单时 book 乘的是同一个
 
 
 def _number(v, what: str) -> float:
@@ -1097,6 +1198,15 @@ def _number(v, what: str) -> float:
     if not math.isfinite(x):
         raise ValueError(f"{what}要填一个数")
     return x
+
+
+def step_of(account: str, now: float) -> float:
+    """预定按下单这一刻已生效的调价倍数收（instance.PRICE_STEPS），和这个号上的调用进账本时乘的一样：
+    调价只管 Claude 模型，GPT 号的额度只给 GPT 模型用，所以 GPT 号不乘。倍数乘进这一批的 points 记下，以后再调价也不改下过的单"""
+    base, pool = agy_pool.split(account)
+    if pool:   # 反重力号的池：Gemini 池只给 Gemini 模型用，不乘；另一个池按号名照 Claude 模型乘，和这个号上的调用一样
+        return price_step(base, "gemini" if pool == "gemini" else "claude", now)
+    return price_step(account, "gpt" if account in GPT else "claude", now)
 
 
 def book(account: str, snap: dict, user: str, now: float, five: list[dict], week: float, front: bool,
@@ -1132,14 +1242,15 @@ def book(account: str, snap: dict, user: str, now: float, five: list[dict], week
             raise ValueError("没填要订多少")
         if need_week > p["weekMax"] + 1e-6:
             raise ValueError(f"本周额度不够：这一批折合本周 {need_week:.2f}%，本周只剩 {p['weekMax']:.2f}% 没被占")
-        # 预定按原价收，不受限时特惠影响（老版本时段里下的单按折扣收，那时的批次里记着 promo）
+        # 预定不受限时特惠影响（老版本时段里下的单按折扣收，那时的批次里记着 promo）；调价照乘（step_of，和面板 plan 给的 step 是同一个数）
         all_week = week_pct + sum(c["pct"] for c in chosen_weeks)
-        cost = (sum(c["pct"] for c in chosen) + all_week / p["k"]) * p["ptsPerFive"] if charge else 0.0
+        step = step_of(account, now)
+        cost = (sum(c["pct"] for c in chosen) + all_week / p["k"]) * p["ptsPerFive"] * step if charge else 0.0
         check_money(cost)
         b = {"id": uuid.uuid4().hex[:10], "ts": now, "user": user, "account": account, "front": bool(front),
              "five": chosen, "week": {"pct": round(week_pct, 3), "until": p["weekReset"]} if week_pct > 0 else None,
              **({"weeks": chosen_weeks} if chosen_weeks else {}),
-             "points": round(cost, 4), "k": p["k"], "ptsPerFive": p["ptsPerFive"]}
+             "points": round(cost, 4), "k": p["k"], "ptsPerFive": p["ptsPerFive"], **({"step": step} if step != 1.0 else {})}
         _append(FILE, b)
         batches.append(b)
         return b

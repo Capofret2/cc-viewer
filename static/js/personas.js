@@ -7,7 +7,7 @@
 // 带命令、脚本，或者正文、文字钩子超过提醒线的卡，别人第一次用时先弹窗给人看、同意了才建会话（confirmPersona），同意过这一版就不再问。
 // 网页文件两个实例现读：后端还没换新的时没有 hooks、scripts、consentHash 这些字段，这里都按没有处理，老流程照常走
 const { reactive, computed, watch } = Vue;
-import { api, me, say, store } from './util.js';
+import { api, me, dn, say, store } from './util.js';
 
 export const HOOK_EVENTS = { SessionStart: '会话开始', UserPromptSubmit: '提交消息', PreToolUse: '工具调用前', PostToolUse: '工具调用后',
   PostToolUseFailure: '工具调用出错后', PermissionRequest: '请求权限时', Notification: '通知', Stop: '回复结束时',
@@ -161,7 +161,7 @@ export function usePersonas() {
     } catch (e) { pc.msg = { [c.id]: { ok: false, text: `删除失败：${e.message}` } }; }
     pc.busy = '';
   }
-  const ownerText = c => (c.mine ? (c.public ? '我的 · 已公开' : '我的 · 仅自己可用') : `由 ${c.owner} 公开`);
+  const ownerText = c => (c.mine ? (c.public ? '我的 · 已公开' : '我的 · 仅自己可用') : `由 ${dn(c.owner)} 公开`);
   const hookCount = c => Object.values(c.hooks || {}).reduce((n, gs) => n + gs.reduce((m, g) => m + g.hooks.length, 0), 0);
   const hookLine = (event, g, h) => `${HOOK_EVENTS[event] || event}${g.matcher ? `（匹配 ${g.matcher}）` : ''}：`
     + (h.type === 'text' ? `附文字 ${h.text}${h.choices?.length ? `\n  随机句子：${h.choices.join(' / ')}` : ''}`
@@ -201,7 +201,7 @@ export function usePersonas() {
     else store.set('freshPersona', id);
   }
   const personaOptions = computed(() => [{ value: '', label: '不使用人设卡' },
-    ...pc.cards.map(c => ({ value: c.id, label: c.mine ? c.name : `${c.name}（${c.owner}）` }))]);
+    ...pc.cards.map(c => ({ value: c.id, label: c.mine ? c.name : `${c.name}（${dn(c.owner)}）` }))]);
 
   return { pc, HOOK_EVENTS, loadPersonas, openPersonas, closePersonas, togglePersona, startPersona, addPersonaFiles, addPersonaScripts,
            dropPersonaFile, dropPersonaScript, addHookRow, dropHookRow, hookSize, hookHeavy, textEvent, hooksSupported, savePersona,

@@ -60,10 +60,11 @@
 /* 挂了两个及以上（两个上角标，或者上角标加回环）：竖着排在同一列，彼此隔开 3px，整摞以号名这一行的中线居中，
    伸进上下两行的地方也不要紧（一个贴顶一个贴底时，矮的行里两个粘在一起，难看）。
    这一列高 0、居中放，几个从中线往上下两边匀开，照样不撑高这一行。
-   数个数：v-if 掉的只留注释节点，nth-child 只数元素；特惠那个总在、没有时 v-show 写着 display: none，不算数 */
-.acct-name > small:is(:has(> .marks-up > :nth-child(2):not([style*="none"])), :has(> .loop-mark):has(> .marks-up > :not([style*="none"]))) {
+   数个数：v-if 掉的只留注释节点，nth-child 只数元素（特惠也是 v-if）。:has() 里不许按 style 属性认（[style*=…]）：
+   浏览器一见 :has 依赖 style，任何元素的 style 一变就把带 :has 的祖先整片作废重算，价签每帧写 style，手机上滚动发卡（perf.py 量过） */
+.acct-name > small:is(:has(> .marks-up > :nth-child(2)), :has(> .loop-mark):has(> .marks-up > *)) {
   display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; height: 0; align-self: center; }
-.acct-name > small:is(:has(> .marks-up > :nth-child(2):not([style*="none"])), :has(> .loop-mark):has(> .marks-up > :not([style*="none"]))) :is(.paid-mark, .loop-mark) {
+.acct-name > small:is(:has(> .marks-up > :nth-child(2)), :has(> .loop-mark):has(> .marks-up > *)) :is(.paid-mark, .loop-mark) {
   align-self: flex-start; transform: none; }
 /* 回环的号：「API回环」写在下面那格，当右下角标，和右上角标左边对齐（acct-tag 的 loopOut） */
 /* 行和列都写死：竖着优先排（column）时只定了行的照样按先后排，第二个上角标会先占掉下面那格 */

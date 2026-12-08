@@ -39,7 +39,8 @@ SPLIT = bool(instance.RUN_AS) and (instance.RUN_AS != ME or os.environ.get("CC_V
 HELPER = pathlib.Path(__file__).resolve().parent.parent / "hostfs_helper.py"
 TIMEOUT = 20   # 一件事最多等这么久（比如路过一个没响应的 sshfs 挂载），过了就当出错，不让调用的地方一直卡着
 OPS = {"stat": "查看", "open": "打开", "listdir": "列出", "glob": "查找", "realpath": "解析", "readlink": "读软链接",
-       "mkdir": "建目录", "read": "读取", "run": "执行命令", "kill": "发信号", "tree": "清点", "stats": "查看", "heads": "读开头"}
+       "mkdir": "建目录", "read": "读取", "run": "执行命令", "kill": "发信号", "tree": "清点", "stats": "查看", "heads": "读开头",
+       "tree2": "清点"}
 
 
 class _Client:
@@ -47,8 +48,9 @@ class _Client:
     文件描述符随回复的头几个字节到达，按到达的先后排队，解析到带描述符的那一帧时认领。
     小助手没了（被杀、sudo 起不来）就让还在等的请求都报错，下一个请求再重新拉起。"""
 
-    def __init__(self, run_as=None):
+    def __init__(self, run_as=None, helper=None):
         self.run_as = run_as or instance.RUN_AS or ME
+        self.helper = helper or HELPER   # 原生文件助手复用同一套UID/描述符传输；默认入口不变
         self.lock = threading.Lock()
         self.sock: socket.socket | None = None
         self.proc: subprocess.Popen | None = None
@@ -60,7 +62,7 @@ class _Client:
         if self.started and time.monotonic() - self.started < 1:   # 刚起过又没了：别一直狂拉
             time.sleep(1)
         a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        argv = [sys.executable, "-I", str(HELPER)]
+        argv = [sys.executable, "-I", str(self.helper)]
         if self.run_as in _private:
             argv = ["sudo", "-n", "--", "/usr/local/libexec/cc-viewer-isolation", "hostfs", _private[self.run_as]]
         elif self.run_as != ME:
@@ -377,6 +379,55 @@ def tree(root, patterns) -> dict[str, list]:
                 continue
             out[str(p)] = [st.st_size, st.st_mtime]
     return out
+
+
+_tree2_no: dict = {}   # 身份 → 说过不认 tree2 的那个小助手进程（独立环境装的旧拷贝、换代码以前起的）：同一个进程不再问，换了进程（relaunch、重新拉起）再试
+
+
+def tree_delta(root, patterns, base):
+    """同 tree，只是带着手上那份的号问（base：小助手上一次给的 [标识, 号]，没有是 None），小助手对得上就只回差别（hostfs_helper.tree_diff）：
+    返回小助手给的 {"token", "gen", "full"} 或 {"token", "gen", "edit", "set"}，拼法见 core/where.py。
+    不经小助手（同一个身份，直接在本进程里清点，用不着省回包）、小助手不认这件事，返回 None，由调用的地方照旧整份清点（tree）"""
+    run_as = getattr(root, "run_as", None)
+    c = client_for(run_as)
+    if c is None or (c.proc is not None and _tree2_no.get(run_as) is c.proc):
+        return None
+    try:
+        r, _ = c.call("tree2", root=str(root), patterns=list(patterns), base=base)
+    except OSError as e:
+        if "不认识的操作" not in str(e):
+            raise
+        _tree2_no[run_as] = c.proc
+        print(f"以 {run_as or instance.RUN_AS or ME} 身份的小助手不认只回变化的清点（tree2），这个小助手改成整份清点：{e}", flush=True)
+        return None
+    return r
+
+
+def relaunch(run_as=None, wait: float = 120) -> bool:
+    """这个身份的小助手换成新拉起的（换了 hostfs_helper.py 以后不重启查看器也能用上）：新请求一律走新进程，
+    旧进程把已经交给它的请求答完（最多等 wait 秒）再关掉它那头，它读到结尾自己退出，收信线程随后收尾（_recv），手上的请求不会失败。
+    不经小助手的身份返回 False"""
+    c = client_for(run_as)
+    if c is None:
+        return False
+    with c.lock:
+        old, c.sock = c.sock, None   # 下一个请求由 call 里的 _start 拉起新的
+    if old is None:
+        return True
+
+    def drain():
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            with c.lock:
+                busy = any(v[3] is old for v in c.pending.values())
+            if not busy:
+                break
+            time.sleep(0.2)
+        with contextlib.suppress(OSError):
+            old.shutdown(socket.SHUT_WR)
+
+    threading.Thread(target=drain, daemon=True, name="hostfs-relaunch").start()
+    return True
 
 
 def run(argv: list[str], timeout: float = 30, cwd=None, run_as=None) -> tuple[int | None, bytes, bytes]:

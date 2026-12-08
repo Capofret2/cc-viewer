@@ -18,35 +18,50 @@ export function qunTone(n) {
 }
 
 // 取这个会话页面上要插的群聊气泡；版本号没变不重取（apply 每次推送都会问）
-export async function loadQun(tab) {
+export async function loadQun(tab, force = false) {
   const q = tab.qun;
-  if (!q?.on) { if (tab.qunView) tab.qunView = null; tab.qunV = null; return; }
-  if (tab.qunV === q.v || tab.qunLoading) return;
+  if (!q?.on) { tab.qunView = null; tab.qunV = null; tab.qunError = ''; return; }
+  if (tab.qunLoading || (!force && (tab.qunV === q.v || Date.now() < (tab.qunRetryAt || 0)))) return;
   tab.qunLoading = true;
-  const want = q.v;
+  const want = q.v, tid = tab.id;
+  let ok = false;
   try {
-    const v = await api(`/api/tabs/${tab.id}/qun`);
+    const v = await api(`/api/tabs/${tid}/qun`);
+    if (tab.id !== tid || !tab.qun?.on) return;
+    if (tab.qun.v !== want) { ok = true; return; }
     tab.qunView = v.on ? v : null;
     tab.qunV = want;
-    if (v.on) fillFull(tab.id, v.posts);
+    tab.qunError = '';
+    tab.qunRetryAt = 0;
+    ok = true;
+    if (v.on) await fillFull(tid, v.posts);
   } catch (e) {
-    console.warn('群聊气泡没取到', e);   // 推送下一次带着新版本号来时再取；对话本身照常
+    if (tab.id === tid && tab.qun?.on) {
+      tab.qunError = `群聊消息未同步完整：${e.message}`;
+      tab.qunRetryAt = Date.now() + 5000;
+    }
   } finally {
     tab.qunLoading = false;
-    if (tab.qun?.on && tab.qun.v !== tab.qunV) loadQun(tab);   // 取的时候又变了
+    if (ok && tab.qun?.on && tab.qun.v !== want) loadQun(tab);
   }
 }
 
-// 全文：新的服务器直接给全文（long 为假）；没重启的旧服务器给的是截短的那份、long 为真，这里取一次全文记下（全文不会变）
-const fullText = reactive({});   // `${tab.id}:${i}` → 全文
+// 全文没有取到不能把截短的内容冒充全文；错误留在对应气泡，重试不影响其他消息。
+const fullText = reactive({});
+export const qunFullErrors = reactive({});
 async function fillFull(tid, posts) {
-  for (const p of posts) {
+  for (const p of posts || []) {
     const k = `${tid}:${p.i}`;
     if (!p.long || k in fullText) continue;
-    try { fullText[k] = (await api(`/api/tabs/${tid}/qun/full?i=${p.i}`)).text; }
-    catch (e) { console.warn('群聊气泡的全文没取到，先显示截短的', e); return; }   // 下次重取时再试
+    try {
+      const r = await api(`/api/tabs/${tid}/qun/full?i=${p.i}`);
+      if (typeof r.text !== 'string') throw new Error('服务器未返回全文');
+      fullText[k] = r.text;
+      delete qunFullErrors[k];
+    } catch (e) { qunFullErrors[k] = `全文加载失败：${e.message}`; }
   }
 }
+export const retryQunFull = row => fillFull(row.tid, [row.post]);
 
 // 点开了的（过长、默认收起的气泡）：按这个会话、这一条记着，组件重建（往上补内容、标签页释放后重画）也不散
 export const qunOpen = reactive({});   // `${tab.id}:${i}` → true

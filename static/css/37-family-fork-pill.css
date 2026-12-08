@@ -75,6 +75,14 @@ html.bar-over.log-away-top .fam-pill { box-shadow: inset 0 0 0 var(--hair-w) var
 .fam-pop-enter-from, .fam-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
 .fam-row-enter-active, .fam-row-leave-active { transition: opacity 0.18s ease; }
 .fam-row-enter-from, .fam-row-leave-to { opacity: 0; }
+/* 完工药丸（index.html 的 .done-kids，notify.js）：样子同分身药丸，里面是对勾、最近那个会话的名字（太长截断）、「+几」、状态点 */
+.done-pill .done-name { max-width: min(12em, 34vw); }
+.done-pill .kid-dot.error { background: var(--err); }
+.done-pill .kid-dot.limit { background: var(--warn-o); }
+/* 卡片只有四列（点、名字、做完了还是出错、多久前）：不借分身卡片的六列，免得右边空出两列的间距 */
+@supports (grid-template-columns: subgrid) {
+  .fam-pop.done-pop { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+}
 @media (prefers-reduced-motion: reduce) {
   .fam-pill, .fam-pill-enter-active, .fam-pill-leave-active, .fam-num-enter-active, .fam-num-leave-active,
   .fam-pop-enter-active, .fam-pop-leave-active, .fam-row-enter-active, .fam-row-leave-active { transition: none; }

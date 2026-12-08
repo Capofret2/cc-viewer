@@ -1,5 +1,8 @@
 fastapi
 uvicorn
 claude-agent-sdk
+Pillow
+# 可选：手机相机直出的 HEIC / HEIF 照片转成 JPEG（core/imgconv.py），不装就报缺这个库
+# pillow-heif
 # 可选：数 DeepSeek 思考的 token（session.py），不装就不数
 # tokenizers

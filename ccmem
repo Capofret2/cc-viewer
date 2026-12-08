@@ -1,0 +1,137 @@
+#!/usr/bin/python3 -I
+"""ccmem：读写这个用户的用户级记忆。由网页查看器按用户保管，只有会话所属用户自己的会话读得到，相当于他自己的用户级 CLAUDE.md：
+不管在哪个工作目录开会话，开头都读进这里的 CLAUDE.md 全文和 MEMORY.md 索引。用法和读写文件一样。
+  ccmem [ls]                           列出文件（CLAUDE.md、MEMORY.md 在最前，其余带 description）
+  ccmem cat <文件>... [-n]             打印全文（原样，-n 加行号），好几个文件一次打完
+  ccmem write <文件> [<本地文件>|-]    整份写入（同名的整份换掉）；不写第二个参数就从标准输入读，比如：
+                                       ccmem write user-role.md <<'EOF'
+                                       ……
+                                       EOF
+  ccmem append <文件> [<文字>|-]       在末尾追加一行或一段（自动补换行；文件不存在就新建），往 MEMORY.md 加索引行最常用
+  ccmem edit <文件> <原文> <新文> [--all]
+                                       精确替换：原文要一字不差，不加 --all 时只能出现一次；多行的原文、新文可以用
+                                       --old-file <文件>、--new-file <文件> 给，或者把其中一个写成 - 从标准输入读
+  ccmem rm <文件>...                   删掉
+  ccmem mv <旧名> <新名>               改名
+  ccmem grep <词>                      不分大小写地找，打印文件名、行号和那一行
+只跟某个项目有关的记忆不放这里，照 Claude Code 原生的自动记忆写进那个项目自己的记忆目录。
+通用选项：
+  --user <网页账号>                    只有查看器账号能用：读写别人的记忆
+"""
+# 上面那段是 --help 打印给会话里的 AI 看的，只写用法。服务端是查看器的 convo/memory.py（经 personas.handle 的 op=mem）：
+# 靠内核报来的进程号认出是哪个会话、会话所属用户是谁，套接字地址经环境变量 CC_VIEWER_PERSONA 给（和 ccpersona 同一个）。
+import json
+import os
+import socket
+import sys
+
+
+class Usage(Exception):
+    pass
+
+
+def read_text(path: str) -> str:
+    if path == "-":
+        return sys.stdin.read()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError as e:
+        raise Usage(f"读不了 {path}：{e.strerror}") from None
+    except UnicodeDecodeError:
+        raise Usage(f"{path} 不是 UTF-8 文本") from None
+
+
+def parse(a: list[str]) -> dict:
+    req, plain, i = {"op": "mem"}, [], 0
+    while i < len(a):
+        x = a[i]
+        if x in ("-h", "--help", "help") and not plain:
+            raise Usage("")
+        if x in ("--all", "-n"):
+            req["all" if x == "--all" else "number"] = True
+            i += 1
+        elif x in ("--dir", "--user", "--old-file", "--new-file"):
+            if i + 1 >= len(a):
+                raise Usage(f"{x} 后面要跟一个参数")
+            v = a[i + 1]
+            if x == "--old-file":
+                req["old"] = read_text(v)
+            elif x == "--new-file":
+                req["new"] = read_text(v)
+            else:
+                req[x[2:]] = v
+            i += 2
+        elif x.startswith("--"):
+            raise Usage(f"不认识的参数 {x}")
+        else:
+            plain.append(x)
+            i += 1
+    cmd, rest = (plain[0], plain[1:]) if plain else ("ls", [])
+    req["cmd"] = cmd
+    if cmd == "ls" and not rest:
+        return req
+    if cmd in ("cat", "rm") and rest:
+        return {**req, "names": rest}
+    if cmd == "grep" and len(rest) == 1:
+        return {**req, "word": rest[0]}
+    if cmd == "mv" and len(rest) == 2:
+        return {**req, "old": rest[0], "new": rest[1]}
+    if cmd == "write" and len(rest) in (1, 2):
+        return {**req, "name": rest[0], "text": read_text(rest[1] if len(rest) == 2 else "-")}
+    if cmd == "append" and len(rest) in (1, 2):
+        return {**req, "name": rest[0], "text": read_text("-") if len(rest) == 1 or rest[1] == "-" else rest[1]}
+    if cmd == "edit" and rest:
+        given = [k for k in ("old", "new") if k in req]
+        need = [k for k in ("old", "new") if k not in req]
+        if len(rest) - 1 != len(need):
+            raise Usage("edit 要写：<文件> <原文> <新文>（用了 --old-file / --new-file 的那个就不用再写）")
+        for k, v in zip(need, rest[1:]):
+            req[k] = sys.stdin.read() if v == "-" else v
+        del given
+        return {**req, "name": rest[0]}
+    raise Usage(f"参数不对：{' '.join(a)}")
+
+
+def main() -> int:
+    try:
+        req = parse(sys.argv[1:])
+    except Usage as e:
+        if str(e):
+            print(f"ccmem：{e}", file=sys.stderr)
+        print(__doc__.strip(), file=sys.stderr if str(e) else sys.stdout)
+        return 2 if str(e) else 0
+    path = os.environ.get("CC_VIEWER_PERSONA")
+    if not path:
+        print("ccmem：只能在网页上开的会话里使用（这个会话里找不到查看器的接口）", file=sys.stderr)
+        return 2
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(20)
+    try:
+        s.connect(path)
+        s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError as e:
+        print(f"ccmem：连不上查看器（{path}：{e}），网页查看器可能正在重启，过一会儿再试", file=sys.stderr)
+        return 1
+    finally:
+        s.close()
+    try:
+        r = json.loads(buf)
+    except ValueError:
+        print("ccmem：查看器没回话就断开了", file=sys.stderr)
+        return 1
+    sys.stdout.write(r.get("out", ""))
+    # 报错从人设卡接口转来，前缀是 ccpersona：，换成本命令的名字
+    err = r.get("err", "")
+    sys.stderr.write(err.replace("ccpersona：", "ccmem：", 1) if err.startswith("ccpersona：") else err)
+    return int(r.get("exit", 1))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

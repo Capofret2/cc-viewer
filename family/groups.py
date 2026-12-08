@@ -39,7 +39,8 @@ CLIENT = "ccgroup"  # 说给 AI 听时的命令名，server 设成代码目录�
 # target 多一个参数 archived=True 时只认归档的会话（取消归档要找它们）；
 # archive_session(用户, [会话编号], 归档吗, 发命令的会话, 用户要求了吗) → 每个点名的会话动到的 [(会话编号, 名字)]，自己在最前：
 #   走网页归档那一条（分身、子会话跟着，在跑的拒绝）；不加 --force 只能归档发命令的会话自己开出的、冷了的分身和子会话；
-# archived_list(用户) → 这个人看得到的归档会话，最近归档的在前：[{sid, title, ts, by}]
+# archived_list(用户, titles=None) → 这个人看得到的归档会话，最近归档的在前：[{sid, title, ts, by}]；
+#   titles 是只给前几个取名字（None 全取），取名字慢，只数个数传 0（见 routes.group_archived）
 listing = None
 target = None
 rename_session = None
@@ -210,11 +211,13 @@ def handle(req: dict, user: str, sid: str) -> str:
         if archive_session is None or archived_list is None:
             raise Bad("这个查看器还不支持归档（新代码要等查看器重启后才生效）")
     if cmd == "ls" and req.get("archived"):
-        rows = archived_list(user)
+        rows = archived_list(user, None if req.get("all") else LS_OUT)
         if not rows:
             return "没有归档的会话。\n"
-        out = [f"归档的会话共 {len(rows)} 个，最近归档的在前："]
-        for s in rows:
+        n = len(rows) if req.get("all") else min(len(rows), LS_OUT)
+        out = [f"归档的会话共 {len(rows)} 个，最近归档的" + ("在前：" if n == len(rows)
+               else f" {n} 个（`{CLIENT} ls --archived --all` 全列）：")]
+        for s in rows[:n]:
             when = time.strftime("%m-%d %H:%M", time.localtime(s["ts"])) if s["ts"] else "不知道什么时候"
             out.append(f"  {s['sid'][:8]}「{s['title'] or '还没有名字'}」{s['by'] or '未知用户'} {when} 归档")
         return "\n".join(out) + "\n"
@@ -260,7 +263,7 @@ def handle(req: dict, user: str, sid: str) -> str:
         out.append(f"没分组的会话共 {len(out_rows)} 个" + (f"，最近更新的 {n} 个：" if n else "。")
                    + ("" if n == len(out_rows) else f"（`{CLIENT} ls --all` 全列）"))
         out += [_line(s) for s in out_rows[:n]]
-        if archived_list is not None and (k := len(archived_list(user))):
+        if archived_list is not None and (k := len(archived_list(user, 0))):
             out.append(f"另有 {k} 个归档的会话不在上面（`{CLIENT} ls --archived` 列出）。")
         return "\n".join(out) + "\n"
     if cmd == "new":

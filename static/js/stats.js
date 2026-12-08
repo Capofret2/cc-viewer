@@ -4,7 +4,7 @@
 // 不另弹悬停提示（界面上不用悬停提示，README「铁律和约定」）。没悬停时那一行写这张图是什么，两条线时带图例。
 // 旧后端没有这些接口（404）：余额照旧是一行按钮，我的号、用量都不出。点数只在接口里，界面上一律写元
 const { reactive, ref, computed, watch } = Vue;
-import { api, me, kilo, modelName } from './util.js';
+import { api, me, dn, kilo, modelName } from './util.js';
 import { fen } from './points.js';
 import { dayText } from './plan.js';
 
@@ -199,13 +199,13 @@ export function useStats({ accounts, quota, sideWide }) {
   // who：'' 是自己，'all' 是所有人，查看器账号还能挑某个人
   const us = reactive({ open: false, loading: false, error: '', days: 3, who: '', data: null, metric: 'full', tok: 'cr' });
   let seq = 0;
-  async function loadUsage() {
+  async function loadUsage(days = us.days, who = us.who) {
     const my = ++seq;
     us.loading = true;
     us.error = '';
     try {
-      const d = await fetchUsage(us.days, us.who);
-      if (my === seq) us.data = d;
+      const d = await fetchUsage(days, who);
+      if (my === seq) Object.assign(us, { days, who, data: d });
     } catch (e) {
       if (my === seq) us.error = `用量统计加载失败：${e.message}`;
     }
@@ -220,7 +220,7 @@ export function useStats({ accounts, quota, sideWide }) {
     us.open = true;
     loadUsage();
   }
-  watch(() => [us.days, us.who], () => us.open && loadUsage());
+  const chooseUsage = (days, who) => loadUsage(days, who);
 
   // 统计页上画的东西都从这里算好给模板
   const uv = computed(() => {
@@ -228,7 +228,7 @@ export function useStats({ accounts, quota, sideWide }) {
     if (!d) return null;
     const all = d.who === 'all', mine = d.profile, oth = d.others, hours = d.days * 24;
     // 这段时间别人一次也没用过，「其他人」那一列、那一组柱子都不出（不是 0，是没有可比的）
-    const meLabel = all ? '所有人' : d.who === me.name ? '我' : d.who, othLabel = all || !oth.n ? '' : '其他人';
+    const meLabel = all ? '所有人' : d.who === me.name ? '我' : dn(d.who), othLabel = all || !oth.n ? '' : '其他人';
     const fmtOf = m => (m === 'full' ? v => money(v) : m === 'n' ? v => `${Math.round(v)} 次` : m === 'screen' ? minText : v => tokText(v));
     // 屏幕时间只有新后端给（d.screen）；算不出来时没有曲线，原因写在曲线上方那一行
     // 有浏览器实测时（measuredFrom 起），屏幕时间那条线是实测，另画一条虚线「按发话估」对照
@@ -276,10 +276,10 @@ export function useStats({ accounts, quota, sideWide }) {
       users: (d.users || []).map(u => ({ ...u, w: u.full / topUser * 100 })),
       sess: d.sessions, othSess: d.othersSessions,
       whoOptions: [{ value: '', label: '我' }, { value: 'all', label: '所有人' },
-                   ...(d.names || []).filter(n => n !== me.name).map(n => ({ value: n, label: n }))],
+                   ...(d.names || []).filter(n => n !== me.name).map(n => ({ value: n, label: dn(n) }))],
     };
   });
 
   return { bal, loadBalance, owned, ownedRows, ownedShown, ownedMax, ownedOpen, loadOwned, mini, loadMini,
-           us, openUsage, loadUsage, refreshUsage, uv, METRICS, RANGES, TOK_LABEL, money, tokText, dayText, minText };
+           us, openUsage, loadUsage, refreshUsage, chooseUsage, uv, METRICS, RANGES, TOK_LABEL, money, tokText, dayText, minText };
 }

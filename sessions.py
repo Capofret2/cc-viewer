@@ -2,13 +2,15 @@
 """回忆：列出会话，或者在全部会话里抓正文气泡。只读，不改任何会话和数据。
 
     sessions.py ls [会话条件] [--slice a:b] [-n 80] [--cut 字数]
-    sessions.py grep [词] [-u] [-a] [-s] [--long-summary] [--from 时刻] [--to 时刻] [--days 天数] [--slice a:b] [--head N] [--tail N] [--per N]
+    sessions.py grep [词] [-u] [--human] [-a] [-s] [--long-summary] [--from 时刻] [--to 时刻] [--days 天数] [--slice a:b] [--head N] [--tail N] [--per N]
                      [会话条件] [-n 80] [--cut 字数]
     会话条件：[--who 名字] [--sess 编号开头,…] [--tag 标签,…] [--untagged] [--not-tag 标签,…] [--archived | --only-archived] [--cwd 字]
              [--born-from/--born-to 时刻] [--last-from/--last-to 时刻] [--min-bubbles/--max-bubbles N] [--min-user N] [--min-ctx/--max-ctx K] [--min-cost/--max-cost 元]
 
 搜的是本实例的数据目录（环境变量 CC_VIEWER_DATA，不设就是代码目录）。
 
+搜索时限：默认每个实例 15 秒；可加 --timeout 1min 或 --timeout 15min，最长 15 分钟。
+超时不是没有匹配内容，不得据此断言记录不存在；不要以相同时限连续重试。外层工具时限须留足启动和收尾时间。
 默认用法：先列会话找到要找的那个，再读它的气泡。
   sessions.py ls --slice :20                      最近活跃的 20 个会话，看名字和摘要挑出要找的
   sessions.py grep --sess <编号开头> --slice -40:   读它最后 40 条，往前翻照输出末尾的提示换切片（--slice -80:-40）
@@ -27,10 +29,14 @@ ls：列会话，每个会话一行，不带气泡，按最后一条气泡的时
 
 grep：抓正文气泡。正文气泡就是 user / assistant 说的话（用户在助手干活中途插的话也算）；系统注入的上下文、元消息、
 压缩摘要、工具调用和工具返回都不算。几秒出结果，每次都扫全部会话。
+没搜全（有一部分会话读取出错、超时，或者有会话的新内容没进索引）时结果照样打出来、最前面写明原因，退出码是 3：脚本里调用要认退出码，不能当成「0 条」。
   词：大小写敏感，中文一个字、英文两个字母起。词可以不给，这时给出符合下面条件的全部气泡，但至少要给一个条件。
   气泡分几类：-u 用户（人）说的话，-a 助手说的话，-s 会话的 100 字短摘要，--long-summary 会话的 1000 字长摘要。
   写了几类就只要这几类（几类之间是「或」，比如 -u -s 是用户的话加短摘要）；一类都不写是前三类，不含长摘要。
-  气泡条件：--from、--to 按气泡说话的时刻筛（UTC+8，写 10-25、10-25 20:00 或 2026-10-25 20:00，--to 含那一分钟或那一天）；
+  --human：用户的话只要人亲口说的。查看器以用户的名义交进会话的（分身、子会话的汇报和换号通知、传话、重启后续上的提示、
+  分身和子会话的开场白、频道消息）和 CLI 记的打断（[Request interrupted by user]）整条不要；开头带着查看器的标签段、后面跟着用户的话的，只留后面的话。
+  默认不滤，这些也算用户的话（会话概况里的用户条数、--min-user 照旧算上它们）。读用户亲口说的原话用 grep -u --human --sess …。
+  气泡条件：--from、--to 按气泡说话的时刻筛（UTC+8，写 MM-DD、MM-DD HH:MM 或 YYYY-MM-DD HH:MM，--to 含那一分钟或那一天）；
   --days 只要最近几天说的话。切片切的是每个会话里符合上面条件的气泡（-u --tail 2 就是用户最后说的两句），
   --per N 是切完以后每个会话最多给 N 条、在这个会话里均匀抽（不让大会话占满名额）；摘要不算进切片和 --per。
 会话条件（ls 和 grep 都能用，整个会话符合才要）：--who 会话归属的用户（网页账号名）；--sess 编号开头，好几个用逗号隔开（--sess 66fa44ba,85823d3f）；
@@ -56,7 +62,7 @@ grep 的输出先是总数和气泡最多的几个会话，再按会话分组：
 原文件已被 Claude Code 按保留天数删掉的会话，索引里还留着正文的照样搜得到。
 摘要是查看器在后台给每个会话写的（会话聊多了以后离开约 45 分钟才写，很多会话还没有），只算最新的一份，谁说的写「摘要」「长摘要」。
 摘要的时刻是写摘要的时候，不一定是会话的最后一条：写完以后会话可能又往下聊了，要看停在哪还得看最后几条气泡（抬头里有最后一条的时刻）。"""
-# 做法和查看器后端一样（isolation.roots 列出全部根目录，calls.snapshot 一趟清点，users.owner_of 认会话归属的用户），
+# 做法和查看器后端一样（isolation.roots 列出全部根目录，calls.snapshot 一趟清点，会话归属的用户照 users.owner_of 认，但不导入账本，见 _owner_of），
 # 以当前用户、当前的 CC_VIEWER_DATA 在子进程里跑一遍再收回结果。
 # 子进程只输出 ASCII 的 JSON 行：经伪终端按块转发时中文会被切坏，转义成 ASCII 就不会。
 # grep 读数据目录里的正文索引 recall_index/（目录 0700、文件 0600，里面有密码之类的原话），见下面「正文索引」。
@@ -76,7 +82,9 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
+import zlib
 
 # 回忆的时刻一律按 UTC+8：系统时区和会话里的 CLI 是 America/Los_Angeles，经 ssh 调用时这里拿到的是系统时区，
 # 所以在这里定死；本进程和它为各实例拉起的子进程（再跑一遍这个文件）都按它算
@@ -120,11 +128,16 @@ def _all_mains(snap=None, since=None):
         sys.path.insert(0, HERE)
     from core import calls
     from private import isolation
-    from ledger import users
     global SNAP
     roots = list(isolation.roots(internal=True))
+    # 独立回忆进程不加载server的原生根目录挂接，直接读同一份影子CC记录。
+    from core import instance, hostfs
+    base = (instance.GUEST_DATA if instance.GUEST_DATA != instance.DATA else hostfs.HOME / '.cc_viewer') if hostfs.SPLIT else instance.DATA
+    native = hostfs.Path(str(base)) / 'antigravity' / 'viewer_projects'
+    if str(native) not in {str(r) for r in roots} and native.is_dir():
+        roots.append(native)
     if snap is None:
-        snap = SNAP = calls.snapshot(roots)   # 算花费时找子代理文件也用这次清点
+        snap = SNAP = _snapshot(roots)   # 算花费时找子代理文件也用这次清点
     for root in roots:
         base = str(root).rstrip("/") + "/"
         mains = snap.mains.get(str(root))
@@ -135,7 +148,7 @@ def _all_mains(snap=None, since=None):
                     for f in d.glob("*.jsonl"):
                         mains[f.stem] = f"{d.name}/{f.name}"
         for sid, rel in mains.items():
-            if (users.owners.get(sid) or {}).get("workflow"):
+            if (_owners().get(sid) or {}).get("workflow"):
                 continue   # 脚本派发不算用户原话，记录仍在账本和工作流查询里
             st = snap.stats.get(base + rel)
             if st is None:
@@ -146,8 +159,115 @@ def _all_mains(snap=None, since=None):
             yield root, sid, root / rel, st[0], st[1], getattr(root, "run_as", None) or "共用"
 
 
+def _snapshot(roots):
+    """同 calls.snapshot(roots)，只是各根目录同时清点再合起来。calls.snapshot 一个个根目录排队问小助手，
+    登记着几十个独立环境时各是一个根目录，回忆的子进程里每个都要新起一个小助手，串行排队耗时较长；
+    查看器里小助手常驻，用不着这样。各根目录的清点互不相干（mains、listed 按根目录分开记），合起来和一趟清点的结果一样。
+    不改 calls.snapshot 本身：calls.py 整个文件是调用表存盘的版本，改了查看器重启要冷读"""
+    from core import calls
+    if len(roots) < 2:
+        return calls.snapshot(roots)
+    with ThreadPoolExecutor(max_workers=min(16, len(roots))) as ex:
+        parts = list(ex.map(lambda r: calls.snapshot([r]), roots))
+    snap = calls.Snapshot()
+    for s in parts:
+        snap.add(s.stats)
+        snap.mains.update(s.mains)
+        snap.listed.update(s.listed)
+    return snap
+
+
 def _emit(obj):
     print(json.dumps(obj, ensure_ascii=True), flush=True)
+
+
+# ---- 会话归属：不导入账本 ----
+# 回忆只要知道会话归谁，可 ledger.users 一导入就连带导入 ledger.reserve，它在模块顶层把预定、额度历史整份读一遍再重放
+# （会话与历史记录多时导入耗时很长，容易占满子进程时限导致搜索超时）。
+# 所以子进程直接读会话登记 session_owners.json，认法照 users.owner_of（改那边要一起改这里）；
+# 查看器进程里（屏幕时间的后台线程调 _all_mains）users 早就导入了，就用它内存里的那份：登记攒一会儿才合并写回文件，内存里的才是最新的
+_OWNERS = None
+_CHILD = False   # 回忆的子进程（here_run）里为真：后台线程正在导入账本，sys.modules 里的 ledger.users 可能还是半截，一律读文件
+SID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")   # 同 users.SID_RE
+
+
+def _owners():
+    """会话登记：会话编号 → {owner, visible, workflow, …}"""
+    global _OWNERS
+    if not _CHILD and (u := sys.modules.get("ledger.users")) is not None:
+        return u.owners
+    if _OWNERS is None:
+        from core import instance
+        try:
+            _OWNERS = json.loads((instance.DATA / "session_owners.json").read_text())
+        except FileNotFoundError:
+            _OWNERS = {}
+    return _OWNERS
+
+
+def _owner_of(sid):
+    """会话的所属用户，无归属是 None，同 users.owner_of"""
+    if not _CHILD and (u := sys.modules.get("ledger.users")) is not None:
+        return u.owner_of(sid)
+    from core import instance
+    if sid and sid.startswith("api-"):
+        from ledger import api_usage   # 它只导入 core.instance，不拉起账本
+        return api_usage.owner_of(sid)
+    if rec := _owners().get(sid):
+        return rec["owner"]
+    if instance.TERMINAL_OWNER and SID_RE.fullmatch(sid):
+        return instance.TERMINAL_OWNER
+    return None if instance.MULTI else instance.CALL
+
+
+# 概况里的上下文、花费、冷热要用账本里的几个函数（users.own_calls、reserve.latest_call、heat.judge 里的 reserve.cache_miss），
+# 它们只能连整本账一起导入：放到后台线程里导，气泡不等它；概况照旧算到时限为止，到那时还没导完就写「这次没来得及算」
+# 导账本的线程和主线程抢解释器：数据量大时赶不上时限，还会把 ls 拖到超时，
+# 所以每个实例记下导入花了多久（正文索引目录里的 ledger_import.json），慢的一天内不再导，那边的概况一律写「这次没来得及算」
+_LEDGER = threading.Event()
+_ledger = {}          # 这次的导入：file 记录文件，t0 开始的时刻；没开导是空的
+LEDGER_SLOW = 2       # 导入要这么久以上算慢（8777 约 0.7 秒）
+LEDGER_RETRY = 86400  # 判成慢的隔一天再试一次：账本变小、导入变快了就又能算
+
+
+def _ledger_load(d, probe):
+    """在后台线程里导入账本。上次的记录是 {t 开始导入的时刻, s 导完用了几秒（没导完进程就退出了是 None）, ran 退出时已经导了几秒}：
+    一天内判成慢的不导；没有记录（或过了一天）时只在 probe（grep）里试，ls 本身就要好几秒，再抢解释器会超时"""
+    f = d / "ledger_import.json"
+    try:
+        last = json.loads(f.read_text())
+    except (FileNotFoundError, ValueError):
+        last = None
+    if last and time.time() - last.get("t", 0) < LEDGER_RETRY:
+        took = last["s"] if last.get("s") is not None else last.get("ran", 0)
+        if took > LEDGER_SLOW:
+            return
+    elif not probe:
+        return
+    _ledger.update(file=f, t0=time.time())
+    _ledger_note(None)
+
+    def go():
+        try:
+            from ledger import reserve, users   # noqa: F401
+            from convo import heat   # noqa: F401
+            _ledger_note(time.time() - _ledger["t0"])
+        finally:   # 导不成也放行：_money 里再导一次会照样出错，由它报「上下文和花费没算成」和原因
+            _LEDGER.set()
+    threading.Thread(target=go, daemon=True, name="recall-ledger").start()
+
+
+def _ledger_note(s):
+    """记下这次导入用了几秒；s 是 None 表示还没导完（进程要退出了），记已经导了多久。记不下来只是下次照样再试"""
+    rec = {"t": _ledger["t0"], "s": s, "ran": round(time.time() - _ledger["t0"], 2)}
+    tmp = _ledger["file"].with_name(f"ledger_import.json.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as g:
+            json.dump(rec, g)
+        os.replace(tmp, _ledger["file"])
+    except OSError as e:
+        _emit({"err": f"账本导入用了多久没记下（不影响这次结果）：{e}"})
 
 
 # ---- 正文索引（grep 用）----
@@ -189,8 +309,8 @@ def _bubbles(raw):
     元消息、压缩摘要、侧链、只给界面看的、工具调用和工具返回、以 < 开头的系统插话都不算"""
     # 先按字节筛掉工具返回和别的类型，不解析：时间几乎都花在解析这些大行上。
     # 正文里写到这几个词时引号会被转义成 \"，不会误筛
-    if b'"type":"tool_result"' in raw or (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
-                                          and b'"queued_command"' not in raw):
+    if b'"type":"tool_result"' in raw or b'"type": "tool_result"' in raw or (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
+            and b'"type": "user"' not in raw and b'"type": "assistant"' not in raw and b'"queued_command"' not in raw):
         return []
     try:
         d = json.loads(raw)
@@ -201,7 +321,7 @@ def _bubbles(raw):
         return [(d.get("timestamp") or "", "u", said)] if said else []
     kind = d.get("type")
     if kind not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") \
-            or d.get("isCompactSummary") or d.get("isVisibleInTranscriptOnly"):
+            or d.get("isCompactSummary") or d.get("isVisibleInTranscriptOnly") or d.get("nativeImport") or d.get("copyOf"):
         return []
     c = d.get("message", {}).get("content")
     if isinstance(c, str):
@@ -211,10 +331,34 @@ def _bubbles(raw):
     out = []
     for b in c:
         if isinstance(b, dict) and b.get("type") == "text":
-            t = (b.get("text") or "").strip()
-            if t and not (kind == "user" and t.startswith("<")):
+            t = b.get("text") or ""
+            if not isinstance(t, str):continue
+            if not d.get("nativeChunk"):t = t.strip()
+            if t and not (kind == "user" and (t.startswith("<") or t.startswith("（查看器附注："))):
                 out.append((d.get("timestamp") or "", "a" if kind == "assistant" else "u", t))
     return out
+
+
+# ---- 只要人说的话（grep --human）----
+# 查看器以用户的名义交进会话的气泡不是人说的：分身、子会话的汇报和换号通知（<viewer-subsessions>；第一版没包标签，开头是【子会话汇报】）、
+# 传话（<viewer-relay>）、重启后续上的提示（<viewer-restart>）、插话分身的交接说明（<viewer-handoff>，同一条里后面跟着的才是用户的话）、
+# 群聊叫醒（<viewer-qun-wake>）、分身和子会话的开场白、频道消息，还有 CLI 记的打断。
+# 以 < 开头的普通用户消息本来就不进索引（_bubbles），可 Claude 忙时排队交进去的（queued_command，_queued_text）不过那道筛，
+# 查看器这时转进来的就进了索引；打断以 [ 开头，也不受那道筛。认法照抄查看器页面上的（core/session.py 的 VIEWER_LEAD、SUB_OLD、
+# LIMIT_HEAD、OPENER，groupchat.NOT_USER）：不导入它们，回忆的子进程不拉起查看器的模块
+VIEWER_BLOCK = re.compile(r"\s*<(viewer-[a-z-]+)>.*?</\1>\s*", re.S)
+NOT_HUMAN = re.compile(r"^(?:<|\[Request interrupted|Caveat: The messages below"
+                       r"|【(?:子会话汇报|分身汇报|额度用完[^】]*)】这条是查看器自动转来的|【频道消息】"
+                       r"|【(?:分身|子会话)】你是从会话「[\s\S]*?」(?:分身|开)出来的)")
+
+
+def _human(t):
+    """一条用户气泡里人亲口说的部分：开头查看器的标签段拆掉（排队时几段拼成一条，后面的可能是用户说的），
+    剩下的整条是查看器或 CLI 塞进来的就返回空字符串"""
+    while (m := VIEWER_BLOCK.match(t)):
+        t = t[m.end():]
+    t = t.strip()
+    return "" if not t or NOT_HUMAN.match(t) else t
 
 
 def _title_line(raw):
@@ -245,35 +389,51 @@ def _last_title(f, end):
 
 
 def _index_one(d, p, sid, rec, st, deadline):
-    """把一个会话新追加的部分补进索引。半截的最后一行留到下次；文件换过（inode 变了、变短了）就重建这个会话。
-    顺带记下最近的名字（title，ls 用）：tv 表示名字跟到了 off；旧版本建的索引没有 tv，按字节把已读的部分补找一遍"""
+    """从影子CC记录增量建正文索引；原生流式片段按回复ID合成一句。"""
+    body = _body_file(d, p)
     with p.open("rb") as f:
-        s = os.fstat(f.fileno())
-        if rec and rec["ino"] == s.st_ino and s.st_size >= rec["off"]:
+        info = os.fstat(f.fileno())
+        if rec and rec["ino"] == info.st_ino and info.st_size >= rec["off"]:
             off, blen = rec["off"], rec["blen"]
             title = rec.get("title", "") if rec.get("tv") else _last_title(f, off)
         else:
             off, blen, title = 0, 0, ""
-        f.seek(off)
         out, n = [], 0
+        # 上次读到流式回复中间时，仅重写索引最后一个气泡，不把片段另当新回复。
+        tail = rec.get("nt") if rec and rec.get("pv") == 3 and off else None
+        if tail is not None:
+            try:
+                with body.open('rb') as old:
+                    old.seek(tail);last=json.loads(old.read(blen-tail))
+                if last.get('m'):
+                    out.append(last);blen=tail
+            except (OSError,ValueError):
+                off,blen,title,out=0,0,"",[]
+        f.seek(off)
         for raw in f:
-            if not raw.endswith(b"\n"):
-                break
+            if not raw.endswith(b"\n"):break
             off += len(raw)
-            for ts, w, t in _bubbles(raw):
-                out.append(json.dumps({"t": ts, "w": w, "x": t}, ensure_ascii=False).encode() + b"\n")
-            if b'"custom-title"' in raw and (t := _title_line(raw)) is not None:
-                title = t
+            bubbles = _bubbles(raw)
+            mid = None
+            if bubbles and b'"nativeChunk"' in raw:
+                row=json.loads(raw)
+                if row.get('nativeChunk'):mid=(row.get('message') or {}).get('id')
+            for ts, who, text in bubbles:
+                if mid and who=='a' and out and out[-1].get('m')==mid:
+                    out[-1]['x'] += text
+                else:
+                    out.append({'t':ts,'w':who,'x':text,**({'m':mid} if mid and who=='a' else {})})
+            if b'"custom-title"' in raw and (t := _title_line(raw)) is not None:title=t
             n += 1
-            if deadline and n % 2000 == 0 and time.time() > deadline:   # 大会话第一次建索引可能很久，读到哪记到哪
-                break
-    data = b"".join(out)
-    fd = os.open(_body_file(d, p), os.O_RDWR | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "r+b") as g:
-        g.truncate(blen)   # 上次写了正文但没来得及记进状态的那截丢掉，免得重复
-        g.seek(blen)
-        g.write(data)
-    st[str(p)] = {"sid": sid, "ino": s.st_ino, "off": off, "blen": blen + len(data), "title": title, "tv": 1}
+            if deadline and n % 2000 == 0 and time.time() > deadline:break
+    encoded=[json.dumps(row,ensure_ascii=False).encode()+b"\n" for row in out]
+    data=b''.join(encoded)
+    fd=os.open(body,os.O_RDWR|os.O_CREAT,0o600)
+    with os.fdopen(fd,'r+b') as g:
+        g.truncate(blen);g.seek(blen);g.write(data)
+    entry={'sid':sid,'ino':info.st_ino,'off':off,'blen':blen+len(data),'title':title,'tv':1,'pv':3}
+    if out and out[-1].get('m'):entry['nt']=blen+sum(map(len,encoded[:-1]))
+    st[str(p)]=entry
 
 
 def _update_index(inst, files, deadline):
@@ -291,7 +451,12 @@ def _update_index(inst, files, deadline):
             time.sleep(0.1)
     try:
         st = _load_state(d)
-        todo = sorted((f for f in files if (st.get(str(f[2])) or {}).get("off") != f[3] or not st[str(f[2])].get("tv")),
+        from core import instance
+        native_ids = {p.parent.name for p in (instance.DATA / 'antigravity' / 'sessions').glob('*/meta.json')}
+        def repair(f):
+            return st.get(str(f[2]), {}).get('pv') != 3 and (f[1] in native_ids or '/antigravity/viewer_projects/' in str(f[2]))
+        todo = sorted((f for f in files if (st.get(str(f[2])) or {}).get("off") != f[3]
+                       or not st[str(f[2])].get("tv") or repair(f)),
                       key=lambda f: -f[4])
         pending, saved = 0, time.time()
         for i, (root, sid, p, size, mtime, env) in enumerate(todo):
@@ -299,9 +464,9 @@ def _update_index(inst, files, deadline):
                 pending = len(todo) - i
                 break
             try:
-                _index_one(d, p, sid, st.get(str(p)), st, deadline)
+                _index_one(d, p, sid, None if repair((root,sid,p,size,mtime,env)) else st.get(str(p)), st, deadline)
             except OSError as e:
-                _emit({"err": f"读 {p} 没成：{e}"})
+                _emit({"err": f"读 {p} 没成：{e}", "lost": True})   # 这个会话的新内容没进索引，结果不全（父进程按退出码 3 报）
             if time.time() - saved > 3:   # 中途被掐掉也不白干
                 _save_state(d, st)
                 saved = time.time()
@@ -421,6 +586,60 @@ def _counts(data):
                 fu = m.start()
         end = m.start()
     return first, last, n, nu, fu, end
+
+
+def _counts_of(sid, rec, data, meta):
+    """_counts，按会话缓存在概况缓存里（cnt：[索引是哪一份 ino, 数到哪 blen, 那之前 256 字节的校验, _counts 的六项]）。
+    正文索引只往后追加（_index_one），下次只数追加的那截；索引重建过（换了 ino，或者数到的地方前面变了）就从头数。
+    会话多时 ls 每次要数几千个会话，全量从头数耗时较长"""
+    m = meta.setdefault(sid, {})
+    c = m.get("cnt")
+    if c and c[0] == rec["ino"] and c[1] <= len(data) and c[2] == zlib.crc32(data[max(0, c[1] - 256):c[1]]):
+        base = c[1]
+        first, last, n, nu, fu, end = c[3:]
+        if base < len(data):
+            tf, tl, tn, tnu, tfu, tend = _counts(data[base:])
+            first, last, n, nu = first or tf, tl or last, n + tn, nu + tnu
+            fu = fu if fu >= 0 else (base + tfu if tfu >= 0 else -1)
+            end = base + tend if tend >= 0 else end
+    else:
+        first, last, n, nu, fu, end = _counts(data)
+    b = len(data)
+    m["cnt"] = [rec["ino"], b, zlib.crc32(data[max(0, b - 256):b]), first, last, n, nu, fu, end]
+    return first, last, n, nu, fu, end
+
+
+def _counts_in(sid, rec, f, meta):
+    """同 _counts_of，只是不把正文索引整份读进来：缓存对得上时只读校验用的 256 字节和追加的那截，对不上才整份读、交给 _counts_of。
+    f 是打开的正文索引。返回 (_counts 的六项, 读到的长度, 整份正文或 None)；长度和 f.read(rec["blen"]) 读到的一样。
+    磁盘负载高时，每个会话整份读一遍会让 ls 超过子进程时限"""
+    size = min(rec["blen"], os.fstat(f.fileno()).st_size)
+    c = (meta.get(sid) or {}).get("cnt")
+    if c and c[0] == rec["ino"] and c[1] <= size:
+        s = max(0, c[1] - 256)
+        f.seek(s)
+        part = f.read(size - s)
+        if len(part) == size - s and c[2] == zlib.crc32(part[:c[1] - s]):
+            base = c[1]
+            first, last, n, nu, fu, end = c[3:]
+            if base < size:
+                tf, tl, tn, tnu, tfu, tend = _counts(part[base - s:])
+                first, last, n, nu = first or tf, tl or last, n + tn, nu + tnu
+                fu = fu if fu >= 0 else (base + tfu if tfu >= 0 else -1)
+                end = base + tend if tend >= 0 else end
+            meta[sid]["cnt"] = [rec["ino"], size, zlib.crc32(part[max(0, size - 256) - s:]), first, last, n, nu, fu, end]
+            return (first, last, n, nu, fu, end), size, None
+    f.seek(0)
+    data = f.read(rec["blen"])
+    return _counts_of(sid, rec, data, meta), len(data), data
+
+
+def _row_in(f, off, size):
+    """同 _row_at(f 的前 size 个字节, off)，只读那一行"""
+    f.seek(off)
+    raw = f.readline()[:size - off]
+    r = json.loads(raw[:-1] if raw.endswith(b"\n") else raw)
+    return r["w"], r["x"]
 
 
 def _row_at(data, off):
@@ -552,31 +771,53 @@ def here_run(inst, a):
     grep：发回符合条件的总数、每个会话的条数和切片前的条数，和从中随机抽的至多 -n 条；抽出来的保持随机顺序发回，父进程才能按各份的条数均匀合并。
     ls：发回过了条件的全部会话，每个一行（row），全部会话的切片和限量要等各实例合起来、按最后活跃排好以后由父进程做；
     概况里贵的几样（上下文、花费、冷热、工作目录）只给切完以后可能留下的那些算（_could_stay）。"""
-    from ledger import users
+    global _CHILD
+    _CHILD = True
+    extra_time = TIMEOUTS[a.timeout] - CHILD_LIMIT
     ls = a.cmd == "ls"
+    _ledger_load(_index_dir(), probe=not ls)
     word = a.word
+    sess = _prefixes(a.sess)
     files = list(_all_mains())
+    if sess:   # 只看这几个会话就只补它们的索引：补全站时它们要和几千个会话一起排队，6.5 秒里不一定轮得到，结果就缺了最新的话
+        files = [f for f in files if f[1].startswith(sess)]
     if a.only:   # ccrecall 来的普通用户：只看归属于他的会话，补索引也只补他的，别人的会话连条数、路径都不出现
-        files = [f for f in files if users.owner_of(f[1]) == a.only]
-    st, pending = _update_index(inst, files, START + 6.5)
+        files = [f for f in files if _owner_of(f[1]) == a.only]
+    st, pending = _update_index(inst, files, START + 6.5 + extra_time)
     d = _index_dir()
     # 原文件已经不在的会话（Claude Code 按 cleanupPeriodDays 把超过 30 天的会话记录删了）：
     # 索引里的正文还在，照样搜。按会话编号认，同一个会话换了位置的不重复算；修改时间当成无穷大，--from 不会把它筛掉
     have = {f[1] for f in files}
     for path, rec in st.items():
         sid = rec.get("sid")
-        if sid and sid not in have and not (users.owners.get(sid) or {}).get("workflow") \
-                and not (a.only and users.owner_of(sid) != a.only):
+        if sid and sid not in have and not (_owners().get(sid) or {}).get("workflow") \
+                and not (a.only and _owner_of(sid) != a.only):
             files.append((None, sid, path, 0, float("inf"), None))
             have.add(sid)
     key = json.dumps(word, ensure_ascii=False)[1:-1].encode() if word else b""   # 索引里文字按 JSON 存，词也照样转义了再按字节找
     lo, hi = _span(a)
     lo_s, hi_s = _iso(lo), _iso(hi)
     want = _kinds(a)
-    sess = _prefixes(a.sess)
     cond = _conds(a)
     meta = _load_meta(d)
     n_meta = len(json.dumps(meta))
+    saved = [time.time()]
+
+    def tick():
+        """概况缓存跑的过程中每隔几秒写一次盘（同补索引的 _save_state）：子进程过了时限被掐掉也不白算。
+        没写成不在这里报，最后那次照旧写、写不成照旧报"""
+        nonlocal n_meta
+        if time.time() - saved[0] <= 3:
+            return
+        saved[0] = time.time()
+        n = len(json.dumps(meta))
+        if n != n_meta:
+            try:
+                _save_meta(d, meta)
+                n_meta = n
+            except OSError:
+                pass
+
     info = {}   # 会话编号 → 概况（新建、最后、气泡数、工作目录、上下文、花费），只给最后抽到的会话发回去
     where = {}   # 会话编号 → 原文件（原文件已删的是索引里记的路径字符串）
     found, per, before = [], {}, {}   # before：grep 每个会话切片以前符合条件的气泡条数（翻页提示用）
@@ -596,33 +837,36 @@ def here_run(inst, a):
             return False
         return not drop_tags & have
 
-    def session_ok(sid, p, data):
-        """会话条件：新建、最后一条、气泡数、用户说的条数、工作目录。上下文和花费贵，等有了命中再看（money_ok）"""
-        first, last, n, nu, fu, end = _counts(data)
+    rows_at = {}   # ls：会话编号 → (第一句用户的话在哪一行开头, 最后一条在哪一行开头, 读到的长度)，只给切完以后留下的会话去读这两行
+
+    def session_ok(sid, p, f):
+        """会话条件：新建、最后一条、气泡数、用户说的条数、工作目录。上下文和花费贵，等有了命中再看（money_ok）。
+        返回 (符不符合, 整份正文或 None)：概况缓存对得上时不读整份（_counts_in）"""
+        (first, last, n, nu, fu, end), size, data = _counts_in(sid, st[str(p)], f, meta)
         info[sid] = {"born": first, "last": last, "n": n, "nu": nu}
-        if ls:   # 没有摘要时 ls 写第一句用户的话和最后一句话；有没有摘要等清点完再看，这里先取出来（只解析两行）
-            info[sid]["first"] = _row_at(data, fu)[1] if fu >= 0 else None
-            info[sid]["end"] = _row_at(data, end) if end >= 0 else None
+        if ls:   # 没有摘要时 ls 写第一句用户的话和最后一句话；有没有摘要等清点完再看，这里先记下位置
+            rows_at[sid] = (fu, end, size)
         if (cond["born_lo"] and first < cond["born_lo"]) or (cond["born_hi"] and first >= cond["born_hi"]) \
                 or (cond["last_lo"] and last < cond["last_lo"]) or (cond["last_hi"] and last >= cond["last_hi"]) \
                 or (a.min_bubbles and n < a.min_bubbles) or (a.max_bubbles is not None and n > a.max_bubbles) \
                 or (a.min_user and nu < a.min_user):
-            return False
+            return False, data
         if a.cwd:
             c = _cwd(p, sid, meta)
             if c is None or a.cwd not in c:   # 读不到工作目录的会话判断不了，不算符合（总数前面会报有几个）
                 skipped["cwd"] += c is None
-                return False
-        return True
+                return False, data
+        return True, data
 
     skipped = {"cwd": 0, "money": 0, "tags": 0, "archived": 0}
     for root, sid, p, size, mtime, env in files:
+        tick()
         rec = st.get(str(p))
         if not rec or not rec["blen"] or (sess and not sid.startswith(sess)):
             continue
         if (lo or cond["last_lo"]) and mtime < max(x.timestamp() for x in (lo, cond["last_lo_t"]) if x):
             continue   # 起点之前就没再动过的会话，里面不会有更晚的气泡
-        if a.who and (users.owner_of(sid) or "") != a.who:
+        if a.who and (_owner_of(sid) or "") != a.who:
             continue
         if by_tag:
             if tag_of is None:   # 标签记录读不出来，哪个会话都判断不了（尤其不能把谁都当成没打标签），不算符合，总数前面报有几个
@@ -637,15 +881,17 @@ def here_run(inst, a):
             if (sid in arch) != bool(a.only_archived):
                 continue
         with open(_body_file(d, p), "rb") as f:
-            data = f.read(rec["blen"])   # 只认状态里记着的长度，别的搜索正在写的那截不算
-        where[sid] = p
-        ok = session_ok(sid, p, data)
-        info[sid]["bad"] = not ok   # 摘要那一段要用，不再读一遍正文
-        if not ok:
-            continue
-        if ls:
-            kept.append(sid)
-            continue
+            where[sid] = p
+            ok, data = session_ok(sid, p, f)
+            info[sid]["bad"] = not ok   # 摘要那一段要用，不再读一遍正文
+            if not ok:
+                continue
+            if ls:
+                kept.append(sid)
+                continue
+            if data is None:   # 先用概况缓存筛过会话条件，过了的 grep 才整份读
+                f.seek(0)
+                data = f.read(rec["blen"])   # 只认状态里记着的长度，别的搜索正在写的那截不算
         if key and key not in data:
             continue
         sel = []
@@ -658,7 +904,14 @@ def here_run(inst, a):
             t, w = m.group(1).decode(), m.group(2).decode()
             if w not in want or (lo_s and t < lo_s) or (hi_s and t >= hi_s):
                 continue
-            if word and word not in json.loads(raw)["x"]:   # 按字节找到的也可能落在时间或转义里，对着原文再核一遍
+            if a.human and w == "u":   # 只要人说的：查看器、CLI 塞进来的整条不要，开头带了查看器标签段的只留后面的话（_human）
+                x = json.loads(raw)["x"]
+                h = _human(x)
+                if not h or (word and word not in h):
+                    continue
+                if h != x:
+                    raw = json.dumps({"t": t, "w": w, "x": h}, ensure_ascii=False).encode()
+            elif word and word not in json.loads(raw)["x"]:   # 按字节找到的也可能落在时间或转义里，对着原文再核一遍
                 continue
             sel.append(raw)
         # 切片（--slice、--head、--tail）在筛完类别、时间和词以后切，每个会话各切各的（-u --tail 2 就是用户最后说的两句）
@@ -682,8 +935,11 @@ def here_run(inst, a):
     # 上下文、花费：只给有命中的会话（ls 是过了别的条件的会话）算，算到时限为止；没算出来的会话判断不了，不算符合，总数前面报有几个
     if cond["money"]:
         keep = set()
+        if _ledger:   # 要按上下文、花费筛就得等账本导入完，等到时限为止；这个实例判成慢、没导的就都判断不了
+            _LEDGER.wait(max(0, START + 8.5 + extra_time - time.time()))
         for sid in (kept if ls else per):
-            if time.time() > START + 8.5:
+            tick()
+            if time.time() > START + 8.5 + extra_time or not _LEDGER.is_set():
                 skipped["money"] += 1
                 continue
             ctx, yuan = _money(where.get(sid), sid, meta, SNAP)
@@ -706,10 +962,10 @@ def here_run(inst, a):
         m["gone"] = isinstance(p, str)
         m["tags"] = (tag_of or {}).get(_tab_id(p), [])
         rec = st.get(str(p)) or {}
-        m.update(side.of(sid, users.owner_of(sid), rec.get("title") if rec.get("tv") else None))
+        m.update(side.of(sid, _owner_of(sid), rec.get("title") if rec.get("tv") else None))
         if arch:
             m["archived"] = sid in arch
-        if time.time() > START + 9:
+        if time.time() > START + 9 + extra_time or not _LEDGER.is_set():   # 账本还没在后台导入完也是没来得及（_ledger_load）
             m["late"] = True
             return m
         m["cwd"] = _cwd(p, sid, meta)
@@ -731,23 +987,30 @@ def here_run(inst, a):
                 _emit({"inst": inst, "row": sid, "last": info[sid]["last"], "far": True})
                 continue
             m = card(sid)
-            first, end = m.pop("first", None), m.pop("end", None)
+            tick()
             if summ.get(sid):   # 有短摘要写摘要，没有的写第一句用户的话和最后一句话
                 m["summary"] = " ".join(summ[sid].split())
             else:
+                fu, last_at, size = rows_at[sid]   # 只解析这两行
+                first = end = None
+                if fu >= 0 or last_at >= 0:
+                    with open(_body_file(d, where[sid]), "rb") as f:
+                        first = _row_in(f, fu, size)[1] if fu >= 0 else None
+                        end = _row_in(f, last_at, size) if last_at >= 0 else None
                 m["first"] = first and _text(first, "", cut)
                 m["end"] = end and ({"a": "助手", "u": "用户"}[end[0]], _text(end[1], "", cut))
-            _emit({"inst": inst, "row": sid, "owner": users.owner_of(sid), **m})
+            _emit({"inst": inst, "row": sid, "owner": _owner_of(sid), **m})
     else:
         _emit({**head, "count": len(found), "per": per, "before": before})
         picked = random.sample(found, min(len(found), a.n or 80))
         for sid, raw in picked:
             e = json.loads(raw)
-            _emit({"inst": inst, "ts": e["t"], "sid": sid, "owner": users.owner_of(sid),
+            _emit({"inst": inst, "ts": e["t"], "sid": sid, "owner": _owner_of(sid),
                    "who": {"a": "助手", "u": "用户", "s": "摘要", "l": "长摘要"}[e["w"]], "text": _text(e["x"], word, cut)})
         # 抽到的会话各发一行概况，父进程写进每组的抬头。上下文、花费算到时限为止，没算出来的抬头上写明
         for sid in {s for s, _ in picked}:
             _emit({"inst": inst, "meta": sid, **card(sid)})
+            tick()
     if len(json.dumps(meta)) != n_meta:
         try:
             _save_meta(d, meta)
@@ -974,19 +1237,39 @@ def _local(ts):
         return ts[:16]
 
 
-def run_child(inst, argv, local=False):
+TIMEOUTS = {"15s": 15, "1min": 60, "15min": 900}
+
+
+def _timeout_seconds(argv):
+    # 外层入口只认这一项，其余参数由 main 完整校验；别把 --to 当成 --timeout。
+    p = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    p.add_argument("--timeout", "--timeou", "--timeo", "--time", "--tim", "--ti",
+                   choices=TIMEOUTS, default="15s")
+    a, _ = p.parse_known_args(argv)
+    return TIMEOUTS[a.timeout]
+
+
+def _timeout_notice(inst, seconds):
+    return (f"！【回忆未完成】实例 {inst} 搜索超过 {seconds} 秒，本次未包含该实例的结果。"
+            "这不是没有匹配内容，不得据此断言记录不存在。不要以相同时限连续重试。"
+            "需要更长等待时，可显式指定 --timeout 1min 或 --timeout 15min（最长 15 分钟）；"
+            "外层命令或工具的时限也须留足。若已用最长时限仍超时，应检查负载和服务状态，"
+            "不要循环重试，也不要自行扫描原始会话文件。")
+
+
+def run_child(inst, argv, local=False, limit=CHILD_LIMIT):
     """在那个实例的身份和数据目录下跑本脚本，收回 JSON 行；超时就当这份没搜到。
     local 为真（--single，查看器自己调的）是就以当前身份、当前数据目录搜，环境原样传下去"""
     me = [PY, os.path.abspath(__file__), *argv, "--here", inst]
     try:
         if not local and _priv is not None:   # 别的实例怎么跑由私有模块定（换身份、换数据目录）
-            r = _priv.run(inst, me, CHILD_LIMIT)
+            r = _priv.run(inst, me, limit)
         elif not local and INSTANCES[inst] is not None:   # 只搜本实例：照当前环境的 CC_VIEWER_DATA
             sys.exit(f"不支持搜别的实例：{inst}")
         else:
-            r = subprocess.run(me, capture_output=True, text=True, timeout=CHILD_LIMIT, env=dict(os.environ))
+            r = subprocess.run(me, capture_output=True, text=True, timeout=limit, env=dict(os.environ))
     except subprocess.TimeoutExpired:
-        print(f"！有一部分会话 {CHILD_LIMIT} 秒还没搜完，这次没算进去", file=sys.stderr)
+        print(_timeout_notice(inst, limit), file=sys.stderr)
         return []
     out, err = r.stdout, r.stderr
     got = []
@@ -999,6 +1282,7 @@ def run_child(inst, argv, local=False):
     if r.returncode != 0:
         tail = (err or out).replace("\r", "").strip()[-1500:]
         print(f"！读一部分会话时出错了（退出码 {r.returncode}）：\n{tail}", file=sys.stderr)
+        got.append({"failed": r.returncode})   # 子进程出错就算没搜全，哪怕它已经发回了一部分
     return got
 
 
@@ -1024,11 +1308,14 @@ def serve_request(argv, only):
         if len(k) >= 3 and k.startswith("--") and any(h.startswith(k) for h in HIDDEN):
             raise Refused(f"不认识的参数 {x}（ccrecall --help 看用法）")
     cmd = [PY, os.path.abspath(__file__), *argv, "--single", "here"] + (["--only", only] if only else [])
-    limit = CHILD_LIMIT + 8
+    try:
+        limit = _timeout_seconds(argv) + 8
+    except SystemExit:
+        raise Refused("--timeout 只接受 15s、1min、15min") from None
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit, env={**os.environ, "RECALL_PROG": "ccrecall"})
     except subprocess.TimeoutExpired:
-        raise Refused(f"搜了 {limit} 秒还没出结果，过一会儿再试") from None
+        raise Refused(_timeout_notice("当前实例（含启动和收尾）", limit)) from None
     if r.returncode != 0:
         raise Refused((r.stderr or r.stdout).strip() or f"出错了（退出码 {r.returncode}）")
     return r.stderr + r.stdout   # 标准错误里是「有一部分没搜到」这类提醒，放在最前面
@@ -1047,6 +1334,8 @@ def main():
     # ccrecall 经查看器调时 RECALL_PROG 是 ccrecall，参数写错时的提示照它的名字说
     ap = argparse.ArgumentParser(prog=os.environ.get("RECALL_PROG") or None, description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--timeout", choices=TIMEOUTS, default="15s",
+                    help="每个实例的搜索时限：默认 15s，可选 1min、15min；超时不要以相同时限连续重试")
     ap.add_argument("cmd", choices=["ls", "grep"], help="ls 列会话，grep 抓正文气泡")
     ap.add_argument("word", nargs="?", default="", help="要找的词，可以不给（只有 grep 用）")
     ap.add_argument("-n", type=int, default=None, help="最多给几条（默认 80），切完还多就在里面均匀随机抽")
@@ -1083,17 +1372,25 @@ def main():
     ap.add_argument("--assistant", "-a", action="store_true", help="要助手说的话")
     ap.add_argument("--summary", "-s", action="store_true", help="要会话的 100 字短摘要")
     ap.add_argument("--long-summary", action="store_true", help="要会话的 1000 字长摘要")
+    ap.add_argument("--human", action="store_true",
+                    help="用户的话只要人亲口说的：查看器转进来的汇报、传话、通知、开场白和打断不要，开头带了查看器标签段的只留后面的话（默认不滤）")
     ap.add_argument("--here", default="", help=argparse.SUPPRESS)
     ap.add_argument("--single", default="", help=argparse.SUPPRESS)   # 只搜当前身份的这个实例（serve_request）
     ap.add_argument("--only", default="", help=argparse.SUPPRESS)     # 只搜归属于这个网页账号的会话（serve_request）
     a = ap.parse_args(argv)
     if a.here:
         here_run(a.here, a)
-        return
+        # 后台导入账本的线程（_ledger_load）可能还没导完，照常退出要陪它跑完退出流程（atexit 里账本的 flush 等）；
+        # 子进程该写的（索引、概况缓存）here_run 里都已经写完了，账本那边只读不写，所以直接退出
+        if _ledger and not _LEDGER.is_set():
+            _ledger_note(None)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     ls = a.cmd == "ls"
     if ls:
         bad = [f for f, v in (("词", a.word), ("-u", a.user), ("-a", a.assistant), ("-s", a.summary), ("--long-summary", a.long_summary),
-                              ("--from", a.since), ("--to", a.until), ("--days", a.days), ("--per", a.per)) if v]
+                              ("--from", a.since), ("--to", a.until), ("--days", a.days), ("--per", a.per), ("--human", a.human)) if v]
         if bad:
             sys.exit(f"ls 列的是会话，不认 {'、'.join(bad)}（抓气泡才用）：按时刻筛会话用 --last-from、--last-to、--born-from、--born-to，"
                      "在会话里搜词、读气泡用 grep --sess <编号开头>")
@@ -1103,7 +1400,7 @@ def main():
         session_conds = (a.cwd, a.born_from, a.born_to, a.last_from, a.last_to, a.min_bubbles, a.max_bubbles, a.min_user,
                          a.min_ctx, a.max_ctx, a.min_cost, a.max_cost)
         if not (a.word or a.who or _prefixes(a.sess) or _tag_set(a.tag) or a.untagged or _tag_set(a.not_tag) or a.only_archived
-                or a.since or a.until or a.days or a.user or a.assistant
+                or a.since or a.until or a.days or a.user or a.assistant or a.human
                 or a.summary or a.long_summary or any(x not in (None, "") for x in session_conds)):
             sys.exit("要给一个词，或者至少一个条件（气泡的类别、时刻，或者会话条件），用法见 --help；只想看有哪些会话用 ls")
     for flag, v in (("--head", a.head), ("--tail", a.tail), ("--per", a.per), ("-n", a.n)):
@@ -1119,15 +1416,18 @@ def main():
             sys.exit(f"{flag} {s} 看不懂：写成 10-25、10-25 20:00 或 2026-10-25 20:00（UTC+8）")
     insts = [a.single] if a.single else list(INSTANCES)
     with ThreadPoolExecutor(max_workers=len(insts)) as ex:
-        parts = list(ex.map(lambda inst: run_child(inst, argv, local=bool(a.single)), insts))
+        parts = list(ex.map(lambda inst: run_child(inst, argv, local=bool(a.single), limit=TIMEOUTS[a.timeout]), insts))
     limit = a.n or 80
     heads, shown, per, before, failed, busy, pending = [], [], {}, {}, False, False, 0
     metas, skipped, notes, lines = {}, {}, [], []
     for got in parts:
-        rows, h = [], None
+        rows, h, broken = [], None, False
         for e in got:
-            if "err" in e:
+            if "failed" in e:
+                broken = True
+            elif "err" in e:
                 print("！" + e["err"], file=sys.stderr)
+                broken |= bool(e.get("lost"))
             elif "count" in e:
                 h = e
                 for k, v in (e.get("skipped") or {}).items():
@@ -1139,6 +1439,7 @@ def main():
                 lines.append(e)
             else:
                 rows.append(e)
+        failed |= broken
         if h is None:
             failed = True
             continue
@@ -1168,6 +1469,13 @@ def main():
         for x in notes:
             print(f"（{x}）")
 
+    def done():
+        """没搜全（子进程出错、超时，有会话的新内容没进索引）就退出码 3：结果照样打出来，
+        调用方靠退出码认出结果不全，避免把超时误当成「0 条」"""
+        if failed or busy or pending:
+            print("！这次没搜全（原因见最前面的提醒），退出码 3", file=sys.stderr)
+            sys.exit(3)
+
     if ls:
         # 全部会话是一组：按最后一条气泡从新到旧排，切，超过 -n 再随机抽
         lines.sort(key=lambda r: r["last"], reverse=True)
@@ -1192,6 +1500,7 @@ def main():
             print(f"[{i}] {r['row'][:8]}（{r.get('owner') or '无主'}）{_brief(r, names)}{tail}")
         print("\n" + _page_note(total, slices, "个", True) + ("；" + (f"切完还有 {len(idx)} 个，" if slices else "")
                                                                + f"超过 -n {limit}，随机抽了 {len(chosen)} 个" if sampled else "") + "。")
+        done()
         return
     total = sum(h["count"] for h in heads)
     # 在全部符合条件的气泡里均匀地抽：先在总数里不放回地抽 limit 个位置，数出每份落了几个，
@@ -1231,6 +1540,7 @@ def main():
             print(f"（这个会话符合条件的气泡{_page_note(before[sid], slices, '条', False)}）")
     if picked:
         print(f"\n以上 {len(picked)} 条" + (f"，是从符合条件的 {total} 条里随机抽的（超过了 -n {limit}）" if sampled else "，符合条件的全在这里") + "。")
+    done()
 
 
 def _brief(m, names=None):

@@ -11,6 +11,9 @@
 /* 账号卡片的表身（表头下面各个号连同墓碑）：也是 subgrid，各行再套一层照样共用表格的列；墓碑那一行和展开的说明占满整行 */
 .acct-body { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
 .acct-body > :not(.acct-row) { grid-column: 1 / -1; }
+/* 类型标题不占账号数据列；分组出现、离开沿用 rowIn / rowOut 的高度动画。 */
+.acct-kind { color: var(--muted); font-size: 11px; font-weight: 600; padding: 8px 10px 3px; border-top: 1px solid var(--line); }
+.acct-kind:first-child { border-top: 0; padding-top: 2px; }
 /* 列宽不许压到比字还窄（压了就成省略号），放不下就让整张表左右滑。下拉按钮里的 span、small 本来带着
    overflow: hidden，网格会把这种格子的最小宽度当成 0，所以要放开（血条自己要裁圆角，不放） */
 .acct-row > * { white-space: nowrap; line-height: 1.35; }
@@ -116,7 +119,9 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 /* 格与格之间的细刻度（quota.js 的 layer、ticks；一格是一个普通号的满额）：一道 1px、和卡片底色一样的竖缝，盖在各段和底槽上面，
    不挡点击。看板小标签在手机上是绝对定位的（.bar-tools .acct-chip .chip-bar），那条规则更具体，不受这里的 relative 影响 */
 .q-bar { position: relative; }
-.q-bar > .q-tick { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: var(--panel); z-index: 2; pointer-events: none; }
+/* 窄血条的等分位置会落在小数像素上。不用半像素偏移的填色块，改画同宽的实线边框；支持 round 的浏览器把位置也对齐到像素。 */
+.q-bar > .q-tick { position: absolute; top: 0; bottom: 0; left: var(--tick-at); left: round(nearest, var(--tick-at), 1px);
+                   width: 0; border-left: 1px solid var(--panel); z-index: 2; pointer-events: none; }
 /* 本周血条里 Fable 单独那份还能用的部分（紫）：Fable 和 Opus 都能用，右边剩下的绿只有 Opus 能用（quota.js 的 quotaCells）。
    紫选得和绿、两种蓝、淡红都分得开；快见底时绿变黄、变红，紫不跟着变 */
 .q-bar .q-fable { background: #8b5cf6; }
@@ -142,11 +147,48 @@ div.dd-item.acct-row { border: 1px solid transparent; cursor: pointer; }
 @keyframes q-recent-breathe { 50% { opacity: 1; } }   /* 最浅时是更浅的粉红，不露出底槽 */
 @media (prefers-reduced-motion: reduce) { .q-bar .q-recent::after { animation: none; } }
 .q-week-out { color: var(--muted); }
+/* 热会话名额（quota.js 的 hotLine）：限额的号底下占满整行的一行 11px 灰字「热名额：公共 x/5 · 我的 y/1」，自己再开一个会被拦时标红（同 .q-low）。
+   点开往下长出占着名额的会话：左边一道细线，会话名点了跳过去，后面灰字还热几分钟。出现、收起、数字变都有动画 */
+:is(.acct-table, .acct-body) > .acct-row > .acct-hot, .acct-row > .acct-hot { grid-column: 1 / -1; white-space: normal; min-width: 0; }
+.acct-hot-line { display: inline-flex; align-items: center; gap: 3px; margin: 1px 0 0; padding: 1px 6px 1px 0; border: none; border-radius: 999px;
+                 background: none; font: inherit; font-size: 11px; font-weight: normal; line-height: 1.35; color: var(--muted); cursor: pointer;
+                 transition: color 0.3s ease; }
+.acct-hot-line.full { color: #d0453a; }
+.acct-hot-line svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+                     transition: transform 0.2s ease; }
+.acct-hot-line.open svg { transform: rotate(180deg); }
+@media (hover: hover) { .acct-hot-line:hover { color: var(--text); } .acct-hot-line.full:hover { color: #d0453a; } }
+.acct-hot-list { overflow: hidden; }
+.acct-hot-list ul { list-style: none; margin: 2px 0 4px; padding: 2px 0 2px 8px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.acct-hot-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 11px; line-height: 1.35; color: var(--muted); }
+.acct-hot-list li > button { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: none;
+                             background: none; font: inherit; font-size: 12px; color: var(--text); cursor: pointer; }
+@media (hover: hover) { .acct-hot-list li > button:hover { color: var(--ok); text-decoration: underline; } }
+.acct-hot-list-enter-active, .acct-hot-list-leave-active { transition: opacity 0.2s ease, max-height 0.25s ease, transform 0.2s ease; max-height: 260px; }
+.acct-hot-list-enter-from, .acct-hot-list-leave-to { opacity: 0; max-height: 0; transform: translateY(-3px); }
+.acct-hot-row-enter-active, .acct-hot-row-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.acct-hot-row-enter-from, .acct-hot-row-leave-to { opacity: 0; transform: translateX(-4px); }
+@media (prefers-reduced-motion: reduce) {
+  .acct-hot-line, .acct-hot-line svg, .acct-hot-list-enter-active, .acct-hot-list-leave-active, .acct-hot-row-enter-active, .acct-hot-row-leave-active { transition: none; }
+}
 /* 本周用完的号：号名后面一句灰字「本周用完了，几时重置」占满这一行剩下的列，别的格子都不画 */
 :is(.acct-table, .acct-body) > .acct-row > .acct-week-out { grid-column: 2 / -1; }
 /* API 号（DeepSeek）的余额占掉 5 小时、本周那五格，后面照旧是查询时间和代理；平台说没钱了标红 */
 :is(.acct-table, .acct-body) > .acct-row > .acct-balance { grid-column: span 5; white-space: nowrap; }
 .acct-balance.low { color: var(--paid); }
+/* Amazon Quick 的号写本月和会话两项额度，字比余额长：允许折行，手机上不撑出卡片 */
+:is(.acct-table, .acct-body) > .acct-row > .acct-balance.wrap { white-space: normal; overflow-wrap: anywhere; }
 /* 订完的号挨得紧一点：新会话标签页相邻两张订完的卡片往上收掉一截表格的行距 */
 .fresh-acct.week-out + .fresh-acct.week-out { margin-top: -4px; }
+/* 反重力号的两组额度（index.html 的 agy-quota，quota.js 的 agyCells）：占 5 小时、本周两列（subgrid 跟着表头对齐），
+   每组上面一行小字写是哪一家，下面两格照别的号的格子画；Gemini 没有 5 小时那格就空着 */
+.acct-row > .agy-quota { grid-column: span 2; display: grid; grid-template-columns: subgrid; row-gap: 1px; align-items: center; }
+.agy-quota > .agy-q-label { grid-column: 1 / -1; font-size: 10px; line-height: 1.2; color: var(--muted); margin-top: 7px; }
+.agy-quota > .agy-q-label:first-child { margin-top: 0; }
+/* 新会话页账号列表里的反重力号（index.html 的 agy-fresh）：占余额那一格，两组上下排，每组「家族名 5h 百分比 倒数 血条 周 …」一行，窄了就折行 */
+.fresh-acct > .agy-fresh { display: flex; flex-direction: column; gap: 4px; white-space: normal; }
+.agy-fresh-g { display: flex; align-items: center; column-gap: 12px; row-gap: 2px; flex-wrap: wrap; }
+.agy-fresh-label { min-width: 6.5em; color: var(--muted); }
+.agy-fresh-c { display: inline-flex; align-items: center; gap: 5px; }
+.agy-fresh-c > .q-bar { width: 56px; height: 6px; }
 

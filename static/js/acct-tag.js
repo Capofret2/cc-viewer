@@ -22,17 +22,30 @@ const ICONS = {
   agysub: { name: 'Gemini', color: '#3186FF', d: 'M12 0C12.6 6.6 17.4 11.4 24 12C17.4 12.6 12.6 17.4 12 24C11.4 17.4 6.6 12.6 0 12C6.6 11.4 11.4 6.6 12 0z' },
 };
 ICONS.antigravity = ICONS.agysub;   // 原生接入的同家号（family 是 antigravity）用同一个图标
+// Amazon Quick 订阅号：采用官方导航栏的六边形标志路径（原图 43×48，等比缩进 24×24 的格子、左右居中），
+// 官方是粉到紫的渐变（#DE0F98 → #630C8D），这里只能填一种颜色，取渐变中间的 #99009B
+ICONS.awsquick = { name: 'Amazon Quick', color: '#99009B',
+                   d: 'M21.345 4.971L13.403 0.375C12.537 -0.125 11.463 -0.125 10.597 0.375L2.653 4.971C1.787 5.471 1.25 6.405 1.25 7.406V16.594C1.25 17.596 1.787 18.529 2.653 19.03L10.597 23.625C11.029 23.874 11.515 24 12 24C12.485 24 12.971 23.874 13.403 23.625L21.347 19.03C22.213 18.529 22.75 17.596 22.75 16.594V7.406C22.75 6.405 22.213 5.471 21.347 4.971H21.345ZM20.877 16.594C20.877 16.928 20.697 17.239 20.409 17.406L12.466 22.001C12.178 22.168 11.819 22.168 11.53 22.001L3.587 17.406C3.299 17.239 3.119 16.928 3.119 16.594V15.38L11.063 10.784V14.838C11.063 15.173 11.24 15.483 11.53 15.65C11.82 15.816 12.176 15.816 12.466 15.65L20.877 10.784V16.594ZM20.877 8.621L12.934 13.216V9.163C12.934 8.827 12.756 8.518 12.466 8.351C12.176 8.184 11.82 8.184 11.53 8.351L3.119 13.216V7.406C3.119 7.072 3.299 6.761 3.587 6.594L11.532 1.999C11.676 1.915 11.839 1.873 12 1.873C12.161 1.873 12.324 1.915 12.468 1.999L20.411 6.594C20.699 6.761 20.879 7.072 20.879 7.406V8.621H20.877Z' };
 
 // 中转站号写站名（服务器 /api/config 账号的 api，sessions.js 加载配置时登记）：光写编号太抽象。
 // 只改看到的字，号名本身不变：账本、会话归属、对账都按号名记
 export const siteNames = Vue.reactive({});
-// 自家订阅经本机代理接进来的号（agysub、原生接入的 antigravity）不是中转站：和 cc、gpt 一样写「这家的图标 + 编号」，
+// 自家订阅经本机代理接进来的号（agysub、原生接入的 antigravity、Amazon Quick 的 awsquick）不是中转站：和 cc、gpt 一样写「这家的图标 + 编号」，
 // 不写站名，不然几个号都叫同一个站名分不出来
-const OWN_SUB = new Set(['agysub', 'antigravity']);
-export const noteSites = list => { for (const a of list) if (a.relay && a.api && !OWN_SUB.has(a.family)) siteNames[a.name] = a.api; };
+const OWN_SUB = new Set(['agysub', 'antigravity', 'awsquick']);
+// API 号的平台名（服务器给的 api，所有 API 号都有，自家订阅的号也有），拆分发送的灰字写「Amazon Quick 分段 1/3 已送达」用（item-row.js 的 splitNotes）
+export const apiNames = Vue.reactive({});
+export const noteSites = list => {
+  for (const a of list) {
+    if (a.relay && a.api && !OWN_SUB.has(a.family)) siteNames[a.name] = a.api;
+    if (a.api) apiNames[a.name] = a.api;
+  }
+};
 // 图标后面写的编号
 export const acctNum = name => { const base = name.replace(/（API回环）$/, '');
   return siteNames[base] || (/^(?:cc)?api\d+$/.test(base) ? 'a' + base.match(/\d+$/)[0] : base.match(/\d+$/)?.[0] || base); };
+// 纯数字的编号补前导 0 到 3 位（如 28 → 028），补的 0 画得淡（.num-pad）；带字母的（a1）、站名不补
+const numPad = num => (/^\d{1,2}$/.test(num) ? '0'.repeat(3 - num.length) : '');
 // 编号实际占几个数字宽：数字和英文站名照旧一个字一个宽（等宽字），汉字站名不行——一个汉字比数字宽一截，
 // 宽多少还跟着系统给中文挑的字体走，数字数算不出来。
 // 用 canvas 按账号表的等宽字体（--mono）真量一遍：量出的宽 ÷「0」的宽，就是补空格算式（--n、--num-w）里该站的字宽。
@@ -49,21 +62,24 @@ const chW = (() => {
   };
 })();
 // 一张账号表里编号最宽是多宽（上面量的）：表格写成 --num-w，窄的编号前面补差的那几段字宽，右对齐
-export const acctNumWidth = rows => Math.max(0, ...rows.map(a => chW(acctNum(a.name))));
+// 中转站号写的是站名，不算在内：账号卡片里站名跨账号和 5 小时两列（40-accounts-account-cards.css），不跟编号一起右对齐，长站名也不撑宽账号列
+export const acctNumWidth = rows => Math.max(0, ...rows.filter(a => !siteNames[a.name.replace(/（API回环）$/, '')]).map(a => { const num = acctNum(a.name); return chW(numPad(num) + num); }));
 
 export const AcctTag = {
-  props: { name: { type: String, default: '' }, family: { type: String, default: '' }, color: Boolean, loopOut: Boolean },
+  // bare：只画图标、不写编号（价目表用）；中转站号的图标都一样，照旧写站名
+  props: { name: { type: String, default: '' }, family: { type: String, default: '' }, color: Boolean, loopOut: Boolean, bare: Boolean },
   computed: {
     icon() { return ICONS[this.site ? 'relay' : this.family] || ICONS.claude; },
     num() { return acctNum(this.name); },
+    pad() { return numPad(this.num); },
     // 编号量出来的宽度，写给样式右对齐用（量法在上面 chW）；模板里只能用组件自己的属性，包成计算属性
-    n() { return chW(this.num); },
+    n() { return chW(this.pad + this.num); },
     loopback() { return this.name.endsWith('（API回环）'); },
     // 中转站号一个站接好几家的模型（有的站同时接 Opus、Gemini、GPT），挂 Claude 的小花会让人以为在这里选模型：换成中转站图标加站名
     site() { return !!siteNames[this.name.replace(/（API回环）$/, '')]; },
   },
   // 读屏照旧念完整的号名，图标和编号只给眼睛看
-  template: `<span class="acct-tag" role="img" :aria-label="name"><svg viewBox="0 0 24 24" aria-hidden="true" :class="[{ mono: !color }, 'fam-' + (site ? 'relay' : family || 'claude')]"><path :d="icon.d"
-               :fill="color ? icon.color : 'currentColor'"/></svg><span aria-hidden="true" :style="{ '--n': n }">{{ num }}<sub v-if="loopback && !loopOut"
+  template: `<span class="acct-tag" :class="{ bare: bare && !site }" role="img" :aria-label="name"><svg viewBox="0 0 24 24" aria-hidden="true" :class="[{ mono: !color }, 'fam-' + (site ? 'relay' : family || 'claude')]"><path :d="icon.d"
+               :fill="color ? icon.color : 'currentColor'"/></svg><span v-if="!bare || site" aria-hidden="true" :style="{ '--n': n }"><span v-if="pad" class="num-pad">{{ pad }}</span>{{ num }}<sub v-if="loopback && !loopOut"
                  style="font-size:0.65em;line-height:0;vertical-align:sub;margin-left:0.15em">API回环</sub></span></span>`,
 };

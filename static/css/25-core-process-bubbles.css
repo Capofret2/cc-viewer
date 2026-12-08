@@ -14,6 +14,11 @@
 .bubble.folded > .fold-body { display: block; max-height: calc(4em * var(--lh)); overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent); mask-image: linear-gradient(to bottom, #000 45%, transparent); }
 .bubble.call.folded > .fold-body { display: flex; flex-direction: column; gap: 6px; }
+/* 切进反重力时查看器附的整理（item-row.js 的 carry）：收着只露一行当标题，不渐隐、行尾省略号，展开照常 */
+.bubble.fold-one.folded > .fold-body { max-height: calc(1em * var(--lh)); -webkit-mask-image: none; mask-image: none; }
+.bubble.fold-one.folded > .fold-body > :is(.md, .plain) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bubble.fold-one.folded > .fold-body > .md > :not(:first-child) { display: none; }
+.bubble.fold-one.folded > .fold-body > .md > :first-child { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fold-more { display: block; margin: 2px auto 0; padding: 0 8px; border: 0; background: none; font-size: 12px; line-height: 20px; cursor: pointer; color: var(--accent); }
 /* 标题栏收着过程时的汇报（.bubble.tail）：和展开时一样写自己的头部（汇报那次的花费不再算进标题栏），
    上内边距也和展开时一样（连成一块那段的减半），以前单独写的 9px 去掉了：收起动画结束时汇报会因为这几像素往下跳 */

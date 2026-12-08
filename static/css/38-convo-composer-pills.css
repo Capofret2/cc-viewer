@@ -22,6 +22,7 @@ form.composer { --pad: 10px; --side: 18px; border-radius: 28px; padding-left: ca
 form.composer { width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
 /* 底下那一排小标签和输入框一样宽、左右对齐；淡出的槽本身照旧铺满整栏 */
 .tools-slot > .bar-tools { flex: none; width: min(100%, max(var(--composer-min), var(--composer-w, 0px))); margin-inline: auto; }
+.tools-slot .chip-bar > .q-tick { display: none; }
 /* 字多到按钮让到底下以后（drop），「＋」也在底下那一行，文字不用再给它让位：左右一样宽（用户反馈多行时左右边距没对齐） */
 form.composer.drop { padding-left: var(--side); }
 /* 输入框不描边，点进去也不换主题色的边 */

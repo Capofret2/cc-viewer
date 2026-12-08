@@ -24,6 +24,28 @@
 /* 权限模式下拉：小标签本身当按钮，面板靠左展开 */
 .dd-panel.modes { width: 260px; gap: 2px; padding: 8px; left: 0; right: auto; }
 .dd-panel.modes .dd-title { padding: 2px 6px 6px; }
+.model-permissions { border-top: 1px solid var(--line); }
+.model-permissions summary { cursor: pointer; list-style: none; }
+.model-permissions summary::-webkit-details-marker { display: none; }
+/* 通用 summary 会生成左三角并占据 flex 的第一列；这里的箭头已跟在标题文字右边。 */
+.model-permissions > summary.dd-title::before { content: none; }
+.model-permissions > summary.dd-title { justify-content: flex-start; }
+.model-permissions > summary.dd-title > small { margin-left: auto; }
+.model-permissions summary > span { display: inline-flex; align-items: center; gap: 5px; }
+.model-permissions summary > span::after { content: ''; border-block: 3px solid transparent; border-right: 5px solid currentColor; transition: transform .18s ease; }
+.model-permissions[open] > summary > span::after { transform: rotate(-90deg); }
+/* 保持原生键盘操作；收起时延后隐藏内容，让高度过渡走完。 */
+.model-permissions::details-content { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .18s ease, content-visibility .18s allow-discrete; }
+.model-permissions[open]::details-content { grid-template-rows: 1fr; }
+.model-permissions .permission-options { min-height: 0; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .model-permissions::details-content, .model-permissions summary > span::after { transition: none; }
+}
+.model-permissions .permission-options { display: grid; gap: 2px; }
+.bar-tools .model-dd .dd-panel.modes { max-height: 65vh; overflow-y: auto; }
+/* 选项展开后让面板滚动，不压缩模型行、开关或思考强度栏。 */
+.model-dd .dd-panel.modes > * { flex-shrink: 0; }
+
 /* 模型面板下半截的思考强度：和上面的模型隔一道线 */
 .dd-panel.modes .effort-title { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
 /* 思考强度的滑动药丸：五档等宽排一行，浅灰底槽里一颗白色滑块停在生效的那档上，换档时滑过去（--i 第几档，--n 共几档） */
@@ -45,7 +67,7 @@
 .dd-panel.modes .effort-pending { display: block; white-space: normal; color: var(--muted); }
 /* 模型名右边的「来自 CC 默认设置」：和强度那里一样的灰色小字 */
 .dd-panel.modes .dd-item .from-cc { margin-left: 10px; font-family: system-ui, sans-serif; font-size: 11px; color: var(--muted); }
-.dd-panel.modes .dd-item span { font-family: var(--mono); font-size: 12.5px; }
+.dd-panel.modes .dd-item span, .work-panel .menu-row-name { font-family: var(--mono); font-size: 12.5px; }
 .dd-panel.modes .error { margin: 4px 6px 0; font-size: 12px; white-space: normal; }
 .dd-panel.modes .empty { white-space: normal; }   /* 面板整体不换行，长一点的提示要放开，不然会冲出面板 */
 

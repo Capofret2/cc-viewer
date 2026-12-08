@@ -131,7 +131,7 @@ def balance_series(name: str, days: float = 30, step: float = 3600) -> dict:
         st = agg.view()   # 统一汇总在就全从它拿，不另清点
         snap = st.snap if st is not None else users.all_sessions_snapshot()
         table = rates.load(price=True)
-        if st is not None and not (st.table is table or st.table == table):
+        if st is not None and not agg.same_table(st.table, table):
             st = None
         led = users.ledger(name, snap, st)   # 只算一本：开头收到的各笔和最后核对的余额是同一刻的（以前算了两遍）
         ev = [(g["ts"], g["amount"]) for g in led["grants"]]   # 直接发的连同额度计划到期的各期
@@ -222,7 +222,7 @@ def _window_calls(span: float) -> list[tuple]:
         st = agg.view()   # 统一汇总在就从它拿每个会话按收钱单价算好的全价、照常扣的钱，不再每次逐条现算单价
         snap = st.snap if st is not None else users.all_sessions_snapshot()
         table = rates.load(price=True)
-        if st is not None and not (st.table is table or st.table == table):
+        if st is not None and not agg.same_table(st.table, table):
             st, snap = None, users.all_sessions_snapshot()
         from private import isolation
         acct = api_calls.INDEX.account

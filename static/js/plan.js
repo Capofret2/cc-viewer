@@ -18,7 +18,8 @@ export const GrantPlan = {
       const it = this.items;
       if (this.plan.revoked) return 0;
       if (!this.span) return it[0]?.done ? 100 : 0;
-      return Math.max(0, Math.min(100, (Date.now() / 1000 - it[0].due) / this.span * 100));
+      const t = Math.min(Date.now() / 1000, this.plan.stopped?.ts ?? Infinity);   // 终止了的停在终止那一刻
+      return Math.max(0, Math.min(100, (t - it[0].due) / this.span * 100));
     },
     nextI() { return this.items.find(it => !it.done && !it.dropped)?.i; },
     title() { return this.plan.note || `${dayText(this.plan.start)}起的额度计划`; },
@@ -27,10 +28,12 @@ export const GrantPlan = {
     pos(it) { return this.span ? (it.due - this.items[0].due) / this.span * 100 : 0; },
     money, dayText,
   },
-  template: `<div class="gp" :class="{ revoked: plan.revoked }">
-    <div class="gp-head"><b class="gp-title">{{ title }}</b><b v-if="plan.revoked" class="paid-mark">已撤销</b>
-      <small v-if="plan.revoked">原计划 {{ money(plan.total) }}，已全部收回</small>
-      <small v-else>已发 <em>{{ money(plan.given) }}</em> / {{ money(plan.total) }}</small></div>
+  template: `<div class="gp" :class="{ revoked: plan.revoked, stopped: plan.stopped && !plan.revoked }">
+    <div class="gp-head"><b class="gp-title">{{ title }}</b><transition name="mark-pop" mode="out-in"><b v-if="plan.revoked" key="rv"
+        class="paid-mark">已撤销</b><b v-else-if="plan.stopped" key="st" class="paid-mark">已终止</b></transition>
+      <transition name="todo-fold" mode="out-in"><small v-if="plan.revoked" key="rv">原计划 {{ money(plan.total) }}，已全部收回</small>
+      <small v-else-if="plan.stopped" key="st">已发 <em>{{ money(plan.given) }}</em>，余下 {{ money(plan.total - plan.given) }} 不再发放</small>
+      <small v-else key="on">已发 <em>{{ money(plan.given) }}</em> / {{ money(plan.total) }}</small></transition></div>
     <div class="gp-track">
       <div class="gp-rail"><i class="gp-fill" :style="{ width: fill + '%' }"></i></div>
       <span v-for="it in items" :key="it.i" class="gp-dot" :class="{ done: it.done, next: it.i === nextI, dropped: it.dropped }"

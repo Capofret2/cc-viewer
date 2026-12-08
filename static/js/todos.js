@@ -39,22 +39,29 @@ export function useTodos({ openTab, scroller, openFresh, afterDraft }) {
     unfold: [],    // 展开了子项的上级
     bodyOpen: [],  // 描述展开看全文的那几条（默认只露几行）
   });
-  let timer = 0;
+  let timer = 0, reads = 0, revision = 0;
 
   async function loadTodos() {
-    if (td.loading) return;
+    if (td.loading || td.busy) return;
+    const mine = ++reads, owner = me.name;
     td.loading = true;
     try {
       const r = await api('/api/todos');
+      if (mine !== reads || owner !== me.name || (r.revision != null && r.revision < revision)) return;
+      revision = r.revision ?? revision;
       Object.assign(td, { groups: r.groups, items: r.items, sessions: r.sessions, max: r.max || td.max, error: '', loaded: true,
                           lists: r.lists || [], listsKnown: Array.isArray(r.lists) });
       // 已经没有了、做完了的不再算选中
       td.picked = td.picked.filter(id => r.items.some(it => it.id === id && OPEN.includes(it.status)));
-    } catch (e) { td.error = `无法获取待办：${e.message}`; }
-    td.loading = false;
+    } catch (e) { if (mine === reads && owner === me.name) td.error = `无法获取待办：${e.message}`; }
+    finally { td.loading = false; }
   }
   // 知道是谁以后取一次（侧边栏药丸上写着几条在做），登录、退出、换人以后重新取
-  watch(() => me.loaded && me.todos && [me.name], v => v && loadTodos(), { immediate: true });
+  watch(() => me.loaded && me.todos && [me.name], v => {
+    reads++; revision = 0;
+    Object.assign(td, { items: [], sessions: {}, groups: [], lists: [], loaded: false });
+    if (v) loadTodos();
+  }, { immediate: true });
 
   // 顶上浮着的圆按钮离开最顶上才有细边（html.log-away-top，平时由 minimap.js 按对话区挂）：待办页是自己的一页，
   // 开着时按待办页自己滚到哪算（onTodoScroll），刚打开在最顶上；收起时按底下那个对话区重算（不然细边还取决于之前的会话）
@@ -156,6 +163,9 @@ export function useTodos({ openTab, scroller, openFresh, afterDraft }) {
   };
 
   function replace(it) {
+    reads++;
+    if (it._revision != null && it._revision < revision) return;
+    revision = it._revision ?? revision;
     const i = td.items.findIndex(x => x.id === it.id);
     if (i >= 0) td.items[i] = it;
     else td.items.push(it);
@@ -164,6 +174,7 @@ export function useTodos({ openTab, scroller, openFresh, afterDraft }) {
   async function quickAdd() {
     const title = td.draft.trim();
     if (!title || td.busy) return;
+    reads++;
     td.busy = 'add';
     try {
       const it = await api('/api/todos', { method: 'POST', body: { title } });
@@ -176,6 +187,7 @@ export function useTodos({ openTab, scroller, openFresh, afterDraft }) {
   // 改几样：网页上点的算用户定的（src: user）。再点一次已经选中的那项是清掉
   async function setTodo(it, patch) {
     if (td.busy) return;
+    reads++;
     td.busy = `set:${it.id}`;
     try {
       replace(await api(`/api/todos/${it.id}`, { method: 'PUT', body: patch }));
@@ -222,6 +234,7 @@ export function useTodos({ openTab, scroller, openFresh, afterDraft }) {
   async function addSub(it) {
     const title = td.sub.text.trim();
     if (!title || td.busy) return;
+    reads++;
     td.busy = 'sub';
     try {
       const kid = await api('/api/todos', { method: 'POST', body: { title, parent: it.id, group: it.group, level: Math.min(3, it.level + 1) } });

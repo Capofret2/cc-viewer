@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """ccgroup：整理用户网页侧边栏里的会话：分组、给会话改名、改标签、归档。只在用户明确要你做这些事时用。只能在网页上开的会话里用。
   ccgroup ls [--all]                     看用户的分组和组里的会话，后面列最近没分组的 20 个（--all 全列）；会话编号开头从这里或回忆里来
-  ccgroup ls --archived                  列出用户看得到的归档会话，最近归档的在前
+  ccgroup ls --archived [--all]          列出用户看得到的归档会话，最近归档的在前，默认 20 个（--all 全列）
   ccgroup mv <组名> <编号开头>...         把会话移进这个分组（没有这个组就新建）；一个会话只在一个组里，原来在别的组就挪过去。
                                          分身、子会话跟着父会话进同一个组，挪父会话就行
   ccgroup out <编号开头>...               移出分组，回到「最近」里
@@ -34,8 +34,8 @@ def parse(a: list[str]) -> dict | None:
     cmd, rest = (a[0], a[1:]) if a else ("", [])
     if cmd == "ls" and rest in ([], ["--all"]):
         return {"op": "group", "cmd": "ls", "all": bool(rest)}
-    if cmd == "ls" and rest == ["--archived"]:
-        return {"op": "group", "cmd": "ls", "archived": True}
+    if cmd == "ls" and sorted(rest) in (["--archived"], ["--all", "--archived"]):
+        return {"op": "group", "cmd": "ls", "archived": True, "all": "--all" in rest}
     if cmd == "archive":
         ids = [x for x in rest if x != "--force"]
         if ids and len(rest) - len(ids) <= 1 and all(x.strip() and not x.startswith("-") for x in ids):

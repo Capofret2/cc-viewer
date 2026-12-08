@@ -44,6 +44,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from core import hostfs
+from core import oplog   # 每条命令记一行操作日志（serve 的 _log）
 from ledger import users
 from core.instance import DATA, INSTRUCTIONS, PERSONA_SOCKET
 
@@ -83,8 +84,20 @@ def _save(path: Path, data):
             f.write(json.dumps(data, ensure_ascii=False, indent=1))
         os.chmod(tmp, 0o600)
         tmp.replace(path)
+        if path == SNAP:
+            _publish_snaps()   # 保存成功以后才让推送和新驱动读到；失败仍保留上一份。
     except OSError as e:
         raise HTTPException(500, f"写不进 {path.name}：{e}")
+
+
+def _publish_snaps():
+    """写方持原锁发布整份只读视图；只复制小字典，正文、钩子和附件不重复编码。
+    快照的嵌套内容发布后只读；旧钩子迁移换一份新行，不就地修改读方持有的行。
+    原子的引用替换让推送不等存盘锁，也不会读到尚未保存成功的半份状态。
+    """
+    global _read_snaps
+    _read_snaps = {sid: dict(snap) for sid, snap in _snaps.items()}
+
 
 
 def _put(text: str) -> str:
@@ -139,6 +152,7 @@ _db.setdefault("consents", {})
 for _c in _db["cards"].values():
     _upgrade(_c)
 _snaps: dict = _load(SNAP, {})
+_publish_snaps()   # 正常启动也直接建立读视图，不依赖热补丁。
 
 
 class Bad(Exception):
@@ -537,8 +551,8 @@ def remember(sid: str, card: dict | None, where=None):
 
 
 def of_session(sid: str) -> dict | None:
-    with _lock:
-        return _snaps.get(sid)
+    # 推送只取最近保存成功的快照，不和卡片编辑、快照编码及写盘争同一把锁。
+    return _read_snaps.get(sid)
 
 
 def inherit(sid: str, parent: str):
@@ -569,14 +583,20 @@ def launch_hooks(sid: str) -> dict | None:
         return None
     hooks = snap.get("hooks")
     if hooks is None:
-        if not (hooks := _legacy(snap)):
-            return None
-        where = folder(sid)
-        where.mkdir(parents=True, exist_ok=True)
-        _write(where / "hooks.json", json.dumps(hooks, ensure_ascii=False, indent=1))
         with _lock:
-            snap.update(hooks=hooks, scripts=[], dir=str(where))
-            _save(SNAP, _snaps)
+            # 锁外拿到的是只读视图；排队期间另一个启动已经迁移过时，沿用它的结果。
+            snap = _snaps.get(sid)
+            if not snap:
+                return None
+            hooks = snap.get("hooks")
+            if hooks is None:
+                if not (hooks := _legacy(snap)):
+                    return None
+                where = folder(sid)
+                where.mkdir(parents=True, exist_ok=True)
+                _write(where / "hooks.json", json.dumps(hooks, ensure_ascii=False, indent=1))
+                snap = _snaps[sid] = {**snap, "hooks": hooks, "scripts": [], "dir": str(where)}
+                _save(SNAP, _snaps)
     if not hooks:
         return None
     head = f"export CC_PERSONA_DIR={shlex.quote(snap['dir'])}; "
@@ -667,6 +687,12 @@ def handle(req: dict, user: str, sid: str) -> str:
         # 沿用本机连接的进程归属；工作流不接受调用方自报用户名。
         from tools import workflows
         return json.dumps(workflows.dispatch(req.get("request"), user, sid), ensure_ascii=False) + "\n"
+    if op == "timer":
+        from convo import timers
+        try:
+            return timers.handle(req, user, sid)
+        except timers.Bad as e:
+            raise Bad(str(e)) from None
     if op == "name":
         # 会话里的 ccname 给自己的会话起名（naming.py），借这个套接字认出是哪个会话
         from convo import naming
@@ -677,12 +703,26 @@ def handle(req: dict, user: str, sid: str) -> str:
         if not chat.model_cmd:
             raise Bad("查看器还没准备好，暂时不能看、换模型，过一会儿再试")
         return chat.model_cmd(req, user, sid)
+    if op == "mem":
+        # 会话里的 ccmem 读写会话所属用户自己的记忆（memory.py），借这个套接字认出是哪个会话、归属是谁
+        from convo import memory
+        try:
+            return memory.handle(req, user, sid)
+        except memory.Bad as e:
+            raise Bad(str(e)) from None
     if op == "todo":
         # 会话里的 cctodo 读写会话主人的待办（todos.py），借这个套接字认出是哪个会话、主人是谁
         from tools import todos
         try:
             return todos.handle(req, user, sid)
         except todos.Bad as e:
+            raise Bad(str(e)) from None
+    if op == "eat":
+        # 会话里的 cceat 读写「吃什么」（eat.py），借这个套接字认出是哪个会话、归属是谁、用的哪张人设卡（署名「某某代发」）
+        from tools import eat
+        try:
+            return eat.handle(req, user, sid)
+        except eat.Bad as e:
             raise Bad(str(e)) from None
     if op == "chan":
         # 会话里的 ccchan 用频道（channels.py），借这个套接字认出是哪个会话、主人是谁
@@ -773,11 +813,35 @@ def handle(req: dict, user: str, sid: str) -> str:
 # 满了等几秒还轮不上就当场回「忙」，不排队。ccsub --wait 的挂等大半时间在睡，单算一份。
 BUSY_MAX, WAIT_MAX, BUSY_WAIT = 24, 64, 5
 _busy, _waiting = threading.BoundedSemaphore(BUSY_MAX), threading.BoundedSemaphore(WAIT_MAX)
+# 包装 SDK、ccrun 等任务时每 0.5～3 秒问一次进展（工作流的 messages、status）：成功的不记，不然一个任务一小时就是几千行；没成的照记
+QUIET = {"messages", "status"}
+
+
+def _log(t0, pid, sid, user, req, reply):
+    """每条命令记一行操作日志（core/oplog.py 的 CMD_LOG）：哪个进程、会话、网页账号，什么操作、参数的样子，
+    退出码、报错原话、耗时、回了多少字；成功、被拒、出错都记。回给客户端的正文不记"""
+    try:
+        op = req.get("op") if isinstance(req, dict) else None
+        if op == "workflow" and reply["exit"] == 0 and isinstance(req.get("request"), dict) and req["request"].get("op") in QUIET:
+            return
+        args = {k: v for k, v in req.items() if k != "op"} if isinstance(req, dict) else req
+        if op == "mem" and isinstance(args, dict):   # 记忆的正文、替换的原文和新文不进日志，只记字数
+            args = {k: (f"{len(v)} 字" if k in ("text", "old", "new") and isinstance(v, str) else v) for k, v in args.items()}
+        rec = {"at": oplog.stamp(t0), "pid": pid, "sid": sid, "user": user, "op": op, "args": oplog.brief(args),
+               "exit": reply["exit"], "ms": int((time.time() - t0) * 1000), "outChars": len(reply["out"])}
+        if reply["err"]:
+            rec["err"] = reply["err"].strip()[:1000]
+        if reply["out"].startswith("！"):   # 回忆「有一部分会话没搜完」这类提醒放在输出最前面，没办全的也要看得出来
+            rec["warn"] = reply["out"].split("\n", 1)[0][:300]
+        oplog.write(oplog.CMD_LOG, rec)
+    except Exception:   # 记不下来不影响这条命令（回话已经发出去了），但要在服务输出里说
+        print(f"会话命令的日志没记上：{traceback.format_exc()}", flush=True)
 
 
 def serve(conn: socket.socket):
     reply = {"exit": 1, "out": "", "err": ""}
     slot = None
+    t0, pid, sid, user, req = time.time(), None, None, None, None   # 记日志用：在哪一步出的错，前面认出了多少就记多少
     try:
         pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
         buf = b""
@@ -814,6 +878,7 @@ def serve(conn: socket.socket):
         with contextlib.suppress(OSError):
             conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
         conn.close()
+        _log(t0, pid, sid, user, req, reply)
 
 
 def _accept(sock: socket.socket):

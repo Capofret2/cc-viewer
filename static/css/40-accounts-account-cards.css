@@ -20,6 +20,16 @@
 /* 表头这一行的内边距比下面各行小 4px，靠右后要补上才和几分钟前对齐 */
 .acct-panel .acct-head > span:nth-last-child(2) { margin-right: 4px; }
 .acct-panel :is(.acct-table, .acct-body) > .acct-row > .acct-balance { grid-column: span 2; }
+/* 中转站号（号名写站名，acct-tag 的 fam-relay）没有血条，5 小时那一列空着：站名跨账号和 5 小时两列，长站名不撑宽账号列（
+   跨到 fr 列的格子不参与 auto 列定宽），余额挪到本周那一列，和别的号的本周对齐。编号右对齐的宽度（--num-w）也不算站名（acct-tag.js 的 acctNumWidth） */
+.acct-panel .acct-body > .acct-row:has(> .acct-name .fam-relay):has(> .acct-balance):not(:has(> .acct-until)) > .acct-name { grid-column: 1 / 3; }
+/* 跨了两列还放不下（手机上挂价签时卡片收窄了）才在末尾写「…」，不压到余额上；电脑上地方够，照常写全 */
+.acct-panel .acct-body > .acct-row:has(> .acct-name .fam-relay):has(> .acct-balance) > .acct-name > .acct-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 按元算余额的号（DeepSeek、Gemini、中转站，quota.js 的 balance.yuan）：5 小时那一格灰字写峰谷到几点，本周那一格写余额，和中转站同一处。
+   「余额」靠左，数字连「元」靠右：都是两位小数、表格用等宽数字，各行的小数点和元字自然对齐 */
+.acct-panel .acct-body > .acct-row > .acct-until { grid-column: 2 / 3; color: var(--muted); white-space: nowrap; }
+.acct-panel .acct-body > .acct-row > .acct-balance.acct-yuan { grid-column: 3 / 4; display: flex; justify-content: space-between; gap: 8px; }
+.acct-panel .acct-body > .acct-row:has(> .acct-name .fam-relay):has(> .acct-balance) > .acct-balance { grid-column: 3 / 4; }
 .q-cell { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .q-cell-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
 .acct-panel .q-cell b { color: var(--muted); font-size: 12px; font-weight: normal; font-variant-numeric: tabular-nums; }
@@ -46,14 +56,62 @@
 .acct-table:has(.q-lines.r4) .q-cell { height: 44px; }
 .acct-table:has(.q-lines.r5) .q-cell { height: 52px; }
 .acct-table:has(.q-lines.r6) .q-cell { height: 60px; }
-@media (max-width: 760px) { .acct-panel .acct-table { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; } }
+/* 账号卡片里血条画细一点（4px）、和数字贴近一点（2px），格子往行的上下内边距里伸进 3.5px：有血条的号和没血条的号（余额、本周用完）保持一样高。
+   数字那行约 16.8px + 2px + 血条 4px ≈ 22.8px，伸进上下各 3.5px 后只占约 15.8px，比号名那行（约 16.9px）矮，行高由号名定，字体稍有出入也一样高。
+   套餐大的号按格子画好几行（multi）：每行 4px、行距照旧 2px，一格高改成 12 + 2 + 行数 × 6 - 2，照旧比普通号高 */
+.acct-panel .q-cell { gap: 2px; margin-block: -3.5px; }
+.acct-panel .q-cell .q-bar { --r: 2px; height: 4px; border-radius: 2px; }
+.acct-panel .acct-table:has(.q-lines.r2) .q-cell { height: 24px; }
+.acct-panel .acct-table:has(.q-lines.r3) .q-cell { height: 30px; }
+.acct-panel .acct-table:has(.q-lines.r4) .q-cell { height: 36px; }
+.acct-panel .acct-table:has(.q-lines.r5) .q-cell { height: 42px; }
+.acct-panel .acct-table:has(.q-lines.r6) .q-cell { height: 48px; }
+/* 手机上 5 小时、本周两列照旧平分。不能让本周那列按内容撑开（试过 minmax(min-content, 1fr)）：套餐大的号多行血条、「未接入余额查询」都算进内容，
+   本周那列会撑得很宽，把 5 小时那列挤窄。挂价签时卡片收窄了，余额那一格「余额」和数字之间收到 4px */
+@media (max-width: 760px) {
+  .acct-panel .acct-table { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .acct-panel .acct-body > .acct-row > .acct-balance.acct-yuan { gap: 4px; }
+}
+/* 宽屏新会话页上账号卡片从小标签左边弹出（app.js 的 place 挂属性 data-hang-side：类名由 Vue 管，点一下钉住时会整个重写、抹掉手挂的类，卡片就飞回往上弹的位置；不叫 side 是免得撞上侧边栏的 .side，给 --hang-left、--side-top 和长出来的那一点 --hang-ox、--hang-oy）：
+   输入框在对话区正中间，往上弹空间不足 */
+html .bar-tools .dd[data-hang-side] > .dd-panel { bottom: auto; top: var(--side-top, 0px); transform-origin: var(--hang-ox, 100%) var(--hang-oy, 50%); }
+/* 小标签和卡片之间那 10px 空隙：连接区从小标签上面挪到左边，鼠标从小标签往左挪到卡片上不会中途收起 */
+/* 新会话页上小标签这一排指上去、卡片开着时抬到底部标签页栏（.tabbar，z-index 10）上面（平常是 39 册的 9）：账号卡片本身停在栏上沿以上（place 量的），
+   但阴影往下晕出 40 多像素，不抬高会被底栏裁切。新会话页上这一排在页面中间、不贴底，抬高了不会盖住栏。
+   条件和 39 册那条一样（不只管账号卡片）：这样层级只在 6 和 11 之间来回，收起时晚 0.25 秒降回去那套（54 册）才对得上 */
+.log.fresh-page > .tools-slot:is(:hover, :focus-within, :has(.dd.on)) { z-index: 11; }
+html .bar-tools .dd[data-hang-side]::after { left: auto; right: 100%; top: 0; bottom: 0; width: 12px; height: auto; }
 /* 只写最后一位的端口：平时不露，手机上的账号卡片才换上 */
 .port-short { display: none; }
 /* 卡片里的选项：圆角大一号，选中的垫主题色浅底 */
 .bar-tools .dd-panel .dd-item { border-radius: 14px; padding: 7px 12px; border-color: transparent; }
 .bar-tools .dd-panel .dd-item.on { background: color-mix(in srgb, var(--me) 70%, transparent); }
-.bar-tools .dd-panel div.dd-item.acct-row { border-radius: 999px; }
+/* 号那一行的药丸适当加高：上下内边距各设为 8.65px，总高约 36.2px */
+.bar-tools .dd-panel div.dd-item.acct-row { border-radius: 999px; padding-block: 8.65px; }
 .bar-tools .dd-panel .dd-title { padding: 2px 12px 0; }
+/* 两张菜单沿用标题的文字起线；设备状态和快速档价格作为次要信息。 */
+.bar-tools :is(.work-dd, .model-dd) .modes > .switch { padding: 6px 12px; gap: 6px; min-height: 32px; font-size: 12px; line-height: 18px; color: var(--text); }
+/* 设备没有选中底色，用花费明细的上下留白，不沿用模型选项的最小行高。 */
+.bar-tools { --menu-control-h: 25px; }
+.bar-tools .dd-panel.work-panel { gap: 6px; padding: 16px; }
+/* 外层 16px，边缘控件再留 4px，四边可见留白都是 20px。 */
+.bar-tools .work-panel > .dd-title { padding: 4px 4px 0; margin-bottom: 2px; }
+.bar-tools .work-dd .work-panel > .switch { padding: 4px; min-height: 0; }
+.bar-tools .work-panel .menu-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-tools .work-panel .work-state { margin: 0 8px 0 0; flex: none; }
+.bar-tools .work-panel .switch > i { margin-left: auto; }
+.bar-tools .model-dd .modes > .switch { min-height: 0; padding-block: 0; }
+.bar-tools .model-dd .switch + .effort-title { margin-top: 0; }
+.bar-tools .model-dd .fast-price { font-size: 11px; color: var(--muted); }
+/* 反重力号模型菜单里额度池的小标题（index.html 的 model-pool）：比「模型」标题轻一档，第二段上面隔开一点 */
+.model-dd .dd-title.model-pool { font-size: 11px; font-weight: normal; padding-top: 4px; }
+.model-dd .dd-item + .dd-title.model-pool { margin-top: 6px; }
+.bar-tools .work-panel .work-heading { display: inline-flex; align-items: center; gap: 6px; }
+.bar-tools .work-panel .dev-icon { width: var(--menu-control-h); height: var(--menu-control-h); border-radius: 50%; }
+.bar-tools .work-panel .dev-icon svg { width: 17px; height: 17px; }
+.bar-tools .work-panel .work-heading .dev-icon { background: transparent; }
+.bar-tools .work-panel .dd-title > .mini { position: relative; flex: none; }
+.bar-tools :is(.work-panel .dd-title, .acct-foot-btns) > .mini { box-sizing: border-box; height: var(--menu-control-h); }
 @media (prefers-reduced-motion: reduce) {
   .bar-tools .dd-panel, .bar-tools .dd.on > .dd-panel, .bar-tools .dd:hover > .dd-panel { transition: none; }
 }

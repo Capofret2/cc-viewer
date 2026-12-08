@@ -7,6 +7,8 @@
     会话条件：[--sess 编号开头,…] [--tag 标签,…] [--untagged] [--not-tag 标签,…] [--archived | --only-archived] [--cwd 字]
              [--born-from/--born-to 时刻] [--last-from/--last-to 时刻] [--min-bubbles/--max-bubbles N] [--min-user N] [--min-ctx/--max-ctx K] [--min-cost/--max-cost 元]
 
+搜索时限：默认 15 秒；可加 --timeout 1min 或 --timeout 15min，最长 15 分钟。
+超时不是没有匹配内容，不得据此断言记录不存在；不要以相同时限连续重试。外层工具时限须留足启动和收尾时间。
 默认用法：先列会话找到要找的那个，再读它的气泡。
   ccrecall ls --slice :20                      最近活跃的 20 个会话，看名字和摘要挑出要找的
   ccrecall grep --sess <编号开头> --slice -40:   读它最后 40 条，往前翻照输出末尾的提示换切片（--slice -80:-40）
@@ -54,6 +56,7 @@ grep 的输出先是总数和气泡最多的几个会话，再按会话分组：
 # 上面那段是 --help 打印给会话里的 AI 看的，只写用法（照 sessions.py 开头那段，去掉了查看器账号才用得上的 --who 和密码）。
 # 服务端是查看器的 sessions.serve_request，经人设卡接口的套接字（personas.py，op=recall）：靠内核报来的进程号认出是哪个会话、主人是谁，
 # 查看器以自己的身份只搜这个实例里主人是他的会话；套接字地址和 ccpersona 一样经环境变量 CC_VIEWER_PERSONA 给。参数原样交给服务端。
+import argparse
 import json
 import os
 import socket
@@ -70,7 +73,11 @@ def main() -> int:
         print("ccrecall：只能在网页上开的会话里使用（这个会话里找不到查看器的接口）", file=sys.stderr)
         return 2
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(40)   # 服务端最多搜二十几秒，超时会自己回话说明
+    p = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    p.add_argument("--timeout", "--timeou", "--timeo", "--time", "--tim", "--ti",
+                   choices=("15s", "1min", "15min"), default="15s")
+    a, _ = p.parse_known_args(argv)
+    s.settimeout({"15s": 15, "1min": 60, "15min": 900}[a.timeout] + 25)  # 给服务端启动、收尾和传输留余量
     try:
         s.connect(path)
         s.sendall(json.dumps({"op": "recall", "argv": argv}, ensure_ascii=False).encode() + b"\n")
@@ -80,8 +87,11 @@ def main() -> int:
             if not chunk:
                 break
             buf += chunk
+    except socket.timeout:
+        print("ccrecall：等待查看器响应超时，结果不完整，不能据此判断记录不存在。不要以相同时限连续重试；可显式指定 --timeout 1min 或 --timeout 15min。已用最长时限仍超时，应检查负载和服务状态。", file=sys.stderr)
+        return 1
     except OSError as e:
-        print(f"ccrecall：连不上查看器的接口（{path}：{e}），网页查看器可能正在重启，过一会儿再试", file=sys.stderr)
+        print(f"ccrecall：连不上查看器的接口（{path}：{e}），请检查查看器状态，不要连续重试", file=sys.stderr)
         return 1
     finally:
         s.close()

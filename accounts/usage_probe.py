@@ -112,8 +112,39 @@ def parse_usage(screen: str, now: float) -> dict:
     return out
 
 
+# 要靠单独那一栏才有额度的模型（现在只有 Fable）：Claude 号的 /usage 面板上没有这一栏，就是这个号不给这个模型额度
+# （例如 Pro 套餐面板不再提供 Fable 那一栏，Max 套餐仍有），lane_out 把它当成用完，挑号不往上派、发话前拦下。
+# 面板偶尔会短暂漏读这一栏，所以要连着 LANE_GONE_N 次没有、
+# 而且头一次没有起过了 LANE_GONE_SECS，才记进 lanes_gone、去掉存着的旧那一栏；哪次又读到了当场恢复
+GATED_LANES = ("fable",)
+LANE_GONE_N = 6
+LANE_GONE_SECS = 3600
+
+
+def lane_presence(snap: dict, windows: dict, now: float):
+    """一次 /usage 面板读数（windows，含全模型的本周额度才算读全了）之后，按 GATED_LANES 就地更新 snap 的
+    lane_miss（那一栏 → [连着几次没有, 头一次没有的时刻]）和 lanes_gone（认定没有的那几栏）"""
+    if "seven_day" not in windows:
+        return
+    miss, gone = dict(snap.get("lane_miss") or {}), set(snap.get("lanes_gone") or ())
+    for lane in GATED_LANES:
+        key = "seven_day_" + lane
+        if key in windows:
+            miss.pop(lane, None)
+            gone.discard(lane)
+            continue
+        n, since = (miss.get(lane) or [0, now])[:2]
+        miss[lane] = [n + 1, since]
+        if n + 1 >= LANE_GONE_N and now - since >= LANE_GONE_SECS:
+            gone.add(lane)
+            # 存着的是那一栏消失以前的旧读数（save 是合并写的，没读到的键不会自己掉）：留着前端照它画紫段、挑号当它还有额度
+            snap.pop(key, None)
+    snap["lane_miss"], snap["lanes_gone"] = miss, sorted(gone)
+
+
 def save(alias: str, windows: dict, quota_dir: Path, source: str = "usage"):
-    """合并进 quota/<号>.json（状态栏脚本也写这个文件，都是「这个号最新的额度」），先写临时文件再改名。"""
+    """合并进 quota/<号>.json（状态栏脚本也写这个文件，都是「这个号最新的额度」），先写临时文件再改名。
+    Claude 号顺带记下要靠单独那一栏才有额度的模型这次在不在（lane_presence）；GPT 号没有这种栏。"""
     quota_dir.mkdir(exist_ok=True)
     path = quota_dir / f"{alias}.json"
     try:
@@ -121,6 +152,8 @@ def save(alias: str, windows: dict, quota_dir: Path, source: str = "usage"):
     except (OSError, ValueError):
         snap = {}
     snap.update(windows, ts=time.time(), account=alias, source=source)
+    if alias not in GPT:
+        lane_presence(snap, windows, snap["ts"])
     tmp = quota_dir / f".{alias}.{os.getpid()}.tmp"
     tmp.write_text(json.dumps(snap, ensure_ascii=False))
     tmp.replace(path)
@@ -190,6 +223,9 @@ async def probe(alias: str, quota_dir: Path, source: str = "usage") -> dict:
     存盘（save、save_balance）放到线程里等它写完再返回：它要先读状态栏脚本写的那份再合并，返回以后调用的地方马上就读，
     不能交给写盘线程不等；但在事件循环里同步写，磁盘慢时整个查看器跟着卡（卡顿记录里有二十几次）。"""
     from private import cc_credentials
+    if alias in API and API[alias].get("vendor") == "awsquick":   # Amazon Quick：本月和会话额度，问它自己的 quickproxy（aws_quota）
+        from accounts import aws_quota
+        return await asyncio.to_thread(aws_quota.probe, alias, source)
     if alias in API:
         from accounts import api_relay
         bal = await asyncio.to_thread(api_relay.balance, alias)

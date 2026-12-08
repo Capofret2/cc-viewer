@@ -1,12 +1,16 @@
 // 对话与会话设置：输入框、发送、打断，以及模型、权限模式、上下文用量、信息面板
 const { ref, reactive, computed, nextTick, watch, toRaw } = Vue;
-import { api, touch, say, fail, fileSize, clock, modelName, composerBox } from './util.js';
+import { api, me, touch, say, fail, fileSize, clock, modelName, composerBox } from './util.js';
+import { rememberInput, historyKey } from './input-history.js';
 import { screenSent } from './screen-clock.js';
+import { useFilePicker } from './file-picker.js';
+import { diagnosticSend, diagnosticResult, diagnosticQuiet } from './diagnostics.js';
 import { withTab, takeRejected } from './tabs.js';
+import { applyReply, pendingAfterRecords } from './state-sync.js';
 import { loadQun } from './qun.js';
 import { yuan } from './points.js';
 import { lowBy } from './glyph.js';
-import { phaseLine, phaseStep, STEPS, SRC_CLASS, SRC_TIPS } from './phase.js';
+import { phaseLine, agyPhaseLine, phaseStep, STEPS, SRC_CLASS, SRC_TIPS } from './phase.js';
 
 // 权限模式：只影响网页发起的对话，终端里的会话不受影响
 export const MODE_TIPS = {
@@ -18,15 +22,47 @@ export const MODE_TIPS = {
   plan: '仅制定计划，不修改文件、不执行命令',
   bypassPermissions: '全部放行，不做任何检查',
 };
+// 反重力号走非交互模式（agy -p）时几种权限模式的实际行为和 Claude 不同，按 agy 实际行为提示。
+// 服务器给的模式表里没有 default 才是非交互模式；有 default 的是原来的 ACP 驱动，照上面那张表
+const PRINT_MODE_TIPS = {
+  dontAsk: '全部放行，命令不进沙箱，看得到正常的文件系统',
+  auto: '该账号没有 auto，按 Don\'t Ask 执行：全部放行，命令不进沙箱',
+  acceptEdits: '自动允许修改文件，命令一律拒绝',
+  plan: '只能读文件；写文件、跑命令都被拒，被拒时这一轮直接结束、没有回复',
+};
 
 // createFrom：新会话标签页说出第一句话时，用它把会话建出来（在 sessions.js 里）
 // pushQuiet：推送连接多久没收到东西了（毫秒），用来看出网页和服务器之间是不是断了（在 tabs.js 里）
 // pushEvery：服务器说的心跳间隔（秒），旧后端不说是 0
 // gptTab(tab)：这个标签页用的是不是 GPT 号（经本机翻译层用 ChatGPT 订阅的 Claude Code，见 instance.py）；
 // familyTab(tab)：这个标签页的号是哪一家的（claude / gpt / deepseek，服务器 instance.account_family），没给就按 gptTab 分两家
-export function useChat({ current, stickToBottom, readonly, createFrom, pushQuiet, pushEvery = () => 0, gptTab, familyTab, relayTab, personaName }) {
+// slashExtra：查看器自己的斜杠指令（如 /吃什么，eat.js），列在指令卡片最后面；slashNote：发话前把这种指令换成给 AI 的说明
+// nativeModes(tab)：服务器给这个号的权限模式表（账号行的 modes），新会话页切到反重力号时照它列，旧后端不给就是 null
+export function useChat({ current, stickToBottom, readonly, createFrom, pushQuiet, pushEvery = () => 0, gptTab, familyTab, relayTab, nativeModes = () => null, nativeFeatures = () => null,
+                          accountFamily = () => null, accountDefaultModel = () => '', openPath = null, closeTab = null, personaName, apiModels = () => null,
+                          slashExtra = () => [], slashNote = t => t, attachmentOpen = () => true }) {
   const familyOf = tab => familyTab?.(tab) || (gptTab?.(tab) ? 'gpt' : 'claude');
-  const nativeTab = tab => tab?.engine === 'acp' || familyOf(tab) === 'antigravity';
+  // 是不是反重力会话：同服务器 acp_viewer.is_tab，号是反重力号，或者记录在反重力的镜像目录里。不只看 engine：
+  // 切到 Claude、GPT 号以后复制出来的 Claude 会话文件里还有反重力那几轮，旧后端的 brief 照旧带 engine: acp，
+  // 只看它就会把已经在 Claude、GPT 号上的会话误当成反重力会话，导致切回去时不弹确认直接报 409
+  const nativeTab = tab => familyOf(tab) === 'antigravity' || (tab?.engine === 'acp' && /\/antigravity\/viewer_projects\//.test(tab?.path || ''));
+  // 反重力会话接了哪几样（服务器给的 nativeFeatures：effort、persona、todos、devices）：新会话页看号那一行，建好的会话看会话自己的；
+  // 旧后端不给就当都没接、照旧藏起来。不是反重力会话一律算接了
+  const nativeHas = (tab, f) => !nativeTab(tab) || ((tab?.fresh ? nativeFeatures(tab) : tab?.nativeFeatures) || []).includes(f);
+  // 输入框下面那行：只提示当前反重力驱动尚不支持的功能，已全部支持时不显示
+  const nativeMissing = tab => [(tab.modes || []).includes('default') && '图片', !nativeHas(tab, 'persona') && '人设卡',
+    !nativeHas(tab, 'fork') && '分身', !nativeHas(tab, 'schedule') && '定时任务'].filter(Boolean);
+  const nativeWhy = tab => {
+    const miss = nativeMissing(tab);
+    return (miss.length ? `Antigravity 的${miss.join('、')}暂未接入。` : '')
+      + (nativeHas(tab, 'accountSwitch') ? '' : '两个 Antigravity 号之间不能互相切换（切到 Claude、GPT 号可以）。');
+  };
+  // 权限模式下拉里每一项下面那句说明
+  const modeTip = (tab, m) => (nativeTab(tab) && !(tab.modes || []).includes('default') && PRINT_MODE_TIPS[m]) || MODE_TIPS[m];
+  // 权限模式下拉列哪几项。反重力非交互模式不提供 plan（工具被拒后该轮会直接以空回复结束）：新后端的模式表里已经没有，
+  // 这里替还没重启的后端先藏起来；正在用 plan 的会话照旧露着这一项，好看清现在是什么、换走
+  const shownModes = tab => (nativeTab(tab) && !(tab.modes || []).includes('default')
+    ? tab.modes.filter(m => m !== 'plan' || m === tab.webMode) : tab.modes || []);
   // 中转站号（转 Claude 模型的平台）能选的模型 [{value, label}]，不是中转站是 null（app.js 的 relayOf）
   const relayOf = tab => relayTab?.(tab) || null;
   // 草稿跟着标签走（tab.draft），回复不从这里拿，会照常写进会话记录、推送过来
@@ -215,6 +251,11 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     e.preventDefault();
     sendChat();
   }
+  // 上下键翻发过的话（input-history.js）：翻出来的那句放进输入框，光标放到末尾，输入框按新内容长高缩矮
+  function onHistKey(e) {
+    const el = e.target;
+    historyKey(e, current.value, el, () => nextTick(() => { el.setSelectionRange(el.value.length, el.value.length); autoGrow(); }));
+  }
   // 粘贴、拖进来或者点按钮选的图片，跟着这一条一起发给 Claude
   const MAX_IMAGE = 4_000_000;   // 单张上限，太大 CLI 那边也吃不下
   const MAX_SIDE = 2000;         // 超过上限的图缩到这个长边再压成 JPEG，Claude 看图本来也用不到更大
@@ -231,14 +272,48 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (!blob) throw new Error('浏览器无法将图片压缩为 JPEG');
     return blob;
   }
-  async function addImages(files) {
-    const tab = current.value;
-    if (!tab) return;
+  // Claude 只收这几种图（官方 vision 文档）。别的（手机相机直出的 HEIC / HEIF 这类，浏览器多半画不出来，在这里缩不了也转不了）
+  // 交给服务器转成 JPEG（/api/img/jpeg，长边 2000、不带 EXIF），拿回来当普通图片附上。以前直接原样附上，发出去报格式不兼容
+  const CLAUDE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+  const looksImage = f => f.type?.startsWith('image/') || /\.(heic|heif)$/i.test(f.name || '');
+  async function toJpeg(f) {
+    let res;
+    try { res = await fetch(`/api/img/jpeg?name=${encodeURIComponent(f.name || '')}`, { method: 'POST', body: f }); }
+    catch { throw new Error('无法连接服务器'); }
+    if (!res.ok) {
+      let d = null;
+      try { d = await res.json(); } catch { /* 下面按状态码说 */ }
+      throw new Error(d?.detail || `服务器返回异常（${res.status} ${res.statusText}）`);
+    }
+    return res.blob();
+  }
+  function attachmentTarget(original, owner) {
+    let tab = original;
+    for (let i = 0; tab?.fifoPromoted && i < 8; i++) tab = tab.fifoPromoted;
+    if (!tab || owner !== me.name || !attachmentOpen(tab)) {
+      say('原聊天已关闭或登录身份已变化，附件没有放入其他聊天，请重新选择', { err: true });
+      return null;
+    }
+    return tab;
+  }
+  const picker = useFilePicker(attachmentTarget);
+  function pickImages(tab, event, camera = false) {
+    picker.open(tab, event.currentTarget.closest('.composer')?.querySelector(camera ? '.pick-cam' : '.pick-img'), camera ? 'camera' : 'image', event);
+  }
+  const onPickCancel = event => picker.cancel(event);
+  async function addImages(files, target = current.value, owner = me.name) {
+    if (!attachmentTarget(target, owner)) return;
     for (const f of files) {
-      if (!f.type?.startsWith('image/')) continue;
+      const tab = attachmentTarget(target, owner);
+      if (!tab) return;
+      if (!looksImage(f)) continue;
       const name = f.name || '截图';
       let img = f;
-      if (f.size > MAX_IMAGE) {
+      if (!CLAUDE_TYPES.includes(f.type)) {
+        say(`正在把「${name}」转成 JPEG…`, { ms: 0 });
+        try { img = await toJpeg(f); say(''); }
+        catch (e) { say(''); tab.chatError = `「${name}」（${f.type || '未知格式'}）转成 JPEG 失败：${e.message}`; continue; }
+      } else if (f.size > MAX_IMAGE) {
         try { img = await shrink(f); }
         catch (e) { tab.chatError = `「${name}」超过 4 MB，压缩失败：${e.message || e}`; continue; }
         if (img.size > MAX_IMAGE) { tab.chatError = `「${name}」压缩至长边 ${MAX_SIDE} 像素后仍超过 4 MB`; continue; }
@@ -250,30 +325,31 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
         r.readAsDataURL(img);
       });
       const m = /^data:([^;]+);base64,(.*)$/.exec(url || '');
-      if (m) tab.attach.push({ media_type: m[1], data: m[2], url, name });
+      const destination = attachmentTarget(target, owner);
+      if (!destination) return;
+      if (m) destination.attach.push({ media_type: m[1], data: m[2], url, name });
       else tab.chatError = `无法读取「${name}」`;
     }
     nextTick(autoGrow);
   }
-  // 手机上没法拖、剪贴板里的图也粘不进来，只能点按钮选（安卓上可以直接拍照）。
+  // 手机上没法拖、剪贴板里的图也粘不进来，只能点按钮选；「＋」里的「拍照」是同一条路，只是选文件框带 capture、直接开相机。
   // 选完把输入框清空，不然同一张图再选一次不会触发 change
   function onPickFiles(e) {
-    const files = [...(e.target.files || [])];
-    e.target.value = '';
-    addImages(files);
+    const choice = picker.take(e);
+    if (choice) addImages(choice.files, choice.tab, choice.owner);
   }
 
   // 回形针：什么文件都行，选好就开始传到服务器上这个会话的上传目录（server.upload），发话时由服务器在话后面写明放在哪。
   // 图片走上面那条（直接给 Claude 看）；要把图片原样存到服务器上，就用回形针选
-  const MAX_UPLOAD = 50 * 1024 * 1024;   // 和 server.MAX_UPLOAD 一致
-  function uploadFiles(files) {
-    const tab = current.value;
+  const MAX_UPLOAD = 500 * 1024 * 1024;   // 和 server.MAX_UPLOAD 一致
+  function uploadFiles(files, target = current.value, owner = me.name) {
+    const tab = attachmentTarget(target, owner);
     if (!tab || !files.length) return;
     if (tab.fresh) return say('新会话需先发送一条消息，才能上传文件', { err: true });
     for (const f of files) {
       const item = reactive({ name: f.name || '文件', size: f.size, loaded: 0, path: '', error: '', xhr: null });
       tab.files.push(item);
-      if (f.size > MAX_UPLOAD) { item.error = '超过 50 MB 上限'; continue; }
+      if (f.size > MAX_UPLOAD) { item.error = '这个文件 ' + Math.ceil(f.size / 1048576) + ' MB，超过 500 MB 上限'; continue; }
       // 用 XMLHttpRequest 是为了拿到上传进度（fetch 给不了）
       const xhr = item.xhr = new XMLHttpRequest();
       xhr.open('POST', `/api/tabs/${tab.id}/upload?name=${encodeURIComponent(item.name)}`);
@@ -299,14 +375,13 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
   // 新会话标签页还没有会话、没有上传目录，点了当场说清楚，不弹选文件。
   // 隐藏的选文件框按 class 在这个输入框里找（简洁模式从「＋」菜单点进来，按钮旁边不是它）
-  function pickUpload(e) {
-    if (current.value?.fresh) return say('新会话需先发送一条消息，才能上传文件', { err: true });
-    e.currentTarget.closest('.composer')?.querySelector('.pick-any')?.click();
+  function pickUpload(e, tab = current.value) {
+    if (tab?.fresh) return say('新会话需先发送一条消息，才能上传文件', { err: true });
+    picker.open(tab, e.currentTarget.closest('.composer')?.querySelector('.pick-any'), 'file', e);
   }
   function onPickAny(e) {
-    const files = [...(e.target.files || [])];
-    e.target.value = '';
-    uploadFiles(files);
+    const choice = picker.take(e);
+    if (choice) uploadFiles(choice.files, choice.tab, choice.owner);
   }
   const isImage = f => f.type?.startsWith('image/');
   function onPaste(e) {
@@ -339,16 +414,18 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (!tab || (!text && !tab.attach.length && !tab.files.length && !tab.staged?.length && !(tab.fresh && tab.todoNote))) return;
     if (voiceBusy(tab)) return say("正在语音输入，结束后再发送");
     // 先查再清空：上一句还没发出去时直接清掉输入框，这句就丢了
-    if (tab.sending) return say('上一条消息仍在发送，请稍候');
+    if (tab.sending && (handoff || nativeTab(tab))) return say('上一项操作尚未完成，输入已保留');
     if (tab.files.some(f => f.xhr)) return say('文件仍在上传，请稍候');
     if (tab.files.some(f => f.error)) return say('有文件上传失败，请先移除', { err: true });
     // 群聊会话里 @ 了冷了的成员：提示一下要花多少，用户还要发就发
     if (tab.qun?.on && !handoff && /(^|\s)@\d/.test(text) && !(await qunColdOk(tab, text))) return;
+    if (!tab.fresh && /^\/model(\s|$)/.test(text) && !(await awsModelOk(tab, '用 /model 换模型'))) return;   // 对话里换模型同样离开 aws 会话
+    rememberInput(tab.id, text);   // 记进这个会话的输入框历史，上下键能翻出来（发不出去也留着，正好翻出来再发）
     const images = tab.attach.splice(0), files = tab.files.splice(0);
     const shrink = shrinkFrom();
     tab.draft = '';
     nextTick(() => { autoGrow(); shrink(); });
-    await deliver(tab, text, images, files, handoff);
+    await deliver(tab, slashNote(text), images, files, handoff);
   }
   // 发出去以后输入框缩回一行，带动画（大段话发出去后不能一下子缩回去）：清空前记下输入框和底下那排小标签（简洁模式）的宽高，
   // 清空、重新量好以后从旧的宽高动画到新的。字已经清空了，中间只是框在变：输入框是贴底的，文字和按钮都靠底，看着是上沿往下收、两边往里收。
@@ -371,7 +448,8 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (!tab || tab.fresh || !text || tab.staging) return;
     tab.staging = true;
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/staged`, { method: 'POST', body: { text } })));
+      applyReply(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/staged`, { method: 'POST', body: { text } })));
+      rememberInput(tab.id, text);
       if (tab.draft.trim() === text) tab.draft = '';   // 存的时候又接着写了，就别把新写的清掉
       nextTick(autoGrow);
     } catch (e) { fail('保存待发消息', e); }
@@ -379,14 +457,14 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
   async function unstage(tab, s) {
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/staged/${s.id}`, { method: 'DELETE' })));
+      applyReply(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/staged/${s.id}`, { method: 'DELETE' })));
     } catch (e) { fail('删除待发消息', e); }
   }
   // 上次没发出去的，原样再发一遍（草稿里可能已经写了别的，所以不往回塞）
   async function retrySend() {
     const tab = current.value;
     if (!tab?.failed) return;
-    if (tab.sending) return say('上一条消息仍在发送，请稍候');   // 先查再清，不然这句就丢了
+    if (tab.sending && nativeTab(tab)) return say('原生客户端正在提交，输入已保留');
     const { text, images, files } = tab.failed;
     tab.failed = null;
     await deliver(tab, text, images, files);
@@ -403,13 +481,22 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
   // handoff：插话分身（见 handoffChat）。这句话不排在这一轮后面，而是打断以后开新的一轮
   async function deliver(tab, text, images = [], files = [], handoff = false) {
-    if (tab.sending) return say('上一条消息仍在发送，请稍候');
-    tab.sending = true;
+    if (tab.sending && (handoff || nativeTab(tab))) return say('上一项操作尚未完成，输入已保留');
+    const lane = tab.sendLane || (tab.sendLane = { tail: Promise.resolve(), n: 0, stop: 0 });
+    const previous = lane.tail, turn = lane.stop, owner = me.name;
+    let unlock; lane.tail = new Promise(r => { unlock = r; });
+    lane.n++; tab.sending = true;
+    try {
     // 从待办页开出的新会话：那段说明拼在前面，用户写了话才隔一道 ---。
     // 没建成时退回输入框的照旧只是用户写的那句（tab.failed.text），说明还挂在卡片上，重发时再拼
     const said = text;
-    if (tab.fresh && tab.todoNote) text = tab.todoNote.text + (said ? `\n---\n${said}` : '');
+    if (tab.fresh && lane.n === 1 && tab.todoNote) text = tab.todoNote.text + (said ? `\n---\n${said}` : '');
     screenSent(tab, text);   // 屏幕时间：输入框里打字的时间记到这句话
+    const fifo = !!tab.sendFIFO && !tab.fresh && !handoff && !tab.qun?.on && !nativeTab(tab) && !tab.staged?.length;
+    const firstBirth = tab.fresh && lane.n === 1;
+    const sendId = diagnosticSend(tab, !!tab.running && !handoff, firstBirth ? 'birth2.' : fifo ? 'fifo1.' : '');
+    if (firstBirth) tab.birthAttempt = tab.diagnosticAttempt;
+    const diagnostic = tab.diagnosticAttempt;   // 回应晚于退出或换人时，仍归发话的人
     // 先把话挂出来、清空输入框，用户立刻看到反馈。待发的话排在前面，每一条各挂一个「发送中」气泡
     const withStaged = !tab.fresh && tab.staged?.length > 0;
     // 带着文件的，「发送中」气泡里先列出文件名（服务器写进记录的是完整路径，记录到了就换成那份）
@@ -418,22 +505,35 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     // 从会话末尾往后找自己这句（apply 里的 pending）。往上翻远了、手上这批没到末尾（tabs.js 的 cut）时末尾是 total，
     // 用手上这批的结尾的话，回到底部换成末尾那段以后会从更早的地方找，前面有一样的话（比如「现在呢」）就把气泡提前撤了
     const at = tab.cut ? tab.total : tab.offset + tab.items.length, mid = !!tab.running && !handoff, base = Date.now() + Math.random();
+    const last = Math.max(texts.length, 1) - 1;
     const ids = (texts.length ? texts : ['']).map((t, k) => {
-      tab.pending.push({ id: base + k, text: t, at, sent: false, mid,
-                         shots: k === Math.max(texts.length, 1) - 1 ? images.map(im => im.url) : [] });
+      // src：原样留着这次发的话、图片、文件（send-fix.js 的重发、取回编辑用），挂在最后一段上
+      tab.pending.push({ id: base + k, nonce: sendId, part: k, createdAt: Date.now(), text: t, at, gen: tab.gen, state: 'sending', localQueued: true, sent: false, mid, oldRun:tab.liveRun, inputEpoch:tab.liveEpoch, priorityText: fifo && !images.length && !files.length && !withStaged ? text : undefined,
+                         shots: k === last ? images.map(im => im.url) : [], src: k === last ? { text: said, images, files } : null });
       return base + k;
     });
-    tab.running = true;   // 状态那一块和气泡同时出现，不会晚一拍再把气泡顶上去
-    if (!mid) tab.phase = null;   // 新的一轮：接口回复以前是「正在发送至查看器」；插话时这一轮原来的阶段照旧显示
-    tab.failed = null;
+    // 本地只知道正在提交；运行事实保留服务器最后确认的值。
     stickToBottom();
+    await previous;
+    tab = tab.fifoPromoted || tab;
+    const mine = () => tab.pending.filter(p => ids.includes(p.id));
+    // 排在前面那条还没回来时，用户在气泡上点了「取消发送」（send-fix.js）：这句从没离开本页，不再提交
+    if (mine().length && mine().every(p => p.cancelled)) return;
+    if (owner !== me.name || turn !== lane.stop || (tab.fresh && lane.birthFailed) || lane.uncertain) {
+      for (const p of mine()) Object.assign(p, {localQueued:false, neverSent:true, state:'rejected', error:'尚未发送：上一项未确认、已停止或登录已改变'});
+      return;
+    }
+    for (const p of mine()) p.localQueued = false;
     try {
       if (tab.fresh) {   // 新会话标签页：这句话就是第一句，建好会话后这个标签页会换成真正的那个
         await createFrom(tab, text, images);   // 建成才返回，没建成抛出原因（推送来的，见 tabs.js 的 onBirth）
       } else {
         // 服务器在后台核对额度、拦下时推一条带着这个编号的 rejected，那时再把这句话退回来（见 tabs.js 的 takeRejected）
-        const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        tab.inflight[nonce] = { text, images, files, ids };
+        // 点发送时还没建成的标签，实际提交时才能确定它的协议；保留每次点击的身份。
+        const useFIFO = !!tab.sendFIFO && !handoff && !tab.qun?.on && !nativeTab(tab) && !withStaged;
+        const nonce = useFIFO ? (sendId.startsWith('fifo1.') ? sendId : 'fifo1.' + sendId) : sendId.replace(/^fifo1\./, '');
+        for (const p of mine()) p.nonce = nonce;
+        tab.inflight[nonce] = { text, images, files, ids, diagnostic };
         const body = { text, nonce, ...(withStaged ? { staged: true } : {}),
                        ...(images.length ? { images: images.map(im => ({ media_type: im.media_type, data: im.data })) } : {}),
                        ...(files.length ? { files: files.map(f => f.path) } : {}) };
@@ -441,7 +541,8 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
         const asked = Date.now();
         try {
           r = await withTab(tab, () => api(`/api/tabs/${tab.id}/${handoff ? 'handoff' : 'say'}`, { method: 'POST', body }));
-        } catch (e) { delete tab.inflight[nonce]; throw e; }
+        } catch (e) { if (e.status >= 400 && e.status < 500 && e.status !== 408) delete tab.inflight[nonce]; throw e; }
+        diagnosticResult(tab, diagnostic, 'accepted');
         if (handoff && r.handoff === false) say('这一轮刚好做完了，这句话照常发出，没有分身');
         // 群聊会话：这句话 @ 了别人、没交给这个会话（服务器 qun_route）。发送中的气泡撤掉，这句话照群里的气泡画；@ 的成员有没交过去的写明原因
         if (r.qunErr?.length) say(r.qunErr.join('；'), { err: true });
@@ -452,20 +553,40 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
         }
         // 推送可能比这个回复先到（apply 收到推送会记 phaseAt）：那时推来的是更新的状态，服务器认为已经推过、不会再推，
         // 拿回复里的旧状态（多半是「正在核对额度」，待发的话也还没清）盖掉它，界面就停在那里直到状态再变
-        if (!(tab.phaseAt > asked)) {
-          Object.assign(tab, { running: r.running, chatError: r.chatError, staged: r.staged || [],
-                               phase: r.phase, phaseAt: Date.now() });
+        if (!r.queued && (r.live || !(tab.phaseAt > asked))) applyReply(tab, r);
+        for (const p of tab.pending) if (ids.includes(p.id)) {
+          p.sent = true;
+          if (p.state === 'sending') p.state = 'accepted';
+          if (p.id === ids[ids.length - 1] && r.acceptedText) p.matchText = r.acceptedText;
         }
-        for (const p of tab.pending) if (ids.includes(p.id)) p.sent = true;
+        tab.pending = pendingAfterRecords(tab.pending, tab.items, tab.offset, tab.gen);
         takeRejected(tab, r.rejected);
       }
     } catch (e) {
       // 没发出去：撤掉气泡，把这句话连同图片留着，旁边给个重试按钮（待发的话还在服务器上，重试时照样一起带上）
-      tab.pending = tab.pending.filter(x => !ids.includes(x.id));
-      tab.failed = { text: said, images, files, error: e.message };
+      // 新会话：建会话的请求没等到回复（断网、超时、5xx），或者等建成时服务器重启了，都不知道服务器建没建。
+      // 这种不退回输入框（再点一次可能建出第二个会话），气泡转成待确认，由 send-fix.js 拿首句编号去核对。
+      // 发之前就被本页拦下的（图片、环境、人设卡确认）没有 status，照旧退回输入框
+      const uncertain = tab.fresh
+        ? e.birth === 'gone' || (!e.birth && 'status' in e && (!e.status || e.status >= 500 || e.status === 408))
+        : (!e.status || e.status >= 500 || e.status === 408);
+      if (uncertain) {
+        for (const p of tab.pending) if (ids.includes(p.id) && (p.state === 'sending' || tab.fresh)) { p.state = 'unknown'; p.error = e.message; p.sent = true; }
+      } else {
+        tab.pending = tab.pending.filter(x => !ids.includes(x.id));
+        tab.failed = { text: said, images, files, error: e.message };
+      }
+      if (tab.fresh) lane.birthFailed = true;
+      if (uncertain && !tab.fresh) lane.uncertain = true;
+      diagnosticResult(tab, diagnostic, 'failed', e.status || 0);
       if (tab.fresh) tab.running = tab.stopping = false;   // 还没有会话，没有推送来把状态那一块收掉
     }
-    tab.sending = false;
+    } finally {
+      tab = tab.fifoPromoted || tab;
+      tab.sending = --lane.n > 0;
+      if (!lane.n) { lane.birthFailed = false; lane.uncertain = false; }
+      unlock();
+    }
   }
   // 群聊会话 @ 冷了的成员前问一句（服务器 /qun/check 按冷热估要整段重写多少）；查不出来不拦，照常发
   async function qunColdOk(tab, text) {
@@ -531,19 +652,45 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   async function stopChat() {
     const tab = current.value;
     if (!tab) return;
+    const inputs = tab.stopForInput && me.name && !tab.fresh && !tab.qun?.on && !nativeTab(tab)
+      ? tab.pending.filter(p => p.mid && p.nonce?.startsWith('fifo1.') && p.oldRun && p.inputEpoch === tab.liveEpoch && p.state !== 'rejected') : [];
+    if (inputs.length) {
+      const last=inputs[inputs.length-1], run=last.oldRun, epoch=last.inputEpoch, owner=me.name;
+      const rows=inputs.filter(p=>p.oldRun===run), nonces=[...new Set(rows.map(p=>p.nonce))];
+      const words=Object.fromEntries(rows.filter(p=>typeof p.priorityText==='string').map(p=>[p.nonce,p.priorityText]));
+      const key='stop-input-v1:'+JSON.stringify([owner,tab.id]);
+      const request={nonces,epoch,run,inputs:words,force:!!(tab.stopping && tab.stopForce)};
+      // 只在本人点终止时保存文字到当前浏览器标签。恢复时只查状态，不自动重发。
+      try { sessionStorage.setItem(key,JSON.stringify(request)); } catch(e) { say('本页无法本地保存，服务器收件后可恢复'); }
+      try {
+        // 顺序提交不受这次点击取消；绝不能让 stop 比对应 say 更早到达。
+        if (rows.some(p=>typeof p.priorityText!=='string')) {const sent=tab.sendLane?.tail; if(sent) await sent;}
+        if (me.name!==owner || tab.liveEpoch!==epoch) return;
+        const r=await api(`/api/tabs/${tab.id}/stop-for-input`,{method:'POST',body:request});
+        try { if(sessionStorage.getItem(key)===JSON.stringify(request))sessionStorage.removeItem(key); } catch(e) { /* 服务端已确认 */ }
+        if(r.stopping && tab.running && tab.liveRun===run){
+          tab.stopAt=tab.turnResults;tab.stopping=true;
+          if(tab.forceStop)setTimeout(()=>{if(tab.stopping && tab.liveRun===run)tab.stopForce=true;},FORCE_AFTER);
+        }
+        if(r.inDelivery) say('插话已开始交付，未再次中断或重发');
+      } catch(e){fail('停止旧任务并处理插话',e);}
+      return;
+    }
+    if (tab.sendLane) tab.sendLane.stop++;
     const id = tab.fresh ? tab.birth : tab.id, force = tab.stopping && tab.stopForce;
     if (!id) return say('这句话还没到服务器，请稍后再按');
     if (!tab.stopping) {
       const t = tab.stopT = Date.now();   // 「已请求打断」的秒数从点下这一刻数起（见 workLine）
       tab.stopping = true;
       tab.stopForce = false;
-      tab.stopAt = tab.results || 0;   // 结果消息数变了，就是被打断的那一轮停了（见 tabs.js 的 apply）
+      tab.stopAt = tab.turnResults || 0;   // 结果消息数变了，就是被打断的那一轮停了（见 tabs.js 的 apply）
       if (tab.forceStop) setTimeout(() => { if (tab.stopping && tab.stopT === t) tab.stopForce = true; }, FORCE_AFTER);
     }
     try {
       const r = await withTab(tab, () => api(`/api/tabs/${id}/interrupt${force ? '?force=1' : ''}`, { method: 'POST' }));
+      if (r.live) applyReply(tab, r);
       if (r.killed) {
-        Object.assign(tab, { running: false, phase: null });
+        if (!tab.liveEpoch) Object.assign(tab, { running: false, phase: null });
         say(`已强制中断，下次发话时自动续上${r.bg ? `；${r.bg} 个后台任务也一起结束了` : ''}`);
       }
       // 这一刻没东西可停（正好在两轮之间）或者已经停了：不挂着「等待停止」，下一轮照常是普通的打断
@@ -568,7 +715,10 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 请求大小提醒：每次请求都把整个上下文（连读过的图片）重新上传，大到上游的单条上限会被拒收。
   // 服务器给最大的一次请求多大、上限多大、到上限的几成才提醒（chat.Driver.req_size）；没到就不显示（提醒不要一直显示）
   const reqWarn = computed(() => {
-    const t = current.value, r = t?.reqSize;
+    const t = current.value, r0 = t?.reqSize;
+    // GPT 号的上游单条上限为 128 MiB（chat.REQ_LIMIT_GPT）；兼容尚未重启、仍报 16 MiB 的旧后端，
+    // 前端遇到这个旧数就按 128 MiB 算，刷新页面即生效；后端重启后报的就是 128 MiB，这里不再起作用
+    const r = r0 && familyOf(t) === 'gpt' && r0.limit === 16 * 1024 * 1024 ? { ...r0, limit: 128 * 1024 * 1024 } : r0;
     if (!r || r.bytes < r.limit * r.warnAt) return null;
     const mb = n => (n / 1e6).toFixed(1);
     const up = { gpt: 'ChatGPT', deepseek: 'DeepSeek', glm: '智谱' }[familyOf(t)] || 'Claude';
@@ -595,29 +745,39 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   const gptModels = [
     { value: 'gpt-6-sol', displayName: 'GPT-6 Sol' },
     { value: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol' },
+    { value: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' },
     { value: 'gpt-6-astra', displayName: 'GPT-6 Astra' },
+    { value: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' },
     { value: 'gpt-6-luna', displayName: 'GPT-6 Luna' },
     // 快速档：思考强度不变、出字更快，价格是普通档的 2.5 倍（暂定价）
     { value: 'gpt-6-sol-fast', displayName: 'GPT-6 Sol 快速（2.5 倍价）' },
     { value: 'gpt-6.1-sol-fast', displayName: 'GPT-6.1 Sol 快速（2.5 倍价）' },
+    { value: 'gpt-6.2-sol-fast', displayName: 'GPT-6.2 Sol 快速（2.5 倍价）' },
     { value: 'gpt-6-astra-fast', displayName: 'GPT-6 Astra 快速（2.5 倍价）' },
+    { value: 'gpt-6.2-astra-fast', displayName: 'GPT-6.2 Astra 快速（2.5 倍价）' },
     { value: 'gpt-6-luna-fast', displayName: 'GPT-6 Luna 快速（2.5 倍价）' },
   ];
   // DeepSeek 号（API 号）只接了 Flash（服务器 instance.API_MODELS）；[1m] 让 Claude Code 按 1M 上下文算
   const deepseekModels = [
     { value: 'deepseek-flash[1m]', displayName: 'DeepSeek Flash' },
   ];
-  // 智谱号（API 号）只接了 GLM-5.3（服务器 instance.API_MODELS）
+  // 智谱号（API 号）接了 GLM-5.4 和 GLM-5.3（服务器 instance.API_MODELS，第一个是默认）
   const glmModels = [
+    { value: 'glm-5.4[1m]', displayName: 'GLM-5.4' },
     { value: 'glm-5.3[1m]', displayName: 'GLM-5.3' },
   ];
   const lists = { claude: claudeModels, gpt: gptModels, deepseek: deepseekModels, glm: glmModels };
   // 中转站号的下拉只列它接了的那几个：配置里写了名字就用，没写就照订阅号同一个模型的叫法，订阅号没有的（Gemini）照模型名写
-  const relayList = models => models.map(m => ({ value: m.value,
+  const relayList = models => models.map(m => ({ value: m.value, efforts: m.efforts,
     displayName: m.label || claudeModels.find(c => c.value === m.value)?.displayName || modelName(m.value) }));
+  // 智谱、DeepSeek 这类 API 号只列服务器配置 apiModels 里有的（instance.API_MODELS）：网页文件两个实例现读，实例还没重启时
+  // 旧后端只认 GLM-5.3，列出 5.4 选了也发不出去；旧后端不给这个字段就照前端写的全列
   const modelList = computed(() => {
     const t = current.value, relay = t && relayOf(t);
-    return relay ? relayList(relay) : t ? lists[familyOf(t)] || claudeModels : claudeModels;
+    if (relay) return relayList(relay);
+    const list = (t && lists[familyOf(t)]) || claudeModels, served = t && apiModels(familyOf(t));
+    const shown = served ? list.filter(m => served.includes(m.value)) : list;
+    return shown.length ? shown : list;
   });
   // GPT 号、DeepSeek 号上 auto 权限模式用不了（要 Claude 模型审核每个动作），选着 auto 时实际按 dontAsk 跑（服务器 run_mode，快照里的 runMode）
   const runModeOf = tab => tab.runMode || (nativeTab(tab) ? tab.webMode : tab.webMode === 'auto' && familyOf(tab) !== 'claude' ? 'dontAsk' : tab.webMode);
@@ -665,13 +825,74 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
       if (e.status !== 404 && current.value === tab) info.sumError = `会话摘要取不到：${e.message}`;
     }
   }
+  // aws 会话（Amazon Quick 号上的会话）：quickproxy 把它接在号上的一个上游会话里，每次只发新内容。换模型（上游会话按模型分开）、
+  // 换号都会离开它；换进来、换回来接不上时，要把整段上下文分段重写，要等很久（README「思考块」末段）。
+  // 离开或进入 aws 会话前先弹窗提醒，用户点确定才切换；新会话页上选号、选模型不提醒（开新会话本来就从头写）
+  const awsOf = name => !!name && familyOf({ account: name }) === 'awsquick';
+  // 上下文大小用 token 数（K），传输数据大小用 KB，两者不混用。单条上限是 quickproxy 的 frameLimit：整条消息序列化成 JSON 后的 60×1024 字节
+  // 要发的数据量用网络闸门量到的这个会话上一轮最大的一次请求（tab.reqSize，chat.Driver.req_size：带着整段上下文，最接近整段重写要发的数据）；
+  // 会话最近没连着时没有这个数，照实写查不到，不拿 token 数硬换算字节数。段数、时间照数据量和单条 60 KB 算，每段十秒左右
+  const awsSlow = (tab, where = '去') => {
+    const k = tab.ctx?.total ? `上下文约 ${Math.round(tab.ctx.total / 1000)}K，` : '', r = tab.reqSize;
+    if (!r?.bytes) return `整段对话重新写进${where}：${k}这次要发的数据量现在查不到（这个会话最近没有连着），会按单条最多 60 KB 分段发送，每段要等十秒左右`;
+    const kb = Math.round(r.bytes / 1024), parts = Math.max(1, Math.ceil(kb / 60));
+    return `整段对话重新写进${where}：${k}要发的数据约 ${kb} KB（按这个会话上一轮最大的一次请求算），单条最多 60 KB，大约分 ${parts} 段，要等 ${parts * 10} 秒左右`;
+  };
+  // 页内确认框（index.html 的 ask-box：压暗的底淡入、卡片弹出，关掉时淡出缩回，card-mask）：askOk(标题, 正文, 确定按钮的字) 返回 Promise<boolean>，
+  // 不用浏览器自带的无动画 confirm。又弹一个时，前一个当成取消
+  const askBox = reactive({ open: false, title: '', text: '', ok: '', resolve: null });
+  function askOk(title, text, ok = '确定') {
+    askBox.resolve?.(null);   // 被新确认框顶掉的给 null（用户没回答）；调用的地方都按假处理，整段重写那个认 null 不回答服务器
+    return new Promise(resolve => Object.assign(askBox, { open: true, title, text, ok, resolve }));
+  }
+  function askDone(yes) {
+    const r = askBox.resolve;
+    Object.assign(askBox, { open: false, resolve: null });
+    r?.(yes);
+  }
+  const awsModelOk = async (tab, what) => !awsOf(tab.account) || askOk('离开 aws 会话',
+    `Amazon Quick 的上游会话是按模型分开的，${what}以后就离开了现在接着的上游会话，下一次请求要把${awsSlow(tab)}。`, '换模型');
+  async function awsAccountOk(tab, to) {
+    const from = tab.account;
+    if (to === from || (!awsOf(from) && !awsOf(to))) return true;
+    if (!awsOf(to)) return askOk('离开 aws 会话', `这个会话接在 ${from} 的 Amazon Quick 上游会话上。换到 ${to} 就离开了它；以后换回来，要是接不上原来的上游会话（比如隔了三小时以上），就要把${awsSlow(tab)}。`, '换号');
+    if (awsOf(from)) return askOk('换到另一个 aws 号', `${from} 和 ${to} 的上游会话是分开的：换过去以后，下一次请求要把${awsSlow(tab, ` ${to} 的新上游会话`)}。`, '换号');
+    return askOk('进入 aws 会话', `换到 ${to}（Amazon Quick）以后，这个会话就成了 aws 会话，绑定在它的一个上游会话上。下一次请求要先把${awsSlow(tab)}。`, '换号');
+  }
+  // quickproxy 要整段重写、停下来等确认（服务器给 rewriteAsk，旧后端不给就没有）：弹页内确认框，点确定带着许可接着干，点取消停在那里不发。
+  // 服务器上那一次作废了（用户又发了话，或者换成了新的一次）：开着的确认框跟着关掉，不替用户回答；被别的确认框顶掉的也不回答。
+  // （避免旧框被顶掉时发送取消请求误把服务器上新一次待确认请求清掉而报 409）
+  const rewriteSeen = new Set();
+  const rewriteKey = a => `${a.id}-${a.t}`;
+  let rewriteOpen = null;   // 正开着的整段重写确认框：{ tid, key, resolve }
+  watch(() => { const t = current.value, a = t?.rewriteAsk; return t ? `${t.id} ${a ? rewriteKey(a) : ''}` : ''; }, async () => {
+    const tab = current.value, a = tab?.rewriteAsk;
+    if (rewriteOpen && tab && rewriteOpen.tid === tab.id && (!a || rewriteKey(a) !== rewriteOpen.key) && askBox.resolve === rewriteOpen.resolve) {
+      const r = askBox.resolve;
+      Object.assign(askBox, { open: false, resolve: null });
+      r(null);
+    }
+    if (!a || !tab || rewriteSeen.has(rewriteKey(a))) return;
+    rewriteSeen.add(rewriteKey(a));
+    // a.kb 是 quickproxy 报的数据量（这次要发的正文和系统提示词的字节数 ÷ 1024），段数照它和单条 60 KB 的上限估
+    const parts = Math.max(1, Math.ceil(a.kb / 60));
+    const asked = askOk('要整段重写', `${a.autoFail ? `没能自动确认：${a.autoFail}。请手动确认。\n` : ''}${a.account} 这次接不上原来的 Amazon Quick 上游会话：${a.why}。\n要把整段对话的数据（约 ${a.kb} KB）重新发过去，单条最多 60 KB，大约分 ${parts} 段，每段要等十秒左右，大约 ${parts * 10} 秒。\n点取消就停在这里，不发。`, '确定发送');
+    const mine = rewriteOpen = { tid: tab.id, key: rewriteKey(a), resolve: askBox.resolve };
+    const ok = await asked;
+    if (rewriteOpen === mine) rewriteOpen = null;
+    if (ok === null) return;   // 作废了、被顶掉了：用户没回答，不发
+    if (!tab.rewriteAsk || rewriteKey(tab.rewriteAsk) !== mine.key) return;   // 点的时候服务器上已经不是这一次了：不回答，新的那一次自己会弹
+    try { applyReply(tab, await api(`/api/tabs/${tab.id}/rewrite`, { method: 'POST', body: { ok } })); }
+    catch (e) { fail('确认整段重写', e); }
+  });
   async function setModel(value) {
     const tab = current.value;
     if (!tab || modelBusy.value) return;
     if (tab.fresh) return (tab.webModel = value);   // 新会话标签页：先记着，建会话时一起交给服务器
+    if (!isModel(value, tab.model) && !(await awsModelOk(tab, `换成 ${value}`))) return;
     modelBusy.value = true;
     try {
-      Object.assign(tab, await api(`/api/tabs/${tab.id}/model`, { method: 'POST', body: { model: value } }));
+      applyReply(tab, await api(`/api/tabs/${tab.id}/model`, { method: 'POST', body: { model: value } }));
       if (info.data) info.data.model = value;
       modelError.value = '';
     } catch (e) {
@@ -691,7 +912,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if ((tab.effort || null) === effort) return;
     effortBusy.value = true;
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/effort`, { method: 'POST', body: { effort } })));
+      applyReply(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/effort`, { method: 'POST', body: { effort } })));
       effortError.value = '';
     } catch (e) {
       effortError.value = e.message;
@@ -709,7 +930,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (tab.fresh) return (tab.webMode = mode);   // 新会话标签页：先记着，建会话时一起交给服务器
     modeBusy.value = true;
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/mode`, { method: 'POST', body: { mode } })));
+      applyReply(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/mode`, { method: 'POST', body: { mode } })));
       modeError.value = '';
     } catch (e) {
       modeError.value = e.message;
@@ -722,6 +943,48 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 用户点的号只管下一句，服务器不再替他挑（manual_pick）。比的是输入框上显示的那个（nextAccount）：
   // 冷了的会话显示着服务器挑好的号时，点回原来的号也要告诉服务器
   const accountError = ref(''), accountBusy = ref(false);
+  // 目标模型只存进弹窗草稿；确定以前不碰会话，也不发换模型请求。
+  const nativePick = reactive({ open: false, account: '', note: '', models: [], model: '', effort: '' });
+  const nativePickEfforts = computed(() => nativePick.models.find(m => m.value === nativePick.model)?.efforts || []);
+  const nativePickReady = computed(() => !!nativePick.model && (!nativePickEfforts.value.length || nativePickEfforts.value.includes(nativePick.effort)));
+  let nativePickResolve = null, accountRequest = 0;
+  function nativePickModel(model) {
+    nativePick.model = model;
+    const tiers = nativePickEfforts.value;
+    nativePick.effort = tiers.includes('high') ? 'high' : tiers[0] || '';
+  }
+  function nativePickDone(ok) {
+    if (ok && !nativePickReady.value) return;
+    const resolve = nativePickResolve; nativePickResolve = null;
+    nativePick.open = false;
+    resolve?.(ok ? { nativeModel: nativePick.model, nativeEffort: nativePick.effort || null } : null);
+  }
+  // 原生模型菜单的默认展示先后顺序。
+  const nativeOrder = ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+  // 模型/档位分组沿用后端 model_groups；只在比较时按同一 TIER_SUFFIX 规则认基础名，提交仍保留原value和efforts，尤其不能改坏单档项。
+  const nativeBase = value => (value || '').replace(/-(low|medium|high|xhigh|max)$/, '');
+  const nativeRank = option => { const i = nativeOrder.indexOf(nativeBase(option.value)); return i < 0 ? nativeOrder.length : i; };
+  const nativeSingle = value => value?.startsWith('gemini-') && !value.includes('orchestrator');
+  // 新会话默认和换号弹窗共用；只在目标号实际支持的模型里选，不改原表和档位编号。
+  function nativePreferred(models, preferred) {
+    for (const base of nativeOrder) {
+      const hit = models.find(m => nativeBase(m.value) === base);
+      if (hit) return hit;
+    }
+    return models.find(m => nativeSingle(m.value) && nativeBase(m.value) === nativeBase(preferred));
+  }
+  function chooseNative(p) {
+    // 仅把已知Gemini单模型排到前面，其余保持原顺序且可手选；不知道的新模型不冒充已有排名。
+    const models = [...p.models].sort((a, b) => nativeRank(a) - nativeRank(b));
+    const model = nativePreferred(models, accountDefaultModel(p.account));
+    // 没有已知Gemini或可核对的Gemini原默认时留空，请用户选，不能掉到Claude/GPT或Orchestrator。
+    Object.assign(nativePick, { open: true, account: p.account, note: p.note, models });
+    nativePickModel(model?.value || '');
+    nextTick(() => document.querySelector('.native-account-pick .ui-select')?.focus());
+    return new Promise(resolve => { nativePickResolve = resolve; });
+  }
+  // 离开当前会话会作废预览；迟到的模型表不能在另一页打开选择框或提交换号。
+  watch(current, () => { accountRequest++; nativePickDone(false); });
   async function setAccount(account) {
     const tab = current.value;
     if (!tab || account === (tab.nextAccount || tab.account) || accountBusy.value) return;
@@ -730,23 +993,67 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
       tab.account = account;
       if (nativeTab(tab) && !wasNative) {
         tab.beforeNative = { modes: tab.modes, webMode: tab.webMode, webModel: tab.webModel, webEffort: tab.webEffort };
-        Object.assign(tab, { modes: ['default', 'plan'], webMode: 'default', webModel: null, webEffort: null });
-        say('Antigravity 使用逐项确认；图片、人设卡、分身和定时任务暂未接入。');
+        // 模式表照服务器给这个号的列（非交互模式和 ACP 驱动不一样）；旧后端不给就照 ACP 那两项
+        const modes = nativeModes(tab)?.length ? [...nativeModes(tab)] : ['default', 'plan'];
+        Object.assign(tab, { modes, webMode: modes[0], webModel: null, webEffort: null });
+        // 模式表里有 default 是 ACP 驱动（逐项确认，图片没接）；非交互驱动图片、附件都接了
+        const miss = nativeMissing(tab);
+        if (modes.includes('default')) say('Antigravity 使用逐项确认；图片、人设卡、分身和定时任务暂未接入。');
+        else if (miss.length) say(`Antigravity 的${miss.join('、')}暂未接入。`);
       } else if (wasNative && !nativeTab(tab) && tab.beforeNative) {
         Object.assign(tab, tab.beforeNative); delete tab.beforeNative;
       }
       return;
     }
+    if (!(await awsAccountOk(tab, account)) || current.value !== tab || accountBusy.value) return;
+    const request = ++accountRequest;
+    const stillHere = () => request === accountRequest && current.value === tab;
     accountBusy.value = true;
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/account`, { method: 'POST', body: { account } })));
+      const body = { account };
+      let directBack = false;
+      if (nativeTab(tab) && accountFamily(account) !== 'antigravity') {
+        const ok = await askOk('离开 Antigravity 会话',
+          `切换到 ${account} 后，现有对话会保留。离开后没有新增对话，切回原来的 agy 号可直接续接；有新增对话时，切回会先确认并补入那部分历史。`, '切换账号');
+        if (!ok || !stillHere()) return;
+      }
+      if (accountFamily(account) === 'antigravity' && nativeTab(tab) && nativeHas(tab, 'accountSwitchModel')) {
+        const p = await withTab(tab, () => api(`/api/tabs/${tab.id}/native-account-options?account=${encodeURIComponent(account)}`));
+        if (!stillHere()) return;
+        if (p.account !== account || !p.state || !Array.isArray(p.models)) throw new Error('目标账号的模型表返回异常，请重试');
+        body.nativeState = p.state;
+        if (!p.compatible) {
+          const choice = await chooseNative(p);
+          if (!choice || !stillHere()) return;
+          Object.assign(body, choice);
+        }
+      }
+      // 有历史要导入才确认；空切回原来的原生会话直接恢复，不提示重新发送。旧后端没有 direct 时仍走确认。
+      if (accountFamily(account) === 'antigravity' && !nativeTab(tab)) {
+        const p = await withTab(tab, () => api(`/api/tabs/${tab.id}/native-switch?account=${encodeURIComponent(account)}`));
+        if (!stillHere()) return;
+        directBack = p.direct === true && p.back === true && p.chars === 0;
+        if (!directBack) {
+          if (!(await askOk(p.back ? '切回 Antigravity 会话' : '进入 Antigravity 会话', p.note, '切换账号')) || !stillHere()) return;
+          body.nativeConfirm = true;
+        }
+      }
+      if (!stillHere()) return;
+      const reply = await withTab(tab, () => api(`/api/tabs/${tab.id}/account`, { method: 'POST', body }));
+      // 反重力会话切到 Claude、GPT 号：记录复制成了一份 Claude 会话文件，网页会话改接那份（编号跟着文件变）：打开它、收掉原来这个
+      if (reply.id !== tab.id && openPath) { await openPath(reply.path); closeTab?.(tab); } else applyReply(tab, reply);
+      if (directBack) say('已切回原来的 Antigravity 会话，没有重新导入历史');
       accountError.value = '';
       if (info.tab === tab.id) Object.assign(info, { data: null, tab: '' });
     } catch (e) {
-      accountError.value = e.message;
-      fail('切换账号', e);
-    }
-    accountBusy.value = false;
+      if (!stillHere()) return;
+      // 旧后端把完整模型表塞在错误里；尚未加载新接口时只保留短说明，不假装已经支持选后切换。
+      const message = nativeTab(tab) && accountFamily(account) === 'antigravity' && !nativeHas(tab, 'accountSwitchModel')
+        && /当前模型|默认档位|目标账号可用/.test(e.message)
+        ? '目标账号不支持当前模型或档位；选好模型再切换的功能尚未加载。' : e.message;
+      accountError.value = message;
+      fail('切换账号', new Error(message));
+    } finally { accountBusy.value = false; }
   }
 
   const nativeOptionLabel = option => ({ allow_once: '允许这一次', reject_once: '拒绝这一次',
@@ -757,7 +1064,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     try {
       const state = await api(`/api/tabs/${tab.id}/native-permission/${permission.id}`,
         { method: 'POST', body: { option: option.optionId } });
-      Object.assign(tab, state);
+      applyReply(tab, state);
     } catch (e) { fail('工具授权', e); }
     finally { tab.nativeDecisionBusy = ''; }
   }
@@ -765,7 +1072,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 状态那一行：卡在链路的哪一段、在等什么、等了多久（写法见 phase.js，每条只说一件事）。
   // 服务器只在阶段变了时才推，秒数由前端每秒往上数
   const tick = ref(Date.now());
-  setInterval(() => (tick.value = Date.now()), 1000);
+  setInterval(() => { tick.value = Date.now(); diagnosticQuiet(pushQuiet(), pushEvery()); }, 1000);
   // 上游多久没下发数据不拿来报慢、报卡：第一次握手本来就可能久，不写正文和思考直接写工具调用时，
   // 参数又不是流式下发的，长时间没新数据都是常态
   const secs = s => (s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`);
@@ -800,15 +1107,30 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   }
   function workState(tab) {
     const now = tick.value, silent = Math.round(pushQuiet() / 1000);
+    if (!tab.running && tab.sending) return { src: '网络', text: '正在发送至查看器', sec: '', tip: '', step: { i: 0 } };
+    if (!tab.running && (tab.recordsLoading || tab.recordPending)) return { src: '查看器', text: tab.loadError ? '回复同步失败，正在重试' : '正在同步回复', sec: '', tip: tab.loadError || '', step: { i: 0 } };
     const p = tab.stopping ? { kind: 'stopping', age: 0, force: tab.stopForce } : tab.phase;
     // 秒数：阶段从收到推送那刻接着数；「已请求打断」从点打断那刻数，不接着算原来那一步已经过了多久
     const gone = Math.max(0, (now - ((tab.stopping && tab.stopT) || tab.phaseAt || now)) / 1000);
     // 主语：挂了人设卡写卡名，没挂按号写，GPT 号写 GPT（和气泡上的标签一致）
-    const w = phaseLine(p, aiName(tab, ''));
+    // 反重力会话另有写法（phase.js 的 agyPhaseLine）。agy 一步生成完才交出来，长内容（整份文件）生成期间状态不变、看着像卡住；
+    // 正在干活时发的话排在这一轮后面（convo/acp_viewer.say）：这两样写在括号里，免得用户误以为卡住或没发出去。
+    // 排着的话：还没进记录的气泡是 accepted（这一轮开始时驱动才把它写进记录），刚开始那一下（starting）不算；
+    // 只在后端说了会排队（nativeFeatures 有 queue）时写，旧后端插话是先停再发
+    const native = nativeTab(tab);
+    let w = native ? agyPhaseLine(p, aiName(tab, '')) : phaseLine(p, aiName(tab, ''));
+    if (native && p && !tab.stopping) {
+      const more = [];
+      if ((p.kind === 'waiting' || p.kind === 'responding') && p.age + gone >= 60) more.push('生成长内容时不显示进度');
+      if (p.kind !== 'starting' && nativeHas(tab, 'queue') && tab.pending?.some(x => x.state === 'accepted')) more.push('新消息已排队，这一轮做完就发出');
+      if (more.length) w = { ...w, text: `${w.text}（${more.join('；')}）` };
+    }
     // 进度条按真实阶段画：点了打断也停在原来那格
     const step = phaseStep(tab.phase);
     const out = { ...w, cls: SRC_CLASS[w.src] || '', sec: p ? secs(Math.round(p.age + gone)) : '',
                   tip: p?.why || p?.error || '', step };
+    if (tab.statePending || tab.stateError) return { src: '查看器', text: '状态待同步' + (tab.drafting?.length ? '，已收到回复内容' : ''),
+      sec: '', warn: true, tip: tab.stateError || '', step: { ...step, warn: true } };
     // 推送断了：这段时间真正卡在哪一步看不到了，写明最后知道的是哪一步，不盖掉它；进度条停在最后所知那格、标红
     if (silent >= 20) {
       return { src: '网络', cls: SRC_CLASS.网络, warn: true, sec: '', tip: out.tip, step: { ...step, lost: true },
@@ -836,16 +1158,18 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
                      compact: '刚压缩过要重写摘要', edit: '改过上下文要重写' };
   async function loadHeat(tab) {
     if (!tab || tab.fresh || readonly.value || tab.heatGone) return;
-    const asked = tab.id;
+    const key = () => JSON.stringify([tab.id, tab.account, tab.runModel, tab.webModel]);
+    const asked = key(), n = tab.heatQuery = (tab.heatQuery || 0) + 1;
     try {
       const h = await api(`/api/tabs/${tab.id}/heat`);
-      if (tab.id === asked) tab.heat = h;
+      if (key() === asked && n === tab.heatQuery) tab.heat = h;
     } catch (e) {
+      if (key() !== asked || n !== tab.heatQuery) return;
       if (e.status === 404 && e.message === 'Not Found') tab.heatGone = true;   // 旧后端：没有这个接口（FastAPI 的默认 404），不再问
       else tab.heat = null;   // 这一次没算出来：不提醒，下一次再问（不把取不到当成热或冷）
     }
   }
-  watch(() => { const t = current.value; return t && !t.fresh && [t.id, t.account, t.webModel, t.running, t.total]; },
+  watch(() => { const t = current.value; return t && !t.fresh && [t.id, t.account, t.runModel, t.webModel, t.running, t.total]; },
         v => v && !current.value.running && loadHeat(current.value));
   setInterval(() => !document.hidden && current.value && !current.value.running && loadHeat(current.value), HEAT_POLL);
   // 缓存还热不热只在过了 until 那一刻变一次：每个标签页一个 computed 盯着 tick，翻转时才让整页重画
@@ -908,10 +1232,11 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   function cmdMenu(tab) {
     const w = draftOf(tab).cmd.value;
     if (w == null) return null;
-    if (!tab.cmds) return { items: [], why: '正在加载指令…' };
-    const q = w.toLowerCase(), all = tab.cmds.commands || [];
+    const extra = slashExtra();
+    if (!tab.cmds && !extra.length) return { items: [], why: '正在加载指令…' };
+    const q = w.toLowerCase(), all = [...(tab.cmds?.commands || []), ...extra];
     const items = all.filter(c => c.name.toLowerCase().startsWith(q)).sort((a, b) => (b.name.toLowerCase() === q) - (a.name.toLowerCase() === q));
-    return { items, why: items.length ? '' : tab.cmds.why || `没有以「/${w}」开头的指令` };
+    return { items, why: items.length ? '' : !tab.cmds ? '正在加载指令…' : tab.cmds.why || `没有以「/${w}」开头的指令` };
   }
   function pickCmd(tab, c) {
     // 组字的半路点选：v-model 在组字期间不往输入框里写，先失焦把组字结束掉，再清掉 Vue 记的组字标记，填进去的指令才显示得出来
@@ -973,6 +1298,13 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
 
   // Claude 约好了过一会儿自己接着干（ScheduleWakeup、定时任务）：写明几点、还有多久，在那之前 CLI 不会被空闲回收
   function wakeLine(tab) {
+    if (tab.timer) {
+      const t = tab.timer;
+      if (t.error) return `定时任务：${t.error}`;
+      if (t.queued) return `定时任务已到点，等当前工作结束后继续（${t.count} 个任务）`;
+      const left = Math.max(0, Math.round(t.at - tick.value / 1000));
+      return `定时任务将于 ${clock(t.at * 1000)} 叫醒（剩余 ${secs(left)}，${t.count} 个任务）`;
+    }
     const left = Math.max(0, Math.round(tab.wake - tick.value / 1000));
     return `Claude 将于 ${clock(tab.wake * 1000)} 继续（剩余 ${secs(left)}）`;
   }
@@ -986,21 +1318,26 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (a.why) return a.why;
     return a.due ? `额度预计 ${clock(a.due * 1000)} 恢复，恢复一分钟后将自动发送「继续」` : '正在查询额度恢复时间';
   }
-  async function setAutoGo(tab, on) {
+  async function setAutoGo(tab, el) {
+    const on = el.checked;
+    el.checked = !!tab.autoGo.on;
     if (tab.autoGoBusy) return;
     tab.autoGoBusy = true;
     try {
-      Object.assign(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/autogo`, { method: 'POST', body: { on } })));
+      applyReply(tab, await withTab(tab, () => api(`/api/tabs/${tab.id}/autogo`, { method: 'POST', body: { on } })));
     } catch (e) { fail(on ? '开启额度恢复后自动继续' : '关闭额度恢复后自动继续', e); }
+    el.checked = !!tab.autoGo.on;
     tab.autoGoBusy = false;
   }
 
   return {
     workLine, workTipHover, workTipPin, askHint, greet, bgLine, wakeLine, autoGoLine, setAutoGo, SRC_TIPS, STEPS, cacheNote, cmdMenu, hasText, autoFallback, pickCmd, onCmdTab, cardGrow, cardShrink,
-    composerInput, autoGrow, setComposerH, onEnter, sendChat, setVoiceBusy, handoffChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, atMember, refill, answer, onPaste, onDropFiles, onPickFiles, onPickAny, pickUpload, dropFile, fileSize,
+    composerInput, autoGrow, setComposerH, onEnter, onHistKey, sendChat, setVoiceBusy, handoffChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, atMember, refill, answer, onPaste, onDropFiles, onPickFiles, onPickAny, onPickCancel, pickImages, pickUpload, dropFile, fileSize,
+    redeliver: deliver,   // send-fix.js 重发用：照常排进这个会话的发送顺序，新编号
     ctx, reqWarn,
-    info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, effortBusy, effortError, setEffort, runModeOf,
-    MODE_TIPS, modeError, modeBusy, setMode, accountError, accountBusy, setAccount, nativeTab, nativeDecision, nativeOptionLabel,
+    info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, askBox, askDone, awsAccountOk, awsModelOk, effortBusy, effortError, setEffort, runModeOf,
+    MODE_TIPS, modeTip, shownModes, modeError, modeBusy, setMode, accountError, accountBusy, setAccount, nativeTab, nativeHas, nativeWhy, nativeDecision, nativeOptionLabel,
+    nativePick, nativePickEfforts, nativePickReady, nativePickModel, nativePickDone, nativePreferred,
     composerHint: touch ? '输入消息…' : 'Enter 发送，Shift+Enter 换行，/ 输入指令',
   };
 }

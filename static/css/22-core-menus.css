@@ -15,6 +15,9 @@
 .ctx-menu-leave-to { opacity: 0; translate: 0 -4px; }
 .ctx-menu .dd-item { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; border-radius: 999px; padding: 7px 14px; }
 .ctx-menu .dd-item small { flex: none; }
+/* 字前面的线条小图标（menu.js 的 icon / MENU_ICONS，会话区气泡、工具卡片的菜单用）：跟字同色、淡一点 */
+.ctx-menu .menu-ico { width: 15px; height: 15px; margin-right: 8px; vertical-align: -3px; fill: none; stroke: currentColor;
+                      stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.72; }
 /* 要小心的项只给字上色（menu.js 的 tone，马卡龙那组）：关闭其他标签页杏橙、删除会话珊瑚红，
    亮而软、不扎眼；深色底上也看得清，两套主题共用 */
 .ctx-menu .dd-item.tone-warn { color: #e8873f; }

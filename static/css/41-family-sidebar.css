@@ -4,7 +4,7 @@
 /* 侧边栏宽 290px。改了它，sessions.js 里常驻的门槛（wideMq）要跟着改 */
 :root { --side-w: 290px; }
 /* touch-action 同对话区（.log）：横着起手的不让浏览器当成滚动，留给 app.js 的跟手收起和会话行的往右划置顶 */
-.side-wrap { position: fixed; inset: 0; z-index: 50; touch-action: pan-y pinch-zoom; }
+.side-wrap, .acct-drawer-wrap { position: fixed; inset: 0; z-index: 50; touch-action: pan-y pinch-zoom; }
 .side-shade { position: absolute; inset: 0; background: #0005; }
 .side { position: absolute; top: 0; bottom: 0; left: 0; width: min(var(--side-w), calc(100vw - 56px)); background: var(--panel);
         transition: width 0.22s cubic-bezier(0.2, 0.7, 0.2, 1); }

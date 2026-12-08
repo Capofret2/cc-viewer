@@ -17,7 +17,7 @@ from convo import naming, heat
 from family import subsessions, groupchat, groups
 from tools import review_board, workflows
 from ledger import users, reserve
-from core.instance import base_account, WEEK_ONLY, five_in_week, RELAY, account_family, api_models, model_family, expired
+from core.instance import API, base_account, WEEK_ONLY, five_in_week, RELAY, account_family, api_models, model_family, expired, relay_model
 from ledger.users import Who
 from accounts.routes import NO_ACCOUNT, default_account, drv_model, lane_of_text, limit_line, may_switch, recheck_tick, switched_n, web_ranked
 from convo.routes import Birth, NewSession, Say, bg_lost, last_custom_title, say_in, speak, switch_target
@@ -27,8 +27,8 @@ from core.quota import estimate_tables, estimated, lane_of, lane_out, quota
 from core.routes import tag_session
 from core.runtime import EFFORTS, WATCH_SLOW_SECS, config, hooks
 from core.side import card_of, family_of, heat_of, read_title, recent_snapshot, report_seen, side_heat, side_heat_pre, side_root, side_rows, side_state_of, tab_heat
-from core.tabs import Tab, accounts, clean_tags, remember_account, run_model, said_in, sub_interim, tabs, tags, tid_sid, titles
-from core.web import Json, check_alive, check_paid, check_see, full_only, seen_tab, used_tab, who
+from core.tabs import Tab, accounts, clean_tags, remember_account, run_model, launch_model, tab_model, said_in, sub_interim, tabs, tags, tid_sid, titles
+from core.web import Json, check_alive, check_paid, check_see, full_only, hidden_from, seen_tab, used_tab, who
 
 router = APIRouter()   # server.py 在原来这批接口的位置 include_router，注册顺序和拆之前一样
 
@@ -142,7 +142,8 @@ async def say_confirm(tab: Tab, text: str, at: float, limit: float) -> bool:
 
 # 分身组（subsessions.group_of）：组里有一个确认用完了，同组同号还在跑的一起拦下（下一次要发请求时停，同预测拦截），
 # 组长（父会话）这一轮停下以后照普通会话的规矩切号（本来闲着就当场），切完发一条换号通知（subsessions.compose_limit），
-# 停下的那几个分身的汇报并进去，不再分两条发。分身任何时候都不自动切号（may_switch）。
+# 停下的那几个分身的汇报并进去，不再分两条发。分身、子会话任何时候都不自动切号（may_switch）；
+# 组长自己挂在别的会话下面（从头开的子会话带着分身）时也不换，组里停下的各自照常汇报（group_tick）。
 # 组长 → {account 用完的号, head 到达限额那一行, t, stopped 被停下的会话, to 已经换到的号（通知没发出去、重试时用）, retry, why}，只在内存里：
 # 重启后没发的通知就丢了，停下的分身照旧按汇报（附接手说明）报回去
 group_pending: dict[str, dict] = {}
@@ -188,7 +189,7 @@ hooks.group_event = group_event   # 登记给下层（runtime.hooks）：account
 
 
 async def group_tick():
-    """后台循环每圈调：组里停下的都停稳了、组长闲着，组长还在用完的号上就切号（照普通会话的规矩：没关自动切号、挑得出过得去的号），
+    """后台循环每圈调：组里停下的都停稳了、组长闲着，组长还在用完的号上就切号（照普通会话的规矩：挑得出过得去的号就换），
     再以组长归属的用户的名义发换号通知（攒着的汇报一起并进去）。发不出去（挑不出号、额度还没恢复）隔 RETRY_SECS 再试，每次按那一刻的情况重写。"""
     for root, g in list(group_pending.items()):
         if g.get("retry", 0) > time.time():
@@ -216,19 +217,25 @@ async def group_tick():
         ld = tab.driver
         # 组长在用完的号上：只是某个模型单独的那份用完了（g 的 lane）时，组长用的也得是这个模型才算，用别的模型的不用换号
         on_hit = base_account(tab.account) == g["account"] and (
-            not g.get("lane") or lane_of(tab.model or (drv_model(ld) if ld else None)) == g["lane"])
+            not g.get("lane") or lane_of(tab_model(tab)) == g["lane"])
         if (not to and on_hit and ld and ld.alive and ld.waiting_bg()
-                and may_switch(me, root) and not users.use_why(me, root)):
+                and may_switch(root) and not users.use_why(me, root)):
+            continue
+        if not to and on_hit and subsessions.parent_of(root):
+            # 组长是从头开的子会话：子会话不自动换号（may_switch），它自己也在用完的号上，换号通知发不进去；
+            # 不再攒着，组里停下的照各自的汇报报回去（sub_tick）：组长的马上报回它的父会话（附额度用完的说明），
+            # 分身的报给组长，等组长能用了再收。不然组长的汇报一直压在 group_pending 里，父会话不知道它停了
+            group_pending.pop(root, None)
+            print(f"分身组 {root}：组长是子会话、不自动换号，不发换号通知，停下的各自照常汇报", flush=True)
             continue
         if not to and on_hit:
-            if not may_switch(me, root):
-                why_not = "用户在设置里关了自动切号，没有换号"
-            elif why := users.use_why(me, root):
+            # 走到这里组长一定是顶层会话（组长是子会话的上面已经跳过），一律换号（may_switch，没有开关）
+            if why := users.use_why(me, root):
                 why_not = f"没有换号（{why}）"
             else:
                 to = await asyncio.to_thread(lambda: switch_target(
                     me, users.paid_ok(me, root), "private" if isolation.for_sid(root) else None,
-                    tab.account, tab.session.path, owner, tab.model, 4000, 0, tab.call_accounts()))   # 通知大约几 K
+                    tab.account, tab.session.path, owner, tab_model(tab), 4000, 0, tab.call_accounts()))   # 通知大约几 K
                 if to:
                     old = tab.account
                     g["lost"] = bg_lost(tab.driver)   # 挂满 BG_MAX_SECS 不再等的，收掉 CLI 时跟着没了；记在 g 里，通知重发时照样写上
@@ -279,7 +286,7 @@ async def handoff(tid: str, body: Say, me: Who = Depends(who)):
             raise subsessions.Bad("查看器还没准备好，暂时不能分身，过一会儿再试")
         subsessions.check_room(tab.sid)
         subsessions.check_depth(tab.sid, user=True)   # 最多到孙会话，说给点按钮的用户看
-        await child_check(tab, owner)
+        await child_check(tab, owner, True)
     except subsessions.Bad as e:
         raise HTTPException(409, f"{e}；手上的活没停，这句话没发") from None
     try:
@@ -319,7 +326,9 @@ def install_subsessions(loop: asyncio.AbstractEventLoop):
     subsessions.relay, subsessions.warmth_of, subsessions.quota_of = sub_relay, sub_warmth, sub_quota
     subsessions.move_target = move_target
     subsessions.accounts_of = sub_accounts
+    subsessions.native_of = native_auto
     subsessions.archived_of = users.is_archived
+    subsessions.reports_watching = reports_watching
     groupchat.title_of, groupchat.find, groupchat.parent_of = sub_title, calls.find, subsessions.parent_of
     groupchat.kids, groupchat.CLIENT = subsessions.kids_map, chat.QUN_CLIENT
 
@@ -337,6 +346,18 @@ def sub_state(sid: str) -> str:
     if not d:
         return "gone"
     return "running" if d.running or d.waiting_bg() else "idle"
+
+
+def reports_watching(parent: str) -> dict[str, int]:
+    """ccsub 状态：父会话这边已经交给 CLI、还在核对有没有进记录的汇报（convo.routes.say_watch 里 what 是 report 的）→ {子会话编号: 第几次交}。
+    从人设卡接口的线程里问；say_watch 在事件循环里改，list() 在一次 C 调用里拷完值、中途不让出，拷到的是某一刻的整份。"""
+    from convo import routes as convo_routes
+    out: dict[str, int] = {}
+    for r in list(convo_routes.say_watch.values()):
+        if r.get("sid") == parent and r.get("what") == "report":
+            for k in (r.get("ctx") or {}).get("kids") or []:
+                out[k] = max(out.get(k, 0), int(r.get("tries") or 1))
+    return out
 
 
 def sub_title(sid: str) -> str:
@@ -367,10 +388,14 @@ def sub_spawn(parent: str, owner: str, brief: str, fork: bool, name: str, model:
         raise subsessions.Bad("查看器现在太忙，30 秒内没来得及把新会话开出来。它可能过一会儿自己出现：等一两分钟用 ccsub ls 看看，还没有就再开一次") from None
 
 
-async def child_check(tab: Tab, owner: str) -> str:
+async def child_check(tab: Tab, owner: str, fork: bool) -> str:
     """分身、开子会话之前当场做得完的检查（spawn_child 和插话分身 handoff 共用），不成立抛 subsessions.Bad；返回父会话的工作目录。"""
     if isolation.for_sid(tab.sid):
         raise subsessions.Bad("独立环境的会话不能分身、开子会话")
+    # Amazon Quick 的号不能分身：quickproxy 按前文对上游会话，分身的前文和父会话一字不差，两边会接续同一个上游会话、互相串话；
+    # 不带前文的子会话对不上，会另开一个，照旧放行
+    if fork and account_family(tab.account) == "awsquick":
+        raise subsessions.Bad(subsessions.AWS_FORK)
     cwd = await asyncio.to_thread(tab.cwd)
     if not cwd:
         raise subsessions.Bad("这个会话的记录里找不到工作目录，不能分身、开子会话")
@@ -379,6 +404,21 @@ async def child_check(tab: Tab, owner: str) -> str:
     except HTTPException as e:
         raise subsessions.Bad(e.detail) from None
     return cwd
+
+
+def parent_model(tab) -> str | None:
+    """开子会话、ccsub 号 跟着父会话的模型。反重力会话的模型（Gemini 这些，acp_viewer 的模型表）不是 Claude、GPT 号的：
+    跟着它挑号挑不到、也起不了，当成没点名（照网页新建会话挑号，用那个号的默认模型）。开在反重力号上的子会话不走这里（acp_viewer.native_spawn）。"""
+    return None if account_family(tab.account) == "antigravity" else tab_model(tab)
+
+
+def brief_text(parent: str, brief: str, fork: bool) -> str:
+    """分身、子会话的第一句话：说明它是谁、从哪来、要做什么（spawn_child 和反重力的 acp_viewer.native_spawn 共用；群聊的改写在 spawn_child 里）。"""
+    title = sub_title(parent) or "父会话"
+    head = (f"【分身】你是从会话「{title}」分身出来的：前面的对话就是你在那边到此为止的记忆，你和那边是同一个你，只是从这里起各记各的。" if fork else
+            f"【子会话】你是从会话「{title}」开出来的子会话，也是同一个你，只是不记得那边的对话，只知道下面这些。")
+    return (head + "你在那边决定交给这里做的事：\n\n" + brief + "\n\n做完用几句话说清结果。你每停下一轮，最后说的话会由查看器自动转回那边；"
+            "那边也可能随时来问你这段经历里的事。用户也可能点开这里直接跟你说话，那时照用户说的做。")
 
 
 def child_account(me: Who, model: str | None) -> str | None:
@@ -394,14 +434,14 @@ def child_account(me: Who, model: str | None) -> str | None:
     return ranked[0][0] if ranked else None
 
 
-def child_choices(me: Who, tab, want: str | None) -> dict:
+def child_choices(me: Who, tab, want: str | None, family: str | None = None) -> dict:
     """ccsub 号、ccsub new --account（派活时能看号、选号，线程里调）：这个会话开子会话时能挑的号。
     范围和顺序就是自动挑号的（child_account 那一家的 web_ranked：同一家、此刻挑得到的，被封的、留给独立环境的、只给查看器账号的都不在；
     不参加自动挑号的号（instance.NO_AUTO）不会被自动挑到，但照样列着、能用 --account 指名），
     每个号的数照网页账号弹窗算（account_cells），本周用尽的单放在 out 里、按本周重置时刻排（同前端 app.js 的 sortedAccounts、acctSections）。
     返回 {family 哪一家, pick 不写 --account 时会挑的号, current 这个会话在用的号, rows 能挑的, out 本周用尽的}。"""
     pick = child_account(me, want)
-    family = model_family(want) if want else account_family(base_account(pick)) if pick else "claude"
+    family = family or (model_family(want) if want else account_family(base_account(pick)) if pick else "claude")
     now = time.time()
     q = quota(limit=0)
     seen = json.loads(json.dumps(q["accounts"]))   # 给这个人看的那份：别人的预定算已用、自己的在 mine（同 /api/quota）
@@ -411,7 +451,49 @@ def child_choices(me: Who, tab, want: str | None) -> dict:
         c = account_cells(a, seen, q, now)
         (out if c["weekOut"] else rows).append(c)
     out.sort(key=lambda c: c["week_at"] or math.inf)
-    return {"family": family, "pick": pick, "current": tab.account, "rows": rows, "out": out}
+    native = native_list(me, want)   # 只能 --account 点名的原生反重力号（不参加自动挑号）；写了反重力模型、普通挑号挑不到时自动挑最宽裕的
+    if not pick and want:
+        pick = native_best(native, want)
+    return {"family": family, "pick": pick, "current": tab.account, "rows": rows, "out": out, "native": native, "want": want}
+
+
+def native_list(me: Who, model: str | None) -> list:
+    """这个人能点名的原生反重力号（convo.acp_viewer.native_choices；没接反重力的实例是空的）。线程里调。"""
+    import sys
+    av = sys.modules.get("convo.acp_viewer")
+    if av is None or not hasattr(av, "native_choices"):
+        return []
+    try:
+        return av.native_choices(me, model)
+    except Exception as e:   # 列不出来不能让 ccsub 号、开子会话跟着出错：照没有反重力号算，原因写进日志
+        print(f"ccsub：列反重力号出错：{type(e).__name__}: {e}", flush=True)
+        return []
+
+
+def native_best(native: list, model: str | None) -> str | None:
+    """native_list 里能用、认这个模型的第一个（已经按剩得多的排在前面），没有是 None。"""
+    return next((c["name"] for c in native if not c["why_not"] and (not model or c["knows"])), None)
+
+
+def native_auto(sid: str, owner: str, model: str) -> str | None:
+    """ccsub new --fresh --model 写了模型、没写 --account（subsessions.handle 调，线程里）：普通挑号挑得到（Claude、GPT、API 号接这个模型）就照旧，返回 None；
+    挑不到就在这个人能点名的原生反重力号里挑认这个模型、余量最多的；有号认它但都用不了，说明原因、指去 ccsub 号；
+    没有号认它：gemini 开头的（看着是反重力那边的模型）说明没有号接、列出各号能用的模型；别的返回 None，照原来的路报「没有能挑的号」。"""
+    me = users.Who(owner, owner in users.ADMINS)
+    if child_account(me, model):
+        return None
+    native = native_list(me, model)
+    if best := native_best(native, model):
+        return best
+    if known := [c for c in native if c["knows"]]:
+        raise subsessions.Bad(f"--model {model}：能接这个模型的反重力号现在都用不了（" + "；".join(f"{c['name']}：{c['why_not']}" for c in known)
+                              + f"），`{subsessions.CLIENT} 号 --model {model}` 看能点名的号")
+    if native and model.startswith("gemini-"):   # 看着是反重力那边的模型、可没有号接：说清楚，列出各号能用的模型
+        ok = [c for c in native if not c["why_not"]]
+        have = "；".join(f"{c['name']}：{'、'.join(c['models']) or '还没取到模型表'}" for c in ok) if ok \
+            else "；".join(f"{c['name']}：{c['why_not']}" for c in native)
+        raise subsessions.Bad(f"--model {model}：你能点名的 Antigravity 号都不接这个模型（{have}），换一个模型；`{subsessions.CLIENT} 号` 看各号")
+    return None
 
 
 def account_cells(a: str, seen: dict, q: dict, now: float) -> dict:
@@ -435,6 +517,7 @@ def account_cells(a: str, seen: dict, q: dict, now: float) -> dict:
         return c
     # 单独那份本周额度用完了的模型（Fable 那一栏，同前端号名旁的「Fable 用完」）：号照常能给别的模型用
     c["laneOut"] = [lane.title() for lane in (snap.get("lanes") or {}) if lane_out(b, lane, now, snap)[0]]
+    c["laneNone"] = [lane.title() for lane in snap.get("lanesGone") or ()]   # 这个号根本没有那个模型的额度（Pro 号和 Fable）
     if not five and not week:
         if bal:
             c["balance"] = bal.get("unavailable") or (f"余额 {bal['total']:.2f} 元" if bal.get("total") is not None else "无法查询余额")
@@ -461,7 +544,15 @@ def account_cells(a: str, seen: dict, q: dict, now: float) -> dict:
 
 def chosen_account(me: Who, tab, want: str | None, pick: str) -> str:
     """ccsub new --fresh --account（线程里调）：指定的号要在 child_choices 能挑的那份里，本周用尽的、不在里面的都拒，说清楚。"""
-    ch = child_choices(me, tab, want)
+    # 点名才用的 API 号（aws、中转站、DeepSeek 这类，ccagent models 里列着的）不参加自动挑号、不按家排，child_choices 里没有它们；
+    # 不带前文的子会话不会和父会话串上游会话（aws 不能分身的原因，见 child_check），点名了就照 ccagent 那样放行：
+    # 被封、到期、只给查看器账号的照旧拒，余额和限量由调用方的 check_paid 再核，模型由 run_model 换成这个号接的
+    if pick in API and pick not in runtime.BANNED and not hidden_from(me, pick) and not expired(pick, time.time()):
+        return pick
+    # 反重力会话没有能跟的模型（parent_model 是 None），不写 --account 时挑到哪一家只看这个人的默认号：点名了就按点名的号那一家核对，
+    # 不然自动挑号挑到 GPT 号时，点名 Claude 订阅号会被当成「不是同一家」拒掉
+    fam = account_family(base_account(pick)) if not want and account_family(tab.account) == "antigravity" else None
+    ch = child_choices(me, tab, want, fam)
     if any(c["name"] == pick for c in ch["rows"]):
         return pick
     cmd = subsessions.CLIENT
@@ -477,7 +568,7 @@ def sub_accounts(sid: str, owner: str, model: str | None) -> dict:
     if not tab:
         raise subsessions.Bad("查看器这会儿找不到这个会话的标签页，过一会儿再试")
     me = users.Who(owner, owner in users.ADMINS)
-    want = model or tab.model or (tab.driver.model if tab.driver else None)
+    want = model or parent_model(tab)
     key = (owner, want, tab.account)
     # 几秒内的结果直接给：有的实验脚本定时跑 ccsub 号 看额度，好几个一起查时各算一遍（每个号都要扣一遍预定），
     # 接口会越来越慢。同一时刻只算一份，别的等它算完拿缓存
@@ -511,9 +602,9 @@ async def spawn_child(parent: str, owner: str, brief: str, fork: bool, name: str
         raise subsessions.Bad("查看器这会儿找不到这个会话的标签页，过一会儿再试")
     if effort and effort not in EFFORTS:
         raise subsessions.Bad(f"--effort {effort}：思考强度只能是 {'、'.join(EFFORTS)}")
-    cwd = await child_check(tab, owner)
+    cwd = await child_check(tab, owner, fork)
     me = users.Who(owner, owner in users.ADMINS)
-    want = model or tab.model or (tab.driver.model if tab.driver else None)   # 网页上没选过模型就跟着父会话此刻的 CLI
+    want = model or parent_model(tab)   # 继承父会话实际模型，不复制另一家遗留的偏好
     if fork:
         if pick:   # subsessions.handle 已经拦过，这里再核一次：分身沿用父会话的号
             raise subsessions.Bad(subsessions.FORK_PICK)
@@ -527,16 +618,13 @@ async def spawn_child(parent: str, owner: str, brief: str, fork: bool, name: str
             await asyncio.to_thread(check_paid, me, None, account)
         except HTTPException as e:
             raise subsessions.Bad(e.detail) from None
-    if model and account in RELAY and model not in api_models(account):   # 点名的模型中转站没接：照实拒绝；没点名、跟着父会话的退回号的默认
+    # 不带 [1m] 的 Quick 模型名也认（instance.relay_model）；真正拉起时 run_model 同样认回带后缀的那个
+    if model and account in RELAY and relay_model(account, model) not in api_models(account):   # 点名的模型中转站没接：照实拒绝；没点名、跟着父会话的退回号的默认
         raise subsessions.Bad(f"--model {model}：{account} 只接入了 {'、'.join(api_models(account))}")
-    launch = run_model(account, want)
+    launch = launch_model(account, isolation.for_sid(parent), want)
     if not fork and (why := rates.unpriced(rates.billing_model(launch, account))):   # 点名的模型没有单价（多半是名字写错了）
         raise subsessions.Bad(f"--model {model}：{why}" if model else why)
-    title = sub_title(parent) or "父会话"
-    head = (f"【分身】你是从会话「{title}」分身出来的：前面的对话就是你在那边到此为止的记忆，你和那边是同一个你，只是从这里起各记各的。" if fork else
-            f"【子会话】你是从会话「{title}」开出来的子会话，也是同一个你，只是不记得那边的对话，只知道下面这些。")
-    text = (head + "你在那边决定交给这里做的事：\n\n" + brief + "\n\n做完用几句话说清结果。你每停下一轮，最后说的话会由查看器自动转回那边；"
-            "那边也可能随时来问你这段经历里的事。用户也可能点开这里直接跟你说话，那时照用户说的做。")
+    text = brief_text(parent, brief, fork)
     # 群聊会话（groupchat.py）：开出来的一律进群。不分叉的子会话不知道前文，记录写进第一句话（包在 groupchat.TAG 里，页面上只显示一句）；
     # 分身本来就带着父会话的上下文，从父会话附到的地方接着附
     qun = groupchat.root_of(parent)
@@ -588,7 +676,7 @@ async def sub_tick_safe():
 
 
 async def sub_tick():
-    """子会话的汇报、传话回复发回去（subsessions.py）。默认等同一个父会话下的都停下了一起报（同桌面版），带了 --now 的那个停下就单独先报
+    """子会话的汇报、传话回复发回去（subsessions.py）。每次停下都马上报，不等同一个父会话下别的
     （subsessions.ready）；
     收的会话得闲着，正在干活就等它这一轮做完。拼成一条消息（subsessions.compose / compose_replies），以收的会话归属的用户的名义发进去：
     和用户发话一样核对额度、记账，它照常开一轮（同桌面版，就是一条普通的消息）。每个父会话一次发一条、汇报在先，
@@ -628,7 +716,7 @@ async def sub_tick():
             try:
                 await speak(tab, users.Who(owner, owner in users.ADMINS),
                             await asyncio.to_thread(subsessions.compose, kids) if kids
-                            else await asyncio.to_thread(subsessions.compose_replies, rids),   # 都带号和额度，要算估计
+                            else await asyncio.to_thread(subsessions.compose_replies, rids),   # 收的是分身、子会话时带号和额度（subsessions.own_quota），要算估计
                             watch="report" if kids else "reply", ctx={"kids": kids} if kids else {"rids": rids})
             except HTTPException as e:
                 subsessions.failed(parent, e.detail)
@@ -783,9 +871,11 @@ def sub_quota(sid: str) -> dict | None:
 async def relay(sender: str, owner: str, prefix: str, text: str, force: bool, now: bool = False, wait: bool = False) -> str:
     """ccsub say：过四关再以传话会话归属的用户的名义发进去（包在 subsessions.RELAY_TAG 里）。
     ① 网页上能不能往那个会话里发话（relay_target）；② 对方缓存冷了、要整段重写的先拒，加 --force 才发（传话只许小写入）；
-    ③ 额度照网页发话核对（speak），不加 --force 也不自动换号（换号就是整段重写）；④ 对方 CLI 收掉了，speak 交话时拉起来。
-    对方这一轮停下时最后的话由 sub_tick 转回来（subsessions.add_relay 记下）；带了 now（--now）、对方是自己的分身、子会话的，
-    它这一轮停下就单独先报，不等别的（subsessions.mark_now）。
+    ③ 额度照网页发话核对（speak）：被拦下照自动切号换，顶层会话一律自动切号，
+    分身、子会话不加 --force 不换（换号就是整段重写）；加了就是认下整段重写，冷了照新建会话的规矩重新挑号、
+    被拦下照自动切号换，分身、子会话也换（带强制就是允许切号，冷了无需固守原号）；④ 对方 CLI 收掉了，speak 交话时拉起来。
+    对方这一轮停下时最后的话由 sub_tick 转回来（subsessions.add_relay 记下）；对方是自己的分身、子会话的照常汇报，
+    每次停下都马上报；now（--now）还认，只在群聊会话里管用（subsessions.mark_now）。
     wait（--wait）：回话末尾带 subsessions.wait_mark，ccsub 照它原地等对方这一轮停下（自己的分身、子会话同时打上 --now 的标记，等不到时退回它）。"""
     t_in = time.monotonic()
     me = users.Who(owner, owner in users.ADMINS)
@@ -797,11 +887,14 @@ async def relay(sender: str, owner: str, prefix: str, text: str, force: bool, no
             w = await asyncio.to_thread(tab_heat, tab)
         except (OSError, ValueError) as e:
             raise subsessions.Bad(f"没传：估不出会话「{name}」的缓存冷热（{e}）；确实要传（用户明确要了）就加 --force") from None
-        # 号不够的不看上下文大小：不加 --force 不换号，发过去也是被额度拦下；加了才换号，换号就是整段重写
-        if not w["warm"] and (w["kind"] == "quota" or w.get("write", w["ctx"]) > subsessions.RELAY_FREE):
+        # 号的额度不够这一句（kind quota：缓存本身还在时效里）：对方是顶层会话就不算冷，照发，被拦下当场换号
+        # （号额度用完不算缓存变冷，顶层会话号用完传话时直接换号）；分身、子会话不加 --force 不换号，
+        # 发过去也是被额度拦下，照旧不看大小一律先拒。别的冷（过了时效、换了号、换了模型、压缩过、隐藏过）照旧按要重写多少拦
+        quota_ok = w["kind"] == "quota" and not subsessions.parent_of(sid)
+        if not w["warm"] and not quota_ok and (w["kind"] == "quota" or w.get("write", w["ctx"]) > subsessions.RELAY_FREE):
             raise subsessions.Bad(f"没传：会话「{name}」冷了（{w['why']}），这句话会让它把约 {heat.kilo(w.get('write', w['ctx']))} 上下文重新写入缓存，"
                                   f"约 {heat.money(w['yuan'])}。传话只该引起几 K 的写入：确实要传（用户明确要了）就加 --force 再传"
-                                  f"{'（加了才照网页发话的规矩换号）' if w['kind'] == 'quota' else ''}；要接着它的事做，不如从你这里重新分身，或者用回忆读它说过的话")
+                                  "（加了会照新建会话的规矩重新挑一个有额度的号发，不死守原来的号）；要接着它的事做，不如从你这里重新分身，或者用回忆读它说过的话")
     busy = bool(tab.driver and tab.driver.running)
     rid = await asyncio.to_thread(subsessions.add_relay, sid, sender, owner, name)
     flag = (now or wait) and not rid   # 自己的分身、子会话（add_relay 不记）：先标上，免得它这一轮停得比标记还快
@@ -814,8 +907,9 @@ async def relay(sender: str, owner: str, prefix: str, text: str, force: bool, no
     at = time.time()
     if rid:   # 确认进了对方记录以前，它停下的那一轮不算回话（subsessions.relay_sent）
         await asyncio.to_thread(subsessions.relay_sent, rid, said, at)
+    before = tab.account
     try:
-        await speak(tab, me, said, switch=force, watch="relay", ctx={"rid": rid})
+        await speak(tab, me, said, switch="force" if force else True, watch="relay", ctx={"rid": rid})
     except (HTTPException, asyncio.CancelledError) as e:   # CancelledError：等太久、sub_relay 不等了，当成没传，免得把它以后哪一轮的话当回话转回来
         subsessions.drop_relay(rid)
         if flag:
@@ -833,17 +927,22 @@ async def relay(sender: str, owner: str, prefix: str, text: str, force: bool, no
     who = f"会话 {sid[:8]}「{name}」"
     if got:
         head = f"传过去了：{who}收下了，开始了新的一轮"
+    elif busy and (note := getattr(tab.driver, "BUSY_NOTE", None)):   # 反重力会话不能在一轮中间收话（agy_print.PrintDriver）
+        head = f"交给它了：{who}{note}；没收下会自动重发，最终没送到会报回给你"
     elif busy:
         head = f"交给它了：{who}正在干活，这句和用户直接插话一样，它手上这次工具调用做完就会收下（最多晚一次模型调用），不用等这一轮做完；没收下会自动重发，最终没送到会报回给你"
     else:
         head = f"交给它了，还没确认收下：{who}还没把这句写进记录（查看器忙的时候要等半分钟以上）；没收下会自动重发，最终没送到会报回给你"
+    if before and tab.account != before:   # --force 换了号（hand_over：冷了重新挑号，或被拦下切号）：当场告诉传话的会话
+        head += f"（它原来的号 {before} 接不上了，这次换到 {tab.account} 发的）"
     if wait:
         return (f"{head}；带了 --wait：ccsub 停在这里等它这一轮停下，把它最后说的话直接打出来，这一轮不再另外转回。\n"
                 + (subsessions.wait_mark("relay", rid) if rid else subsessions.wait_mark("child", sid, since)))
     if rid:   # 传话回复本来就是对方停下就转回，--now 只管自己的分身、子会话
         back = "它这一轮停下时最后说的话会自动转回给你" + ("（它不是你开的分身、子会话，回话本来就停下就转回，--now 用不着）" if now else "")
     else:
-        back = "那是你自己开出的，" + ("带了 --now，那边这一轮停下就单独先转回来" if now else "那边停下时照常转回来（等你名下的都停下再一起报）")
+        # 回话里要留着「--now」：ccsub 客户端照它认出查看器认这个标记
+        back = "那是你自己开出的，那边这一轮停下就马上转回来，不等别的" + ("（--now 现在是默认，不用再加）" if now else "")
     return (head
             # 传完再说的话那边看不到，跟这件活有关的应在传之前说完，传完就不再提；无关的照常说
             + f"；{back}。传完就不再提这件活（那边看不到，说了没用），跟它无关的话照常说。\n")
@@ -975,13 +1074,13 @@ def family_cards(sid: str, me: Who) -> dict:
     parent = subsessions.parent_of(sid)
     # 要做卡片的（父会话、子会话、子会话下面的孙会话）里要现算冷热的，此刻的文件状态一次问完（side_heat_pre），
     # 不每张各经小助手来回几趟：几百个子会话的药丸以前光这一项就要几百趟
-    first = [k for k, _ in subsessions.children_of(sid)]
-    near = [*([parent] if parent else []), *first, *(k for kid in first for k, _ in subsessions.children_of(kid))]
+    first = subsessions.child_ids(sid)
+    near = [*([parent] if parent else []), *first, *(k for kid in first for k in subsessions.child_ids(kid))]
     pre = side_heat_pre([(got[0], got[1]) for s in near if (got := found(s))])
-    cards = {k: c for k, _ in subsessions.children_of(sid) if (c := one(k))}
+    cards = {k: c for k in subsessions.child_ids(sid) if (c := one(k))}
     kids = list(cards.values())
     # 孙会话（子会话开出的分身、子会话，左上角第二颗药丸）：只跟着看得到的子会话往下走一层。卡片的 id 不是会话编号，所以按 cards 的键走
-    under = {kid: {k: c for k, _ in subsessions.children_of(kid) if (c := one(k))} for kid in cards}
+    under = {kid: {k: c for k in subsessions.child_ids(kid) if (c := one(k))} for kid in cards}
     grandkids = [c for g in under.values() for c in g.values()]
     # subCount：每一行它自己下面还有几个，卡片里名字后面画分叉图标和个数（同侧边栏子会话那行）。
     # 孙会话再往下那一层只数、不做卡片，规矩同上（看得到、没归档、记录写下了）
@@ -989,7 +1088,7 @@ def family_cards(sid: str, me: Who) -> dict:
         c["subCount"] = len(under[kid])
     for g in under.values():
         for k, c in g.items():
-            c["subCount"] = sum(1 for kk, _ in subsessions.children_of(k) if found(kk))
+            c["subCount"] = sum(1 for kk in subsessions.child_ids(k) if found(kk))
     # sid：这个会话自己的编号，前端拿它认推送里的 famDirty（side_feed_tick）是不是在说它
     return {"sid": sid, "parent": one(parent) if parent else None, "kids": sorted(kids, key=lambda c: -c["mtime"]),
             "grandkids": sorted(grandkids, key=lambda c: -c["mtime"])}
@@ -1191,17 +1290,21 @@ def group_archive(user: str, sids: list[str], on: bool, caller: str, force: bool
     return out
 
 
-def group_archived(user: str) -> list[dict]:
-    """ccgroup ls --archived（groups.archived_list）：这个人看得到的归档会话，最近归档的在前：[{sid, title, ts, by}]。"""
+def group_archived(user: str, titles: int | None = None) -> list[dict]:
+    """ccgroup ls --archived（groups.archived_list）：这个人看得到的归档会话，最近归档的在前：[{sid, title, ts, by}]。
+    titles 是只给最近归档的前几个取名字（None 全取，没取的 title 是 None）：取名字要找会话记录，越早归档的越不在缓存里，
+    归档会话有几千个时全量取名字会触发客户端超时。ls 只数个数传 0，ls --archived 只给列出来的那几个取。"""
     me = group_who(user)
     out = []
     for sid, rec in sorted(users.archived.items(), key=lambda kv: -kv[1].get("ts", 0)):
         if not users.can_see(me, sid) or workflows.is_run(sid):
             continue
-        try:
-            title = sub_title(sid)
-        except OSError:
-            title = ""
+        title = None
+        if titles is None or len(out) < titles:
+            try:
+                title = sub_title(sid)
+            except OSError:
+                title = ""
         out.append({"sid": sid, "title": title, "ts": rec.get("ts", 0), "by": rec.get("by") or ""})
     return out
 

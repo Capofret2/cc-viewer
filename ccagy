@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+"""本机管理查看器的 Antigravity 账号；不需要操作账号页。
+用法：ccagy list | add 名称 | login 账号 | status 账号 | code 账号 | enable/disable 账号
+账号可用名称或内部标识。code从标准输入或隐藏交互输入读取，不接受命令行授权码。
+"""
+import argparse
+import getpass
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+SOCKET = Path(os.environ.get('CC_VIEWER_DATA', str(Path.home()/'.cc_viewer'))) / 'antigravity/admin.sock'
+
+def call(req):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(70 if req.get('command') in ('session-new', 'session-connect', 'viewer-health') else 8)
+        sock.connect(str(SOCKET))
+        sock.sendall((json.dumps(req,ensure_ascii=False)+'\n').encode())
+        with sock.makefile('rb') as f: reply=json.loads(f.readline(1<<20))
+    if not reply.get('ok'): raise RuntimeError(reply.get('error','命令失败'))
+    return reply['result']
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('command',choices=['list','add','default','login','status','code','enable','disable','request'])
+    p.add_argument('account',nargs='?')
+    p.add_argument('--json',action='store_true')
+    a=p.parse_args()
+    req={'command':a.command}
+    if a.command=='request': req=json.load(sys.stdin)
+    elif a.command=='default': req['label']=a.account or 'agy'
+    elif a.command=='add': req['label']=a.account or 'Google 1'
+    elif a.command!='list':
+        if not a.account: p.error('请指定账号名称')
+        rows=call({'command':'list'})['accounts']
+        matches=[x for x in rows if x['id']==a.account or x['label']==a.account]
+        if len(matches)!=1: raise RuntimeError('账号不存在或名称重复，请用list确认')
+        req['account']=matches[0]['id']
+    if a.command=='code':
+        req['code']=getpass.getpass('Google一次性授权码（不回显）：') if sys.stdin.isatty() else sys.stdin.readline().strip()
+    result=call(req)
+    if a.json: print(json.dumps(result,ensure_ascii=False));return
+    if a.command=='list':
+        for x in result['accounts']: print(x['label'], '已暂停' if not x['enabled'] else '已授权' if x.get('authenticated') else '待Google授权', x['id'])
+        if not result['accounts']: print('尚未添加账号')
+    elif a.command in ('login','status'):
+        print('状态：'+result['state'])
+        if result.get('output'): print(result['output'])
+        if result.get('error'): print(result['error'])
+    elif a.command=='default': print('已原位登记默认登录：'+result['label']+'；未复制凭据、未重新登录。')
+    elif a.command=='add': print('已创建 '+result['label']+'；下一步运行：ccagy login '+repr(result['label']))
+    else: print('已完成')
+
+if __name__=='__main__':
+    try: main()
+    except Exception as exc: print('ccagy：'+str(exc),file=sys.stderr);sys.exit(1)

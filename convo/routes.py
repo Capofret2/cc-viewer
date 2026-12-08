@@ -9,27 +9,35 @@ import uuid
 import contextlib
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 from core.session import resets_at
-from core import api_calls, runtime, calls, diskq, hostfs, rates
-from convo import ctxmap, ctxedit, spendmap, personas, naming, voice, summaries, keepwarm
+from core import api_calls, call_jobs, runtime, calls, diskq, hostfs, imgconv, rates
+from accounts import sendcheck
+from convo import ctxmap, ctxedit, spendmap, personas, naming, voice, summaries, keepwarm, memory
+from convo import delivery as sendlog   # 交付凭据；say_in 里的局部变量 delivery 是后台交付任务，模块换个名字
 from private import isolation
 from remote import devices, sshgw, workdev
+from accounts import quick_usage
+from accounts import hot_slots
 from family import subsessions, groupchat
 from tools import todos, workflows
-from ledger import users
-from core.instance import base_account, web_account, CALL, DATA, WEEK_ONLY, API, PRESENT_AS, RELAY, account_family, api_models, model_family, DEFAULT_MODE
+from ledger import users, reserve
+from core.instance import base_account, web_account, CALL, DATA, WEEK_ONLY, API, PRESENT_AS, RELAY, account_family, api_models, model_family, DEFAULT_MODE, relay_model
 from ledger.users import Who
+# 保温、摘要的分叉碰过的缓存，会话冷热和预测拦截都要认（reserve.last_touch 那段说明）
+reserve.TOUCHES += [keepwarm.touched_at, summaries.touched_at]
+reserve.TOUCHED += [keepwarm.touched_since, summaries.touched_since]
 from datetime import datetime
-from accounts.routes import NO_ACCOUNT, QUOTA_KINDS, WAIT_SLACK, after_turn, compact_pick, default_account, lane_of_text, limit_block, log_send_block, may_switch, switched_n, wait_reset, wait_text, web_ranked
+from accounts.routes import NO_ACCOUNT, QUOTA_KINDS, SWITCH_KINDS, after_turn, cold_pick, compact_pick, default_account, lane_of_text, limit_block, log_send_block, may_switch, switched_n, web_ranked
 from core.files import private_call, project_roots, read_cwd, side_touched, tab_id, tab_path
-from core.push import WatchRound, WatchState, births, busy_sid, open_tab, open_tab_async, publish, send, subs, watch_step
+from core.push import notify_live, WatchRound, WatchState, births, busy_sid, open_tab, open_tab_async, publish, send, subs, watch_step
 from core.quota import cooling_until, quota
 from core.routes import upload_dir
 from core.runtime import EFFORTS, RESUME_TAG, SWITCH_TEXT, WATCH_SLOW_SECS, config, hooks
 from core.side import HEAT_SIDE, report_seen, tab_heat
-from core.tabs import AUTO_GO_FILE, Tab, _add_sp, accounts, auto_go, efforts, launch_effort, launch_model, limit_stop, modes, new_driver, record_lap_marks, remember_account, remember_effort, remember_mode, remember_model, remember_tags, run_mode, run_model, said_in, save_staged, save_titles, saved, spend_view, staged, stamp, tabs, tid_sid, titles
+from core.tabs import AUTO_GO_FILE, Tab, _add_sp, accounts, auto_go, chosen_models, efforts, launch_effort, launch_model, limit_stop, modes, new_driver, record_lap_marks, remember_account, remember_effort, remember_mode, remember_model, remember_tags, run_mode, run_model, tab_model, said_in, save_staged, save_titles, saved, spend_view, staged, stamp, tabs, tid_sid, titles
 from core.web import check_paid, check_see, check_web_account, full_only, hidden_from, plain_sub, seen_tab, todo_call, used_tab, who
 
 router = APIRouter()   # server.py 在原来这批接口的位置 include_router，注册顺序和拆之前一样
@@ -56,6 +64,17 @@ async def watch_switch(r: WatchRound, st: WatchState):
         except Exception as e:
             print(f"拦下后自动切号那一圈出错：{type(e).__name__}: {e}\n{traceback.format_exc()}", flush=True)
         r.lap("拦下后切号", t0)
+
+
+@watch_step("整段重写确认")
+async def watch_rewrite(r: WatchRound, st: WatchState):
+    if not config.readonly:   # aws 会话要整段重写、用户关了先确认的：这一轮停下以后替他确认、接着干（见 rewrite_tick）
+        t0 = time.monotonic()
+        try:
+            await rewrite_tick()
+        except Exception as e:
+            print(f"替用户确认整段重写那一圈出错：{type(e).__name__}: {e}\n{traceback.format_exc()}", flush=True)
+        r.lap("整段重写确认", t0)
 
 
 @watch_step("记下在干活的")
@@ -110,19 +129,26 @@ async def watch_births(r: WatchRound, st: WatchState):
 
 def switch_target(me: Who, paid_ok: bool, environment: str | None, current: str, path, payer: str | None,
                   model: str | None, new_bytes: int, images: int = 0, call_account: dict | None = None) -> str | None:
-    """自动切号（users.auto_switch 开着时）：当前的号被预测拦截拦下了、或者上游报了限额，按自动挑号同一套排法（auto_ranked）从最宽裕的往下，
-    挑第一个这次请求过得去的号（带着上下文换号整段算缓存写入，limit_block 会算进去）；上游 LIMIT_AVOID 之内拒过的号不挑（见 limit_hits）。
+    """自动切号（顶层会话才换，见 accounts.routes.may_switch）：当前的号被预测拦截拦下了、或者上游报了限额，按自动挑号同一套排法（auto_ranked）从最宽裕的往下，
+    挑第一个这次请求过得去的号（带着上下文换号整段算缓存写入，limit_block 会算进去）；上游 LIMIT_AVOID 之内拒过、之后窗口还没重置的号不挑（见 limit_hits、cooling_until）。
     一个都没有是 None，照旧拦下。回环入口照常切（额度用完了那边也要换号接着干），
     只是不切回同一个底层号。只在和当前的号同一家的号里挑（auto_ranked 的 family），同一家没有过得去的就照旧拦下。"""
+    if account_family(current) == "awsquick":
+        # aws 会话（Amazon Quick）绑定在号上的一个上游会话里（quickproxy 增量发送），换到别的 aws 号就要把整段上下文分段重写、等很久，
+        # 用户还不知道原因（aws 会话不自动换号，整段重写需让用户知情）：照旧拦下，由用户自己决定换不换
+        print(f"[自动切号] {current} 被拦下，是 aws 会话，不自动换号", flush=True)
+        return None
     now = time.time()
     # 同站并号的两个号（present_as）界面上是一家，同一个模型走的是同一把钥匙（model_keys），切过去照样被拦，
     # 只会在两个号之间来回空转（比如两个号都回了没单价的模型名，会每十来秒互切一次），所以当成同一个号不挑
     face = lambda x: PRESENT_AS.get(base_account(x), base_account(x))
     # 新建会话（Birth）被拦下时还没有记录，path 是 None：sid 照 auto_account 的约定给 None
-    for a, why in web_ranked(me, paid_ok, environment, account_family(current), users.sid_of(path) if path else None, model):
-        if face(a) == face(current) or now < cooling_until(a):
+    sid = users.sid_of(path) if path else None
+    for a, why in web_ranked(me, paid_ok, environment, account_family(current), sid, model):
+        # 热会话名额占不到的号（hot_slots.check）也不挑：route_rows 把它排进了用光的那组，可它额度过得去、limit_block 会放行，切过去照样被名额拦下
+        if face(a) == face(current) or now < cooling_until(a) or hot_slots.check(sid, a, payer or me.name):
             continue
-        if not limit_block(path, payer, a, run_model(a, model), new_bytes, images, call_account):
+        if not limit_block(path, payer, a, launch_model(a, None, model), new_bytes, images, call_account):
             print(f"[自动切号] {current} 被拦下，换成 {a}（{why}）", flush=True)
             return a
     return None
@@ -183,6 +209,7 @@ class Say(BaseModel):
 
 
 class NewSession(BaseModel):
+    nonce: str | None = None   # 首句也使用SDK用户消息uuid，不借正文匹配确认。
     environment: str = "shared"
     cwd: str
     text: str = ""
@@ -236,7 +263,8 @@ def rename_in_log(tab: Tab, name: str):
         append_title(tab.session.path, name)
     except OSError as e:
         raise HTTPException(500, f"无法写入会话记录：{e}")
-    tab.drop_driver()
+    if not getattr(tab.driver, "no_model_auth", False):   # 反重力常驻进程内存里不记 custom-title，不用为改名收掉重起
+        tab.drop_driver()
     if titles.pop(tab.id, None):   # 以前在只读模式下起的名字会压过记录里的，去掉它
         save_titles()
     tab.session.poll()
@@ -315,9 +343,10 @@ async def apply_names():
     或者 CLI 已经收掉了。写完和网页改名一样收掉 CLI（它内存里记着旧名字，见 rename_in_log）；有后台任务、约好叫醒时收掉会断了它们，所以接着等。
     写之前再看一次：这期间用户自己起了名字，又不是用户要 AI 改的（没加 --force），就不写。"""
     from convo import chat
+    live = list(personas.drivers()) or list(chat.LIVE)
     for sid, p in naming.pending().items():
         tab = next((t for t in list(tabs.values()) if t.sid == sid), None)
-        d = tab.driver if tab else next((x for x in list(chat.LIVE) if x.session_id == sid and x.alive), None)
+        d = tab.driver if tab else next((x for x in live if x.session_id == sid and x.alive), None)
         if d and d.alive and (d.running or d.waiting_bg() or d.next_wake()):
             continue
         if d and not tab:
@@ -345,6 +374,10 @@ async def apply_names():
                 else:
                     await asyncio.to_thread(append_title, path, p["name"])
             naming.written(sid, p["name"])
+            if tab:
+                publish(tab)
+            if owner := users.owner_of(sid):
+                side_touched.add(owner)
             print(f"会话 {sid} 改名为 AI 起的「{p['name']}」", flush=True)
         except Exception as e:
             why = e.detail if isinstance(e, HTTPException) else f"{type(e).__name__}: {e}"
@@ -426,8 +459,9 @@ def summary_candidates(now: float) -> list[dict]:
             now_account = tab.account if tab else accounts.get(tid)
             if now_account and base_account(now_account) != base_account(account):
                 continue   # 换过号：缓存在原来的号上，不切号才做
-            if tab and tab.model and tab.model.split("[")[0] != model.split("[")[0]:
-                continue   # 网页上换过模型
+            selected = tab_model(tab) if tab else (chosen_models.get(tid) or {}).get('model')
+            if selected and not reserve.same_model(selected, model):
+                continue   # 已确认的会话模型变了，不按旧模型保温或写摘要
             if not summaries.due(sid, ctx, len(main)):
                 continue
             out.append({"sid": sid, "path": path, "mtime": st[1], "tid": tid, "owner": owner, "account": account,
@@ -446,6 +480,7 @@ def summary_driver_class():
 
     class _SummaryDriver(chat.Driver):
         deny_why = "现在是在后台写会话摘要，不能调用工具，请直接按要求写出来"
+        memory_snap = False   # 分叉的编号不拍记忆快照：系统提示词随后换成照主会话的（memory.snapshot 不带 cwd）
 
         async def _guard(self, inp, tool_use_id, ctx):
             out = await super()._guard(inp, tool_use_id, ctx)
@@ -482,6 +517,18 @@ def summary_claim(fork: str, me: Who, base_sid: str):
             users._save(users.OWNERS_FILE, users.owners)
 
 
+def background_model(c: dict) -> str:
+    """后台分叉沿用候选会话的明确选择；排队期间换号/换模型就取消，不套默认。"""
+    tab = tabs.get(c['tid'])
+    account = tab.account if tab else accounts.get(c['tid'])
+    if account and base_account(account) != base_account(c['account']):
+        raise RuntimeError('会话已换账号，取消本次后台分叉')
+    selected = tab_model(tab) if tab else launch_model(c['account'], None, (chosen_models.get(c['tid']) or {}).get('model') or c['model'])
+    if not reserve.same_model(selected, c['model']):
+        raise RuntimeError('会话已换模型，取消本次后台分叉')
+    return selected
+
+
 async def summary_run(c: dict):
     from convo import chat
     from dataclasses import replace
@@ -491,7 +538,7 @@ async def summary_run(c: dict):
         me = users.Who(c["owner"], c["owner"] in users.ADMINS)
         tab = tabs.get(c["tid"])
         account = c["account"]
-        model = launch_model(account, None, tab.model if tab else None)
+        model = background_model(c)
         effort = launch_effort((efforts.get(c["tid"]) or {}).get("effort"), account, None, model)
         mode = run_mode(account, modes.get(c["tid"], DEFAULT_MODE))
         cwd = await asyncio.to_thread(read_cwd, c["path"], c["mtime"])
@@ -593,15 +640,16 @@ def warm_candidates(now: float) -> list[dict]:
             if not keepwarm.IDLE <= now - touch <= keepwarm.LATE or keepwarm.stopped(sid, ts):
                 continue
             account = api_calls.INDEX.account(mid)
-            if not account or not plain_sub(account):
-                continue
+            if not account or not plain_sub(account) or hot_slots.limited(account):
+                continue   # 限热会话名额的号不保温：保温一直续着缓存，一个会话就一直占着名额（hot_slots.py）
             tid = tab_id(path)
             tab = tabs.get(tid)
             now_account = tab.account if tab else accounts.get(tid)
             if now_account and base_account(now_account) != base_account(account):
                 continue   # 换过号：缓存在原来的号上
-            if tab and tab.model and tab.model.split("[")[0] != model.split("[")[0]:
-                continue   # 网页上换过模型
+            selected = tab_model(tab) if tab else (chosen_models.get(tid) or {}).get('model')
+            if selected and not reserve.same_model(selected, model):
+                continue   # 已确认的会话模型变了，不按旧模型保温或写摘要
             if busy_sid(sid):
                 continue   # 在跑的会话自己会续上；一轮做到一半的记录分叉出去前缀也对不上
             out.append({"sid": sid, "path": path, "mtime": st[1], "tid": tid, "owner": users.owner_of(sid),
@@ -620,7 +668,7 @@ async def warm_run(c: dict):
         me = users.Who(c["owner"], c["owner"] in users.ADMINS)
         tab = tabs.get(c["tid"])
         account = c["account"]
-        model = launch_model(account, None, tab.model if tab else None)
+        model = background_model(c)
         effort = launch_effort((efforts.get(c["tid"]) or {}).get("effort"), account, None, model)
         mode = run_mode(account, modes.get(c["tid"], DEFAULT_MODE))
         cwd = await asyncio.to_thread(read_cwd, c["path"], c["mtime"])
@@ -745,7 +793,62 @@ async def say(tid: str, body: Say, me: Who = Depends(who)):
     staged=true 时，待发的话和这一句作为同一条消息里的几段文字一起发出（Claude 只回一次，记录里是几个气泡），交给 CLI 以后清空。
     只做马上能做完的检查就回复（前端「正在把这句话送到查看器」只代表浏览器到服务器这段路）：
     核对额度、拉起 CLI 都在后台，走到哪一步照常推送；被拦下就推一条 rejected（带着 nonce），前端把这句话退回、给重试。"""
+    if body.nonce and body.nonce.startswith('fifo1.'):
+        import sys
+        from convo import web_fifo
+        return web_fifo.accept(sys.modules[__name__], tid, body, me)
     return await say_in(tid, body, me)
+
+
+class InputCheck(BaseModel):
+    items: list[dict]          # [{nonce, since(浏览器发出时刻 ms), uuid(收到过的回执编号，可无)}]
+    seal: bool = False         # 确认没收到的当场封存：前端要重发、取回编辑之前带上
+
+
+@router.post("/api/tabs/{tid}/inputs/check", dependencies=[Depends(full_only)])
+async def inputs_check(tid: str, body: InputCheck, me: Who = Depends(who)):
+    """送达待确认的气泡来问这几条到底到没到（convo/delivery.py）。先在线程里把记录读到最新，
+    再在事件循环上一口气核对、封存，中间不让出，同编号的晚到请求插不进来。"""
+    if not 1 <= len(body.items) <= 96:
+        raise HTTPException(400, '缺少要核对的消息')
+    tab = used_tab(tid, me)
+    s = tab.session
+
+    def fresh_records():
+        s.poll()
+        with s.lock:
+            tab.live.records(s)
+    await asyncio.to_thread(fresh_records)
+    try:
+        return {'results': sendlog.check_tab(tab, me, body.items, body.seal)}
+    except OSError as e:
+        raise HTTPException(503, f'交付凭据读不出来（{e}），暂时无法确认是否送达') from None
+
+
+@router.post("/api/tabs/{tid}/inputs/cancel", dependencies=[Depends(full_only)])
+async def inputs_cancel(tid: str, body: dict, me: Who = Depends(who)):
+    """取消还在排队、没开始交付的一条；开始交付了就如实说取消不了。"""
+    n = body.get('nonce')
+    if not isinstance(n, str) or not n or len(n) > 160:
+        raise HTTPException(400, '缺少消息编号')
+    import sys
+    return sendlog.cancel(sys.modules[__name__], used_tab(tid, me), me, n)
+
+
+@router.post("/api/births/check", dependencies=[Depends(full_only)])
+async def births_check(body: dict, me: Who = Depends(who)):
+    """建新会话的请求没等到回复：问服务器这个首句编号建没建、建到哪了。查不到、封存了才让前端重新建。"""
+    n = body.get('nonce')
+    if not isinstance(n, str) or not n or len(n) > 160:
+        raise HTTPException(400, '缺少消息编号')
+    try:
+        r = sendlog.check_birth(births, me, n, body.get('since'), bool(body.get('seal')))
+    except OSError as e:
+        raise HTTPException(503, f'交付凭据读不出来（{e}），暂时无法确认新会话是否建成') from None
+    if r['state'] == 'lost' and r.get('sid'):
+        if path := await asyncio.to_thread(calls.find, r['sid']):
+            r['path'] = str(path)
+    return r
 
 
 async def say_in(tid: str, body: Say, me: Who, lead: str = "", qun: bool = True) -> dict:
@@ -783,9 +886,19 @@ async def say_in(tid: str, body: Say, me: Who, lead: str = "", qun: bool = True)
                 upto = time.time()
                 note = await asyncio.to_thread(subsessions.compose, notes)
             tab.prep = {"kind": "checking", "step": "quota", "t0": time.monotonic()}
-        asyncio.create_task(speak_later(tab, me, body.text, body.images, [note] * bool(note) + [lead] * bool(lead) + queued,
-                                        body.nonce, marks, bool(queued), (notes, upto), stops))
-    return {**tab.brief(), "qunErr": errs} if errs else tab.brief()
+            notify_live(tab)
+        if body.nonce is None or (getattr(tab,'_fifo_attempt',None) or {}).get('nonce') != body.nonce:
+            # 和收下在同一拍：核对时确认没收到、已经封存的编号，晚到的原请求到这里被拒，不和重发的那条重复
+            sendlog.refuse_sealed(body.nonce)
+            tab.live.accept(body.nonce, queued + [body.text], len(body.images or []), tab.session)
+        notify_live(tab)
+        delivery = asyncio.create_task(speak_later(tab, me, body.text, body.images, [note] * bool(note) + [lead] * bool(lead) + queued,
+                                                  body.nonce, marks, bool(queued), (notes, upto), stops))
+    # 网页收件箱已回执；消费者等这一单实际交话，不能只等新建后台任务。
+    if getattr(tab, '_web_task', None) is asyncio.current_task():
+        pre_send = await delivery
+        if pre_send is not None: return pre_send
+    return {**tab.brief(), "acceptedText": body.text, "qunErr": errs}
 
 
 async def qun_route(tab: Tab, body: Say, me: Who, plain: bool, errs: list[str]) -> dict | None:
@@ -828,7 +941,7 @@ async def speak_later(tab: Tab, me: Who, text: str, images: list[dict] | None, e
     notes：extra 里捎上的攒着的汇报（哪几个子会话、拼的时刻），交出去了才清掉，退回时留着等下一轮。"""
     marks = marks if marks is not None else []
     try:
-        await hand_over(tab, me, text, images, extra, marks, stops=stops)
+        await hand_over(tab, me, text, images, extra, marks, stops=stops, nonce=nonce)
         tab.unsent = nonce
         if with_staged:
             staged.pop(tab.id, None)
@@ -837,14 +950,23 @@ async def speak_later(tab: Tab, me: Who, text: str, images: list[dict] | None, e
             await asyncio.to_thread(subsessions.reported, notes[0], tab.sid, notes[1])
             report_seen(notes[0], notes[1])
     except Exception as e:
+        attempt = getattr(tab, '_fifo_attempt', None)
+        if attempt and attempt['nonce'] == nonce:
+            from accounts.routes import CapacityLimit
+            from convo.web_fifo import Rebatch
+            if isinstance(e, Rebatch): return {'preSend': 'regroup'}
+            if attempt['safe_wait'] and isinstance(e, HTTPException) and e.status_code == 429 and isinstance(e.detail, CapacityLimit):
+                return {'preSend': 'capacity'}
         why = e.detail if isinstance(e, HTTPException) else f"{type(e).__name__}: {e}"
         if not isinstance(e, HTTPException):
             print(f"会话 {tab.sid} 交话给 Claude Code 时出错：{why}\n{traceback.format_exc()}", flush=True)
         tab.rejected = {"nonce": nonce, "why": why, "n": next(rejected_n)}
+        tab.live.receipt(nonce, "rejected", why)
         record_lap_marks(tab.sid, tab.account, marks, "rejected")
     finally:
         if tab.prep and not tab.speak_lock.locked():
             tab.prep = None
+            notify_live(tab)
 
 
 def prepare_speak(tab: Tab, me: Who):
@@ -854,7 +976,7 @@ def prepare_speak(tab: Tab, me: Who):
     在事件循环里调时，卡顿记录里有二十几次卡在这条路上。"""
     if tab.id not in accounts and not (tab.driver and tab.driver.alive):
         account = default_account(me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None,
-                                  model=tab.model)[0]
+                                  model=tab_model(tab))[0]
         if not account:
             raise HTTPException(409, NO_ACCOUNT)
         remember_account(tab, account)
@@ -862,15 +984,18 @@ def prepare_speak(tab: Tab, me: Who):
 
 
 async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = None, extra: list[str] | None = None,
-                    marks: list | None = None, switch: bool = True, stops: int | None = None):
+                    marks: list | None = None, switch: bool | str = True, stops: int | None = None, nonce: str | None = None):
     """预测拦截、记下这一轮用哪个号，再交给 CLI；一句一句来（speak_lock）。新的一轮在核对额度时 tab.prep 一直挂着，
     交给 CLI 以后驱动自己就算在干活了，中间不留「没在干活」的空当（不然前端会以为这一轮结束、撤掉发送中的气泡）。
     发不出去抛 HTTPException，说明是写给人看的。marks 是这一轮各步的时刻（chat.Driver.lap_mark），就地往后加，交话时交给驱动。
-    switch=False：额度不够时不自动换号、直接拦下（传话：换号就是整段重写，见 relay）。
+    switch=False：额度不够时不换号、直接拦下（复核在原号上替人核的那一句、分身组的换号通知用它：换不换号由它们自己定）。
+    默认（True）照自动切号换：顶层会话一律换，挂在别的会话下面的分身、子会话不换（may_switch）。
+    switch="force"：传话加了 --force（relay）：冷了先照新建会话的规矩重新挑号（cold_pick），被拦下照自动切号换，分身、子会话也换（may_switch 的 forced）。
     stops：网页上用户发话时的 tab.stops。发话到交给 CLI 要走一阵（慢的十几秒），这期间按的打断 CLI 那边没东西可停，
     所以每一步都看一眼：按过了就不交，退回给前端。查看器替人发的话（汇报、传话、自动继续）没有 stops，不受打断影响。"""
     extra = extra or []
     marks = marks if marks is not None else []
+    first_check = None
 
     def mark(name):
         marks.append((name, time.time()))
@@ -885,7 +1010,16 @@ async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = No
         fresh = not (tab.driver and tab.driver.running)   # 新的一轮；Claude 正在干活时插的话并进下一次请求，由钩子那边管（guard）
         if fresh:
             tab.prep = {"kind": "checking", "step": "quota", "t0": time.monotonic()}
+            notify_live(tab)
         try:
+            if fresh and switch == "force" and not tab.manual_pick:
+                # 传话加了 --force（family.routes.relay）：冷了就照新建会话的规矩重新挑号（同 next_pick），分身、子会话也挑，
+                # 不死守原来的号（冷了固守原号没有意义，带强制就是允许切号）。热着的、挑出来还是原号的不换。
+                # 挑不出来照旧用原来的号，被拦下时下面照样切号；原因写进日志
+                try:
+                    tab.next_account = await asyncio.to_thread(cold_pick, tab, {}, True)
+                except Exception as e:
+                    print(f"[传话强制换号] 会话 {tab.sid} 重新挑号时出错，先照旧用 {tab.account}：{type(e).__name__}: {e}", flush=True)
             if fresh and (to := tab.next_account) and to != tab.account and not tab.manual_pick:
                 # 冷了回来（缓存已经接不上、或者现在的号额度不够了）的第一轮：换成输入框上显示的那个号（next_pick 在后台挑好的，
                 # 所见即所得：显示的就是发的，这里不再另挑）。它此刻用不了（付不起、独立环境不支持）就照旧用原来的号，原因写进日志。
@@ -901,6 +1035,8 @@ async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = No
                         # 后台任务跟着旧号的 CLI 没了（见 bg_lost 上面的说明）：记在标签页上，交话时告诉 Claude（下面 connect 那里）
                         tab.lost_bg = getattr(tab, "lost_bg", []) + bg_lost(tab.driver)
                         tab.drop_driver(keep_wakes=True)
+                    if (attempt := getattr(tab, '_fifo_attempt', None)) and attempt['nonce'] == nonce:
+                        attempt['switched'](old, to)
                     tab.compacts_seen = tab.session.compacts
                     print(f"[冷了重新挑号] 会话 {tab.sid}：{old} → {to}", flush=True)
             if fresh:
@@ -919,33 +1055,20 @@ async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = No
                         # 后台任务跟着旧号的 CLI 没了（见 bg_lost 上面的说明）：记在标签页上，交话时告诉 Claude（下面 connect 那里）
                         tab.lost_bg = getattr(tab, "lost_bg", []) + bg_lost(tab.driver)
                         tab.drop_driver(keep_wakes=True)
+                    if (attempt := getattr(tab, '_fifo_attempt', None)) and attempt['nonce'] == nonce:
+                        attempt['switched'](old, to)
                     tab.switched = {"from": old, "to": to, "n": next(switched_n), "t": time.time(), "kind": "compact"}
             if fresh:
                 mark("compact_end")
                 nbytes, payer = len((text + "".join(extra)).encode()), users.owner_of(tab.sid)
                 mark("quota_start")
-                why = await asyncio.to_thread(limit_block, tab.session.path, payer, tab.account,
-                                              run_model(tab.account, tab.model), nbytes, len(images or []),
+                why, first_check = await asyncio.to_thread(sendcheck.check, limit_block, tab.session.path, payer, tab.account,
+                                              tab_model(tab), nbytes, len(images or []),
                                               tab.call_accounts())
                 mark("quota_end")
-                if why:
-                    # 自动切号（发话的人没在设置里关掉、不是分身，见 may_switch）：换一个这次过得去的号接着发，CLI 用新号续接（同 set_account）；
-                    # 页面上只提示一行（chat_state 的 switched）。一个都没有就照旧拦下
-                    # paid_ok 要算余额，写在 lambda 里才在线程里算（直接当参数的话是在事件循环里先算好再交过去）
-                    to = switch and may_switch(me, tab.sid) and await asyncio.to_thread(lambda: switch_target(
-                        me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None,
-                        tab.account, tab.session.path, payer, tab.model, nbytes, len(images or []), tab.call_accounts()))
-                    if not to:
-                        # 发话时被拦下、页面上显示的就是 why：日志里也写一行，事后才查得到是哪个会话、在哪个号上、因为什么
-                        how = ("这次不自动切号" if not switch else "自动切号没开或者是分身" if not may_switch(me, tab.sid)
-                               else "没有别的号过得去")
-                        log_send_block(tab.sid, tab.account, f"{how}，退回给 {me.name or CALL}", why)
-                        raise HTTPException(429, why)
-                    # 等重置：原号快重置了、缓存撑得到那时，要换去的号额度又不急着用，就先不换（见 wait_reset），告诉用户要等多久
-                    if until := await asyncio.to_thread(lambda: wait_reset(tab, me, users.paid_ok(me, tab.sid), to)):
-                        log_send_block(tab.sid, tab.account, f"原号 {datetime.fromtimestamp(until):%H:%M} 重置、缓存撑得到那时，先等它，"
-                                       f"不切到 {to}，退回给 {me.name or CALL}", why)
-                        raise HTTPException(429, wait_text(until))
+
+                def switch_to(to: str, why: str):
+                    """被拦下（额度或热会话名额）以后切到 to：记下、收掉旧号的 CLI，用新号续接（同 set_account），页面上只提示一行（chat_state 的 switched）"""
                     old = tab.account
                     remember_account(tab, to)
                     if tab.driver and getattr(tab.driver, "entry_account", tab.driver.account) != to:
@@ -955,22 +1078,71 @@ async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = No
                     tab.switched = {"from": old, "to": to, "n": next(switched_n), "t": time.time()}
                     # 挑号依据在 switch_target 打的上一行「[自动切号]」里；这一行补上是哪个会话、被拦下的原文
                     print(f"会话 {tab.sid} 发话时在 {old} 上被拦下，当场切到 {to}（{me.name or CALL} 发的话）：{why}", flush=True)
+                    if (attempt := getattr(tab, '_fifo_attempt', None)) and attempt['nonce'] == nonce:
+                        attempt['switched'](old, to)
                     mark("switch_end")
+
+                if why:
+                    # 自动切号（顶层会话一律换，挂在别的会话下面的分身、子会话不换，见 may_switch）：换一个这次过得去的号接着发，CLI 用新号续接（同 set_account）；
+                    # 页面上只提示一行（chat_state 的 switched）。一个都没有就照旧拦下
+                    # paid_ok 要算余额，写在 lambda 里才在线程里算（直接当参数的话是在事件循环里先算好再交过去）
+                    to = switch and may_switch(tab.sid, switch == "force") and await asyncio.to_thread(lambda: switch_target(
+                        me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None,
+                        tab.account, tab.session.path, payer, tab_model(tab), nbytes, len(images or []), tab.call_accounts()))
+                    if not to:
+                        # 发话时被拦下、页面上显示的就是 why：日志里也写一行，事后才查得到是哪个会话、在哪个号上、因为什么
+                        how = ("这次不换号" if not switch else "分身、子会话不自动换号" if not may_switch(tab.sid, switch == "force")
+                               else "没有别的号过得去")
+                        log_send_block(tab.sid, tab.account, f"{how}，退回给 {me.name or CALL}", why)
+                        raise HTTPException(429, why)
+                    switch_to(to, why)
+                # 热会话名额（accounts/hot_slots.py）：这一轮用哪个号定下了，冷了回来、新会话要占一个名额，满了不排队。
+                # 满了照被额度拦下一样自动切号（switch_target 只挑占得到名额、额度也过得去的号），切不成才退回。
+                # 原因不是 CapacityLimit，网页发送队列不留着重核：退回以后前端弹提示、把话放回输入框（send-fix.js）
+                if why := await asyncio.to_thread(hot_slots.gate_tab, tab, payer):
+                    to = switch and may_switch(tab.sid, switch == "force") and await asyncio.to_thread(lambda: switch_target(
+                        me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None,
+                        tab.account, tab.session.path, payer, tab_model(tab), nbytes, len(images or []), tab.call_accounts()))
+                    if to:
+                        switch_to(to, why)
+                        # 在新号上占名额（新号也可能限额）：switch_target 刚核过占得到，一般能过
+                        why = await asyncio.to_thread(hot_slots.gate_tab, tab, payer)
+                    if why:
+                        how = ("这次不换号" if not switch else "分身、子会话不自动换号" if not may_switch(tab.sid, switch == "force")
+                               else "没有别的号过得去" if not to else "切过去的号也满了")
+                        log_send_block(tab.sid, tab.account, f"热会话名额满了，{how}，退回给 {me.name or CALL}", why)
+                        raise HTTPException(429, why)
                 go_on()
                 # 额度核过了，接下来记下记账起点（要抢调用记录的锁，最多等 5 秒）、交给 CLI：界面上换一句说，秒数从这里重新数
                 tab.prep = {"kind": "checking", "step": "handing", "t0": time.monotonic()}
+                notify_live(tab)
                 if tab.driver:   # 核过了：之前拦下的放开（被拦下的 CLI 一次请求都发不出去，见 chat.Driver.block）
                     tab.driver.unblock()
                 mark("handing_start")
-                with contextlib.suppress(OSError, TimeoutError):   # 新的一轮：从这里起的调用记在这个号头上
-                    await asyncio.to_thread(api_calls.start, tab.session.path, tab.account)
+                try:
+                    await asyncio.to_thread(call_jobs.prepare, tab.session.path, tab.account)
+                except (OSError, TimeoutError) as e:
+                    print(f"会话 {tab.sid} 登记发话边界失败：{type(e).__name__}: {e}", flush=True)
+                    raise HTTPException(503, "本次发话的账号记录暂时保存不了，消息尚未发送，请稍后重试") from None
                 mark("handing_end")
             go_on()
             if fresh and ctxedit.pending(tab.sid):
+                first_check = None
                 # 上下文管理记下的隐藏在这一句交给 CLI 之前生效（ctxedit.py）：收掉连着的 CLI（它内存里还是改之前的上下文）、
                 # 改会话记录、再照常续接，新 CLI 读进来的就是改过的。没改成就不发这句话，原因退回给用户，记下的隐藏留着
                 await apply_ctx_edit(tab)
                 go_on()   # 改记录要一会儿，这期间用户点了停止就不发（隐藏已经生效，下一句照常续接）
+            attempt = getattr(tab, '_fifo_attempt', None)
+            if attempt and attempt['nonce'] == nonce and attempt['can_extend']():
+                from convo.web_fifo import Rebatch
+                raise Rebatch()  # 驱动还没收到；把刚到的也合进来，再按整批大小核额度。
+            if nonce:
+                # 交给 CLI 之前先记下（convo/delivery.py）：合批的几条共用这一次输入，一起记，重启后核对哪一条都认得出交出去过
+                rows = attempt['rows'] if attempt and attempt['nonce'] == nonce else ()
+                with tab.live.lock:
+                    uid = (getattr(tab.live, 'messages', {}).get(nonce) or {}).get('uuid')
+                sendlog.handing(tab.sid, [nonce] + [r[0].nonce for r in rows if r[0].nonce != nonce],
+                                 uid or sendlog.message_uuid(nonce))
             drv = tab.connect()
             if fresh:   # 认领来的驱动可能还被拦着，额度刚核过，和上面一样放开
                 drv.unblock()
@@ -980,12 +1152,15 @@ async def hand_over(tab: Tab, me: Who, text: str, images: list[dict] | None = No
                 drv.bg_lost = "（这条是自动附上的，用户看不到）" + subsessions.bg_lost_text(lost)
                 tab.lost_bg = []
                 print(f"会话 {tab.sid} 发话时换了号，{len(lost)} 个后台任务跟着旧 CLI 没了，附进这一句告诉 Claude", flush=True)
-            drv.send(text, images, extra, marks)
+            if fresh:
+                sendcheck.arm(drv, first_check, text, images, extra, nonce)
+            drv.send(text, images, extra, marks, **({"nonce": nonce} if nonce else {}))
             tab.unsent = None   # 网页发的话由 speak_later 接着记下编号，查看器替人发的话没有编号
             tab.manual_pick = False   # 用户点的号只管这一句，之后照规矩挑（next_pick）
         finally:
             if fresh:
                 tab.prep = None
+                notify_live(tab)
 
 
 async def apply_ctx_edit(tab: Tab):
@@ -1007,7 +1182,7 @@ async def apply_ctx_edit(tab: Tab):
 
 
 async def speak(tab: Tab, me: Who, text: str, images: list[dict] | None = None, extra: list[str] | None = None,
-                switch: bool = True, watch: str | None = "other", ctx: dict | None = None):
+                switch: bool | str = True, watch: str | None = "other", ctx: dict | None = None):
     """以 me 的名义往会话里发一句话，等交给 CLI 再返回（额度恢复后自动继续走这里，它要当场知道发没发出去）。
     发不出去抛 HTTPException，说明是写给人看的。switch 见 hand_over。
     watch：交给 CLI 以后还要核对它真的进了记录（say_watch，见下面），是哪一种话（SAY_WHAT 的键）；ctx 是没送到时报回去要用的。
@@ -1145,7 +1320,8 @@ async def say_again(key: str, rec: dict, tab: Tab, name: str) -> bool:
     try:
         if users.MULTI and not by:
             raise HTTPException(403, "这个会话没有主人，替不了谁发话")
-        await speak(tab, me, rec["text"], switch=bool(rec["ctx"].get("switch", True)), watch=None)
+        sw = rec["ctx"].get("switch", True)   # 传话加了 --force 记的是 "force"，重发时照样能换号（hand_over）
+        await speak(tab, me, rec["text"], switch="force" if sw == "force" else bool(sw), watch=None)
     except HTTPException as e:
         rec["tries"] += 1
         rec["why"] = f"重发时发不出去：{e.detail}"
@@ -1480,7 +1656,7 @@ def switch_text(lost: list[str]) -> str:
 
 
 async def switch_tick():
-    """后台循环每圈调：被预测拦截拦着（或上游报了限额）、这一轮已经停下的网页对话，会话归属的用户没关自动切号、又不是分身的（may_switch），
+    """后台循环每圈调：被预测拦截拦着（或上游报了限额）、这一轮已经停下的网页对话，不挂在别的会话下面的（may_switch：顶层会话一律换），
     挑一个这句提示过得去的号（switch_target），记成这个会话的号、收掉旧号的 CLI，再替会话归属的用户发 SWITCH_TEXT（用新号续接）。
     一次拦下只试一回（Driver.switch_tried）：挑不出号就照旧拦着，等用户自己发话或者额度恢复后自动继续。无主会话没有人可以替他说话，不切。"""
     for tab in list(tabs.values()):
@@ -1489,44 +1665,28 @@ async def switch_tick():
             continue
         # 只有额度类的拦下才切号：别的原因（预测出错、回了没有单价的模型，block_kind 是 other）换号解决不了，
         # 切过去照样拦、再切回来，每一圈都真发一次请求
-        if d.block_kind not in QUOTA_KINDS:
+        if d.block_kind not in SWITCH_KINDS:   # 号用不了（account）也切：认证失败、欠费、连不上，留在原号上永远发不出去
             continue
         # 按估计拦下的先复核（recheck_tick），确认真用完了（used_up）才切：误拦了还换号是最贵的错法（整段重写上下文）。
         # 分身组里的由 group_tick 统一切（group_event 已经记了 switch_tried）
-        if d.recheck is not None or (d.block_kind in QUOTA_KINDS and not d.used_up):
+        if d.recheck is not None or (d.block_kind in SWITCH_KINDS and not d.used_up):
             continue
         # 还有后台任务在跑就先不切（见 bg_lost 上面的说明），也不记 switch_tried：跑完那一轮被拦下以后这里接着看
         if d.waiting_bg():
             continue
-        until = getattr(d, "wait_reset", None)
-        if until and until < (d.blocked_at or 0):
-            until = d.wait_reset = None   # 上一次拦下时等过的（那时的原号早重置了），这一次重新看等不等
-        if until and time.time() < until + WAIT_SLACK:
-            continue   # 等重置：原号窗口重置以前不切号，到点再看（见下面和 wait_reset）
         d.switch_tried = True
         owner = users.owner_of(tab.sid)
         if users.MULTI and not owner:
             continue
         me = Who(owner, owner in users.ADMINS) if users.MULTI else users.MASTER
-        if not may_switch(me, tab.sid) or users.use_why(me, tab.sid):
+        if not may_switch(tab.sid) or users.use_why(me, tab.sid):
             continue
-        if until:   # 等到原号重置了：原号过得去就在原号上接着干（缓存还热着，一分不多花），过不去再照常切号
-            d.wait_reset = None
-            if not await asyncio.to_thread(limit_block, tab.session.path, owner, tab.account, run_model(tab.account, tab.model),
-                                           len(SWITCH_TEXT.encode()), 0, tab.call_accounts()):
-                print(f"会话 {tab.sid} 等到 {tab.account} 重置了，在原号上接着干", flush=True)
-                asyncio.create_task(switch_go(tab, me, tab.account))
-                continue
         # paid_ok 要算余额，写在 lambda 里才在线程里算（见 hand_over 里同样的一处）
         to = await asyncio.to_thread(lambda: switch_target(
             me, users.paid_ok(me, tab.sid), "private" if isolation.for_sid(tab.sid) else None,
-            tab.account, tab.session.path, owner, tab.model, len(SWITCH_TEXT.encode()), 0, tab.call_accounts()))
+            tab.account, tab.session.path, owner, tab_model(tab), len(SWITCH_TEXT.encode()), 0, tab.call_accounts()))
         if not to:
             print(f"会话 {tab.sid}（{tab.account}）被拦下，没有别的号过得去，不自动切号", flush=True)
-            continue
-        if not until and (w := await asyncio.to_thread(lambda: wait_reset(tab, me, users.paid_ok(me, tab.sid), to))):
-            d.switch_tried, d.wait_reset = False, w   # 先不切，到点由上面那段接着看
-            print(f"会话 {tab.sid}（{tab.account}）被拦下，原号 {datetime.fromtimestamp(w):%H:%M} 重置、缓存撑得到那时，先等它，不切到 {to}", flush=True)
             continue
         old = tab.account
         lost = bg_lost(d)   # 挂满 BG_MAX_SECS 不再等的，收掉 CLI 时跟着没了
@@ -1545,6 +1705,97 @@ async def switch_go(tab: Tab, me: Who, old: str, text: str = SWITCH_TEXT):
     except Exception as e:
         why = e.detail if isinstance(e, HTTPException) else f"{type(e).__name__}: {e}"
         print(f"会话 {tab.sid} 切到 {tab.account} 以后接着干的提示没发出去：{why}", flush=True)
+
+
+class RewriteBody(BaseModel):
+    ok: bool
+
+
+@router.post("/api/tabs/{tid}/rewrite", dependencies=[Depends(full_only)])
+async def answer_rewrite(tid: str, body: RewriteBody, me: Who = Depends(who)):
+    """aws 会话整段重写的确认（除开新会话外，整段重写先经用户确认）：quickproxy 要整段重写时先停下、
+    回「〔整段重写待确认 …〕」，chat.Driver 记在 rewrite_ask。点确定就给这个号的 quickproxy 一次许可（aws_quota.allow_rewrite），
+    再替用户发一句接着干的提示（同自动切号的 SWITCH_TEXT）；点取消就清掉，停在那里不发。"""
+    from accounts import aws_quota
+    tab = used_tab(tid, me)
+    d = tab.driver
+    ask = getattr(d, "rewrite_ask", None) if d else None
+    if not ask:
+        raise HTTPException(409, "这个会话现在没有等确认的整段重写")
+    d.rewrite_ask = None
+    if body.ok:
+        try:
+            await asyncio.to_thread(aws_quota.allow_rewrite, ask["account"], ask["id"])
+        except RuntimeError as e:
+            d.rewrite_ask = ask
+            raise HTTPException(502, str(e))
+        print(f"会话 {tab.sid}：{me.name or CALL} 确认了整段重写（{ask['account']}，约 {ask['kb']} KB），接着发", flush=True)
+        await speak(tab, me, SWITCH_TEXT)
+    else:
+        print(f"会话 {tab.sid}：{me.name or CALL} 没同意整段重写（{ask['account']}），停着不发", flush=True)
+    return tab.brief()
+
+
+class AwsRewriteBody(BaseModel):
+    on: bool
+
+
+@router.post("/api/settings/aws-rewrite")
+def set_aws_rewrite(body: AwsRewriteBody, me: Who = Depends(who)):
+    """「aws 会话整段重写前先确认」开关（users.aws_rewrite_ask）：登录的人一选就存下来，各设备一样。"""
+    users.set_aws_rewrite_ask(me, body.on)
+    return {"awsRewriteAsk": users.aws_rewrite_ask(me)}
+
+
+def rewrite_owner(sid: str) -> Who | None:
+    """替谁确认整段重写：会话归属的用户；多用户实例里的无主会话没有人可以替他说话，是 None。"""
+    owner = users.owner_of(sid)
+    if users.MULTI and not owner:
+        return None
+    return Who(owner, owner in users.ADMINS) if users.MULTI else users.MASTER
+
+
+def rewrite_auto(d) -> bool:
+    """chat.Driver 认出 aws 会话要整段重写、等确认时问（Driver.on_rewrite_ask，server 登记）：会话归属的用户关了「整段重写前先确认」
+    （users.aws_rewrite_ask），就不弹框，由 rewrite_tick 替他点确定。无归属会话照旧问。"""
+    me = rewrite_owner(d.session_id)
+    return bool(me) and not users.aws_rewrite_ask(me)
+
+
+async def rewrite_tick():
+    """后台循环每圈调：aws 会话要整段重写、标了 auto（会话归属的用户关了先确认）、这一轮已经停下的，替他做点确定那一套（answer_rewrite）：
+    给这个号的 quickproxy 一次许可，再替他发 SWITCH_TEXT 接着干。许可没送到就清掉 auto、带上原因（autoFail），网页照旧弹框问。"""
+    from accounts import aws_quota
+    for tab in list(tabs.values()):
+        d = tab.driver
+        ask = getattr(d, "rewrite_ask", None) if d else None
+        if not (ask and ask.get("auto")) or d.running:
+            continue
+        me = rewrite_owner(tab.sid)
+        if not me:   # 标 auto 以后会话归属变了、没主了：照旧问
+            d.rewrite_ask = {**ask, "auto": False}
+            continue
+        d.rewrite_ask = None
+        try:
+            await asyncio.to_thread(aws_quota.allow_rewrite, ask["account"], ask["id"])
+        except RuntimeError as e:
+            d.rewrite_ask = {**ask, "auto": False, "autoFail": str(e)}
+            print(f"会话 {tab.sid}：替 {me.name or CALL} 确认整段重写没成，改成弹框问：{e}", flush=True)
+            continue
+        asyncio.create_task(rewrite_go(tab, me, ask))
+
+
+async def rewrite_go(tab: Tab, me: Who, ask: dict):
+    """rewrite_tick 给了许可以后替用户发接着干的提示（同 answer_rewrite 点确定）。没发出去就退回成弹框问，框里写明原因
+    （许可 15 分钟内有效，用户点确定会再给一次）。"""
+    try:
+        await speak(tab, me, SWITCH_TEXT)
+        print(f"会话 {tab.sid}：{me.name or CALL} 设了不用确认，替他确认了整段重写（{ask['account']}，约 {ask['kb']} KB），接着发", flush=True)
+    except Exception as e:
+        why = e.detail if isinstance(e, HTTPException) else f"{type(e).__name__}: {e}"
+        print(f"会话 {tab.sid}：替 {me.name or CALL} 确认了整段重写，接着干的提示没发出去，改成弹框问：{why}", flush=True)
+        if tab.driver:
+            tab.driver.rewrite_ask = {**ask, "auto": False, "autoFail": f"接着干的提示没发出去：{why}"}
 
 
 class StageBody(BaseModel):
@@ -1614,7 +1865,7 @@ async def interrupt(tid: str, force: bool = False, me: Who = Depends(who)):
             break
         await asyncio.sleep(0.05)
     publish(tab)
-    return {"ok": True, "noop": not busy, "running": bool(tab.prep or d.running), "results": d.results}
+    return {"ok": True, "noop": not busy, "running": bool(tab.prep or d.running), "results": d.results, "live": tab.live.read(tab)}
 
 
 async def force_stop(tab: Tab) -> dict:
@@ -1624,7 +1875,7 @@ async def force_stop(tab: Tab) -> dict:
     d, tab.prep = tab.driver, None
     if not (d and d.alive):
         publish(tab)
-        return {"ok": True, "noop": True, "running": False}
+        return {"ok": True, "noop": True, "running": False, "live": tab.live.read(tab)}
     ran, bg = d.running, len(d.tasks)
     await d.kill()
     print(f"会话 {tab.sid}（{d.account}）强制打断：结束了 CLI，当时{'在' if ran else '没在'}干活，{bg} 个后台任务", flush=True)
@@ -1633,7 +1884,11 @@ async def force_stop(tab: Tab) -> dict:
         after_turn(d)
     tab.drop_driver(keep_wakes=True)
     publish(tab)
-    return {"ok": True, "killed": True, "bg": bg, "running": False, "results": 0}
+    return {"ok": True, "killed": True, "bg": bg, "running": False, "results": 0, "live": tab.live.read(tab)}
+
+
+from convo import priority_input
+router.include_router(priority_input.router)
 
 
 class Birth:
@@ -1655,6 +1910,7 @@ class Birth:
         self.driver: runtime.Driver | None = None
         self.error, self.last, self.born = "", None, None   # 没建成的原因、那时停在哪一步；建成后的正式标签页快照
         self.switched: dict | None = None   # 第一句话被预测拦截拦下、自动切了号（同 Tab.switched）
+        self.live_version, self.live_key = 0, None
         self.todos_born = False   # 已经在待办上记了从它开出（body.todos），没建成要撤掉
         self.todo_groups: list[str] = []   # 那几条待办的分组名：写出记录时当标签打上
         self.done_at: float | None = None
@@ -1677,7 +1933,11 @@ class Birth:
         return {"kind": "checking", "age": round(time.monotonic() - self.t0, 1)}
 
     def message(self) -> dict:
-        return {"id": self.id, "birth": True, "running": not (self.born or self.error), "phase": self.status(),
+        key = self.key()
+        if key != self.live_key:
+            self.live_version += 1
+            self.live_key = key
+        return {"id": self.id, "birth": True, "birthVersion": self.live_version, "running": not (self.born or self.error), "phase": self.status(),
                 "error": self.error, "last": self.last, "born": self.born, "switched": self.switched}
 
     def key(self) -> str:
@@ -1705,16 +1965,21 @@ class Birth:
             nbytes, images = len(body.text.encode()), len(body.images or [])
             self.marks.append(("quota_start", time.time()))
             why = await asyncio.to_thread(limit_block, self.ctx_path, me.name, self.account, self.model, nbytes, images)
+            if not why and not self.inherit_from:
+                # 热会话名额（accounts/hot_slots.py）：这个号上占不到名额的话，下面拉起 CLI 之前那道闸门一定拦下；在这里先看，
+                # 照被额度拦下一样自动切号。分身、子会话照旧不换号，由那道闸门拦下、报回父会话
+                why = await asyncio.to_thread(hot_slots.check, self.sid, self.account, me.name)
             self.marks.append(("quota_end", time.time()))
             if why:
-                # 分身开出来时也不换号（同 may_switch）：换了号，分叉过来的整段上下文要在新号上重写；没建成照旧报回父会话，附上额度用完的说明
-                to = not self.fork_from and users.auto_switch(me) and await asyncio.to_thread(lambda: switch_target(   # paid_ok 在线程里算，见 hand_over
+                # 分身、子会话开出来时也不换号（同 may_switch）：分身换了号，分叉过来的整段上下文要在新号上重写；
+                # 从头开的子会话虽然还没有缓存，也一律不自动换号，没建成报回父会话（附上额度用完的说明），由父会话另挑号再开
+                to = not self.inherit_from and await asyncio.to_thread(lambda: switch_target(   # paid_ok 在线程里算，见 hand_over
                     me, users.paid_ok(me), body.environment, self.account, None, me.name, body.model, nbytes, images))
                 if not to:
                     self.limited = True
                     return self.fail(why)
                 self.switched = {"from": self.account, "to": to, "n": next(switched_n), "t": time.time()}
-                self.account, self.model = to, run_model(to, body.model)
+                self.account, self.model = to, launch_model(to, isolation.select(me.name, body.environment), self.model)
                 self.marks.append(("switch_end", time.time()))
             # 先记主人和可见范围再起 CLI；它整份重写用户表，放到线程里等它写完（存不下来照旧抛错、建会话失败）
             await asyncio.to_thread(users.claim, self.sid, me, body.visible)
@@ -1726,6 +1991,7 @@ class Birth:
                     return self.fail(f"工作设备保存失败：{e}")
             if self.inherit_from:   # 子会话照搬父会话的卡（资料、钩子还在父会话那份目录里）
                 await asyncio.to_thread(personas.inherit, self.sid, self.inherit_from)
+                await asyncio.to_thread(memory.inherit, self.sid, self.inherit_from)   # 记忆快照也照搬，提示词才一字不差
             else:
                 try:   # 拼系统提示词时读它（chat.session_prompt），补充资料这时写到 Claude 那边
                     await asyncio.to_thread(personas.remember, self.sid, self.card, personas.folder(self.sid))
@@ -1739,6 +2005,11 @@ class Birth:
                     return self.fail(f"没能记下这个会话是从哪几条待办开出的：{e}")
             if self.stopped:
                 return
+            # 热会话名额（accounts/hot_slots.py）：新会话、分身、子会话的第一句也要占一个名额。CLI 钩子那道闸门（accounts.routes.quota_guard）
+            # 靠标签页认会话，第一句交出去时标签页还没建（found 才建），走不到钩子那道，所以在拉起 CLI 之前先过：
+            # 满了就不拉起，原因照新建失败报给用户，子会话报回父会话（finally 里 turn_ended）
+            if why := await asyncio.to_thread(hot_slots.gate, self.sid, self.account, users.owner_of(self.sid) or me.name, None):
+                return self.fail(why)
             env = isolation.for_sid(self.sid)
             d = self.driver = new_driver(self.sid, str(self.cwd), resume=False, account=self.account,
                                          mode=run_mode(self.account, self.mode), model=launch_model(self.account, env, self.model),
@@ -1749,8 +2020,10 @@ class Birth:
                 from dataclasses import replace
                 d.options = replace(d.options, resume=self.fork_from, fork_session=True, session_id=self.sid,
                                     resume_session_at=self.fork_at)
+            if nonce := getattr(body, 'nonce', None):   # 首句交出去之前记下：重启后核对得出「会话可能已经建出来」，不让前端再建一个
+                sendlog.handing(self.sid, [nonce], sendlog.message_uuid(nonce), who=me.name, birth=True)
             self.sent_at = time.time()
-            d.send(body.text, body.images, marks=self.marks)
+            d.send(body.text, body.images, marks=self.marks, **({'nonce': body.nonce} if getattr(body, 'nonce', None) else {}))
             for _ in range(300):   # 最多等 30 秒：启动 CLI 加上写下第一句话
                 if self.stopped:
                     return
@@ -1783,12 +2056,18 @@ class Birth:
         tab = open_tab(path)
         remember_account(tab, self.account)
         remember_tags(tab.id, body.tags + self.todo_groups)   # 从待办页开出的，连同那几条的分组名（todos.born）
-        tab.model = body.model
+        tab.model = d.model or launch_model(self.account, isolation.for_sid(tab.sid), body.model)
         # 选的权限模式一建好就存下来（和换模式一样），释放、重启后照原样恢复。
         # 会话已经建出来了，存不下来不能当成建失败（前端会再建一个），写进这个标签页的出错原因里
         warn = ""
         try:
             await remember_mode(tab, self.mode)
+            # 选的模型（新建会话页选的、ccsub --model 点名的、分身和子会话跟着父会话的）也一建好就存进 session_models.json：
+            # 以前只记在内存里，标签页释放、实例重启以后再续接（换号、空闲后再发话）就退回号的默认模型
+            # （否则指定了模型的子会话在额度恢复续跑时会退回账号默认模型）。
+            # 时刻记成 CLI 起来的时候：第一句就是 /model 的照样压过它，存完从头按时间再比一遍（同下面的思考强度）
+            tab.model_seen = (None, 0)
+            await saved(remember_model(tab, {"model": tab.model, "t": d.since}), "模型")
             # CLI 已经带着 --effort 起来了，选的这档当场就用上。第一句就是 /effort 的话，open_tab 里已经看过了，
             # 存完从头按时间再比一遍（它比 CLI 起来晚，照样压过新建时选的）
             if body.effort:
@@ -1799,6 +2078,10 @@ class Birth:
         with contextlib.suppress(OSError, TimeoutError):   # 网页新建的会话，从第一次调用起就记账号
             await asyncio.to_thread(api_calls.start, tab.session.path, self.account, True)
         tab.driver = d   # 刚才开会话用的就是这个驱动，直接交给这个标签接着用
+        if nonce := getattr(body, 'nonce', None):
+            tab.live.accept(nonce, [body.text], len(body.images or []), tab.session)
+            with tab.session.lock:
+                tab.live.records(tab.session)
         asyncio.create_task(mark_as_cli(tab.session.path, d))
         brief = tab.brief()
         if warn:
@@ -1821,6 +2104,9 @@ def publish_birth(b: Birth):
     data = json.dumps(b.message(), ensure_ascii=False)
     for queue in subs[b.id]:
         send(queue, data)
+
+
+hooks.publish_birth = publish_birth
 
 
 @router.post("/api/sessions", dependencies=[Depends(full_only)])
@@ -1852,7 +2138,7 @@ async def new_session(body: NewSession, me: Who = Depends(who)):
         raise HTTPException(409, NO_ACCOUNT)
     private_call(isolation.check_account, env, account)
     await asyncio.to_thread(check_paid, me, None, account)
-    model = run_model(account, body.model)   # 选的模型和号不是一家的，这个号上按它自己的默认模型（见 run_model）
+    model = launch_model(account, env, body.model)   # 出生时定下明确模型，默认只初始化这一次
     # 没有单价的模型不许用（rates.unpriced）；中转站的模型按号的单价查（Gemini 只在号的配置里有价，单价表里没有）
     if why := rates.unpriced(rates.billing_model(model, account)):
         raise HTTPException(400, why)
@@ -1870,9 +2156,14 @@ async def new_session(body: NewSession, me: Who = Depends(who)):
         await asyncio.to_thread(users.remember_fresh_tab, me, body.environment, body.cwd.strip() or "~", body.tags)
         if body.persona is not None and body.rememberPersona:
             persona_call(personas.set_default, me.name, card and card["id"])
+    # 同一个首句编号只建一个会话：入口超时后同编号再来，交回原来那个；已经封存的编号不再建（convo/delivery.py）
+    if (hit := sendlog.born.get(body.nonce or '')) and hit[0] == me.name:
+        return hit[1].message()
+    sendlog.refuse_sealed(body.nonce)
     b = Birth(me, body, cwd, account, model, mode, card, work)
     b.marks = [("say", said), ("prepared", time.time())]
     births[b.id] = b
+    sendlog.remember_birth(body.nonce, me.name, b)
     asyncio.create_task(b.run())
     b.pushed = b.key()   # 回复里已经带着这一刻的状态
     return b.message()
@@ -1934,6 +2225,10 @@ async def set_effort(tid: str, body: EffortBody, me: Who = Depends(who)):
 
 class AccountBody(BaseModel):
     account: str
+    nativeConfirm: bool = False   # 从 Claude、GPT 切进反重力会话：用户在网页上确认过要把前面的对话整理成文字带过去（acp_viewer.switch_in）
+    nativeState: str | None = None   # 原生跨号预览对应的源选择，拒绝迟到的确认
+    nativeModel: str | None = None   # 在目标账号模型表里明确选定，和换号一起提交
+    nativeEffort: str | None = None
 
 
 @router.post("/api/tabs/{tid}/account", dependencies=[Depends(full_only)])
@@ -1950,7 +2245,7 @@ async def set_account(tid: str, body: AccountBody, me: Who = Depends(who)):
     if (d := tab.driver) and d.running:
         raise HTTPException(409, "Claude 正在运行，请在本轮结束后切换账号")
     old = tab.account
-    remember_account(tab, body.account)
+    selection_saved = remember_account(tab, body.account)
     tab.manual_pick, tab.next_account = True, None   # 用户自己点的号：下一句就用它，不再替他挑（发过话就清掉，见 hand_over）
     lost, dropped = [], False
     if d and getattr(d, "entry_account", d.account) != body.account:
@@ -1965,6 +2260,7 @@ async def set_account(tid: str, body: AccountBody, me: Who = Depends(who)):
         cli = ("当时没连着 CLI" if not dropped else f"收掉了旧号的 CLI，{len(lost)} 个后台任务跟着没了" if lost
                else "收掉了旧号的 CLI，没有在跑的后台任务")
         print(f"会话 {tab.sid}：{me.name or CALL} 手动换号 {old} → {body.account}，{cli}", flush=True)
+    await saved(selection_saved, "账号和模型")
     return tab.brief()
 
 
@@ -2151,6 +2447,17 @@ async def spend_map(tid: str, me: Who = Depends(who)):
     return out
 
 
+@router.get("/api/tabs/{tid}/upstream-usage")
+async def upstream_usage(tid: str, me: Who = Depends(who)):
+    """Amazon Quick 号每条回复的真实上游用量（quick_usage.py）：报给 Claude Code 的那份、上游每一步的明细和加总。
+    别的号没有这份记录，replies 就是空的；取不到的原因在 notes 里"""
+    tab = seen_tab(tid, me)
+    try:
+        return await asyncio.to_thread(quick_usage.for_session, tab.session.path.stem)
+    except Exception as e:
+        raise HTTPException(500, f"真实用量没取到：{e}")
+
+
 def spend_runs(sid: str) -> list[dict]:
     """底部花费按钮、标题前的数（spend_fields）连同从这个会话派出去的工作流任务（ccrun、ccagent、包装 SDK 经查看器的对外接口发的），
     花费环形图只拆这个会话自己的调用，多出来的就是这些任务（至少说明多出来的来自哪里）。通用的，不认是哪种任务。
@@ -2177,6 +2484,7 @@ async def set_model(tid: str, body: ModelBody, me: Who = Depends(who)):
     tab = used_tab(tid, me)
     if why := model_refused(tab.account, body.model):
         raise HTTPException(400, why)
+    body.model = launch_model(tab.account, isolation.for_sid(tab.sid), body.model)
     await asyncio.to_thread(check_paid, me, tab.sid, tab.account)   # 要把 CLI 连起来才能换；要算余额，不在事件循环里算
     d = await tab.live_driver()
     try:
@@ -2197,11 +2505,11 @@ def model_refused(account: str, model: str | None) -> str:
     if model and account in RELAY:
         if model not in api_models(account):
             return f"{account} 只接入了 {'、'.join(api_models(account))}"
-    elif model and model_family(model) != account_family(account):
+    elif model and not run_model(account, model):
         kind = MODEL_NAMES.get(account_family(account), account_family(account))
         other = MODEL_NAMES.get(model_family(model), model_family(model))
         return f"{account} 是 {kind} 账号，不支持 {model}；如需使用，请先切换到 {other} 账号"
-    return rates.unpriced(rates.billing_model(model, account))   # 没有单价的模型不许用；中转站按号的单价查
+    return rates.unpriced(rates.billing_model(launch_model(account, None, model), account))   # 不以空模型或最贵档兜底
 
 
 MODEL_SWITCH_WAIT = 20   # ccmodel set 最多等 CLI 确认切换这么多秒（等不到就先回话，切换照样在事件循环里做完）
@@ -2227,18 +2535,15 @@ def model_cmd(req: dict, user: str, sid: str) -> str:
     tab = next((t for t in list(tabs.values()) if t.sid == sid), None)
     if not tab:
         raise personas.Bad("查看器这会儿找不到这个会话的标签页，过一会儿再试")
+    if "effort" in req:
+        return effort_cmd(tab, str(req.get("effort") or "").strip())
     if "set" not in req:
         d = tab.driver if tab.driver and tab.driver.alive else None
-        run = (d.model if d else None) or launch_model(tab.account, isolation.for_sid(tab.sid), tab.model)
+        run = tab_model(tab)
         lines = [f"现在用的模型：{run or '号的默认模型'}（号 {tab.account}）"]
-        if not tab.model:
-            lines.append("没换过，用的是这个号的默认模型")
-        elif run_model(tab.account, tab.model):
-            lines.append("这是这个会话换过的模型（网页上选的、对话里 /model 或 ccmodel 换的），以后换号、续接都沿用它")
-        else:
-            lines.append(f"换过的是 {tab.model}，和这个号不是一家，这个号上按它的默认模型跑；换回那一家的号还是用 {tab.model}")
-        return "\n".join(lines + [model_choices(tab.account)]) + "\n"
-    want = str(req.get("set") or "").strip()
+        lines.append("这是本会话确定的模型；续接沿用，换号不支持时同步更新，不恢复隐藏的旧选择")
+        return "\n".join(lines + [model_choices(tab.account), effort_line(tab)]) + "\n"
+    want = relay_model(tab.account, str(req.get("set") or "").strip())   # 不带 [1m] 的 Quick 模型名也认（instance.relay_model）
     try:
         why = model_refused(tab.account, want) if want else "要写换成哪个模型"
     except Exception as e:
@@ -2254,11 +2559,15 @@ def model_cmd(req: dict, user: str, sid: str) -> str:
         return f"已经交给 Claude Code 换成 {want}，它还没确认，多半要等这条命令结束后才换过去；换好以后换号、续接都沿用它\n"
     except HTTPException as e:
         raise personas.Bad(e.detail) from None
-    return f"已换成 {want}（号 {tab.account}），从下一次请求起生效；以后换号、续接、查看器重启后续上都沿用它\n"
+    # aws 会话（Amazon Quick）的上游会话按模型分开（quickproxy 的 requestKey 带着模型），换了模型就要整段重写：写明，让会话里的 AI 告诉用户
+    note = ("\n这是 aws 会话（Amazon Quick）：上游会话按模型分开，换了模型以后，下一次请求要把整段上下文重新写进新的上游会话，要等一阵"
+            if account_family(tab.account) == "awsquick" else "")
+    return f"已换成 {want}（号 {tab.account}），从下一次请求起生效；续接和重启沿用，换号不支持时同步更新会话模型{note}\n"
 
 
 async def model_switch(tab: Tab, model: str):
     """ccmodel set 交回事件循环做的那一段：CLI 连着就当场切换，再记下来（同 set_model）。"""
+    model = launch_model(tab.account, isolation.for_sid(tab.sid), model)
     d = tab.driver if tab.driver and tab.driver.alive else None
     if d:
         try:
@@ -2270,7 +2579,55 @@ async def model_switch(tab: Tab, model: str):
     print(f"会话 {tab.sid}：会话里的 ccmodel 把模型换成 {model}（{tab.account}）", flush=True)
 
 
-MAX_UPLOAD = 50 << 20    # 单个文件的上限（50MB）：公网入口 cloud 的 nginx 只收 50MB 以内的请求（client_max_body_size 50m），再大从公网传不上来
+def effort_line(tab: Tab) -> str:
+    """ccmodel 里写的「现在的思考强度」：定过的照存下的那档（续接时 --effort 带它），说清用上了没有（同 chat_state 的 effortPending）；
+    没定过的按 Claude Code 自己的设置，连着的 CLI 起来时带的是哪档就写哪档。"""
+    d = tab.driver if tab.driver and tab.driver.alive else None
+    rec = efforts.get(tab.id)
+    if not rec:
+        run = getattr(d, "effort", None) if d else launch_effort(None, tab.account, isolation.for_sid(tab.sid), tab.model)
+        return f"思考强度：没定过，按 Claude Code 的设置跑{f'（{run}）' if run else ''}"
+    used = (getattr(tab.session, "info", None) or {}).get("usedEffort")
+    pending = rec.get("on") is None or (used and used != rec["effort"])
+    return f"思考强度：{rec['effort']}" + ("（刚换的，还没用上：这一轮结束后才执行，从下一轮起按它跑）" if pending else "")
+
+
+def effort_cmd(tab: Tab, want: str) -> str:
+    """ccmodel effort [档]（人设卡接口的线程里）：看、换发命令的这个会话的思考强度。换法同网页上的思考强度选单（set_effort），
+    交回事件循环做（effort_switch）。「不指定、回到 CLI 自己的设置」那一档不给：网页上那样选要收掉 CLI 另起，
+    而这条命令就是从连着的 CLI 里发出来的，收掉就把发命令的这一轮掐断了。"""
+    from convo import personas
+    if not want:
+        return effort_line(tab) + "\n"
+    if want not in EFFORTS:
+        raise personas.Bad(f"没有「{want}」这一档，能选的是：{'、'.join(EFFORTS)}")
+    if not runtime.sub_loop:
+        raise personas.Bad("查看器还没准备好，暂时不能换思考强度，过一会儿再试")
+    fut = asyncio.run_coroutine_threadsafe(effort_switch(tab, want), runtime.sub_loop)
+    try:
+        sent = fut.result(MODEL_SWITCH_WAIT)
+    except TimeoutError:   # 不撤：存盘慢，存好以后照样发 /effort
+        return f"思考强度已经交给查看器换成 {want}，还没存好；存好以后这一轮结束时执行，以后换号、续接都沿用它\n"
+    except HTTPException as e:
+        raise personas.Bad(e.detail) from None
+    when = "这一轮结束后才执行，从下一轮起生效" if sent else "下次发话时带着它起来"
+    return f"思考强度定成 {want}（号 {tab.account}）：{when}；以后换号、续接、查看器重启后续上都沿用它\n"
+
+
+async def effort_switch(tab: Tab, effort: str) -> bool:
+    """ccmodel effort <档> 交回事件循环做的那一段，同 set_effort：先记下来（还没用上，on 是 None），CLI 连着就记进驱动、替它发一句 /effort。
+    命令是从正在回复的这一轮里发出来的，/effort 排到这一轮结束才执行（set_effort 注释里实测过，不会当成插话交给 Claude）；
+    CLI 执行了，sync_effort 从记录里认出来，标成用上了。返回发没发 /effort（没连着的下次带着 --effort 起来）。"""
+    await saved(remember_effort(tab, {"effort": effort, "t": time.time(), "on": None}), "思考强度")
+    d = tab.driver if tab.driver and tab.driver.alive else None
+    if d:
+        d.effort_to(effort)   # CLI 要是没等到执行这句就没了，自己续接时也带上新的这档
+        d.send(f"/effort {effort}")
+    print(f"会话 {tab.sid}：会话里的 ccmodel 把思考强度换成 {effort}（{tab.account}）", flush=True)
+    return bool(d)
+
+
+MAX_UPLOAD = 500 << 20    # 单个文件的上限（500MB；反向代理的 client_max_body_size 需同步放宽）
 NAME_BYTES = 150         # 文件名留多长（按 UTF-8 字节，前面还要加时间）
 
 
@@ -2335,6 +2692,27 @@ async def upload(tid: str, name: str, request: Request, me: Who = Depends(who)):
         raise HTTPException(400, f"「{name}」仅收到 {size_text(got)}，应为 {size_text(size)}（已收到的部分保留在 {p}）")
     # 回解析过软链接的真路径：和发话时告诉 Claude 的（upload_note）是同一个写法
     return {"path": str(await asyncio.to_thread(p.resolve)), "name": p.name, "size": got}
+
+
+MAX_CONVERT = 40 << 20   # 手机直出的原图十几 MB 封顶，留足余量
+
+
+@router.post("/api/img/jpeg")
+async def img_to_jpeg(request: Request, name: str = "", me: Who = Depends(who)):
+    """输入框贴的图浏览器自己画不出来时（手机相机直出的 HEIC / HEIF，Claude 也不收）交到这里转成 JPEG（长边 2000、不带 EXIF），
+    前端拿回去当普通图片附上（js/chat.js 的 addImages）。只转码、不落盘"""
+    if int(request.headers.get("content-length") or 0) > MAX_CONVERT:
+        raise HTTPException(413, f"「{name or '图片'}」超过 {MAX_CONVERT >> 20} MB")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_CONVERT:
+            raise HTTPException(413, f"「{name or '图片'}」超过 {MAX_CONVERT >> 20} MB")
+    try:
+        out = await asyncio.to_thread(imgconv.to_jpeg, bytes(data))
+    except imgconv.Bad as e:
+        raise HTTPException(400, str(e))   # 前端自己在前面写是哪张图
+    return Response(out, media_type="image/jpeg")
 
 
 def upload_note(tab, files: list[str]) -> str:

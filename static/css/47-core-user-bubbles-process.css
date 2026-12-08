@@ -63,6 +63,27 @@
 /* 发出前那颗半透明的「发送中」气泡（index.html 里 .row.sending）顶上那行「称呼 · 发送中…」也藏起来：发出后的气泡平时不写这一行，
    不藏的话记录一到就少一行、气泡跳一下 */
 .row.sending > .bubble.me > small { display: none; }
+/* 发送中的气泡出了岔子（没发出、服务器没收到、送达待确认、等号、点开了可取消）：状态和按钮写在气泡里（index.html 的 .send-fix、send-fix.js），
+   气泡不再半透明，一眼看得出要处理。按钮按手指大小留够，手机上直接点；字色只分出错、要留意、正常三种 */
+.row.sending > .bubble.me.send-alert { opacity: 1; }
+/* 还在排队、点一下能露出「取消发送」的气泡（send-fix.js 的 sendTappable） */
+.row.sending > .bubble.me.send-tap { cursor: pointer; }
+.send-fix { display: flex; flex-direction: column; gap: .45em; margin-bottom: .5em; font-size: .85em; line-height: 1.45; overflow-wrap: anywhere; }
+.send-fix.t-bad { color: var(--err); }
+.send-fix.t-warn { color: var(--warn-y); }
+.send-fix.t-ok { color: var(--ok); }
+.send-fix.t-wait, .send-fix.t-mute { color: var(--muted); }
+.send-fix-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.send-fix-btn { min-height: 34px; padding: 5px 12px; margin: 0; border-radius: 999px; font-size: 13px; line-height: 1.2;
+                background: var(--panel); border: 1px solid var(--line); color: var(--text); touch-action: manipulation; }
+.send-fix-btn.main { background: var(--me-strong); border-color: var(--me-strong); color: #fff; }
+.send-fix-btn.warn { border-color: var(--err); color: var(--err); }
+.send-fix-btn:disabled { opacity: .5; }
+@media (pointer: coarse) { .send-fix-btn { min-height: 40px; padding: 8px 14px; font-size: 14px; } }
+/* 出现、消失、换内容（核对中 → 没收到）都淡入淡出 */
+.send-fix-enter-active, .send-fix-leave-active { transition: opacity .18s ease, transform .18s ease; }
+.send-fix-enter-from, .send-fix-leave-to { opacity: 0; transform: translateY(-3px); }
+@media (prefers-reduced-motion: reduce) { .send-fix-enter-active, .send-fix-leave-active { transition: none; } }
 /* Claude 的回复：不要气泡，没有边框和白底，撑满整行宽度，多放内容。
    左右各往外伸 12px、再用同样多的内边距把字挪回原处：字的位置和撑满整行时一样，收成一行的那一步悬停垫的浅灰比字宽出一截。
    以前上下各一道淡淡的细线当分界，用户反馈没必要、去掉了：只把颜色换成透明，1px 宽度留着，行距和「连成一块」那段 -1px 的叠法都不变。

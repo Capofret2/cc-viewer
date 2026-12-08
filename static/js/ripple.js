@@ -11,7 +11,7 @@
 const NO_RIPPLE = '.voice, .switch, :disabled, [aria-disabled="true"]';   // 语音键按住说话有自己的按下样子；拨动开关有自己的滑块动画
 // 边框整个都算（底部小标签指上去写的是 border: none，展开成宽度、样式几项）；透明度不算，指上去才露出来的按钮靠它
 const TINT = /^(background|border|color|box-shadow|filter|fill|stroke|text-decoration|outline|--)/;
-const GROW_MS = 320, FADE_MS = 260, TOUCH_WAIT = 90;
+const GROW_MS = 320, FADE_MS = 260, TOUCH_WAIT = 90, QUIT_MS = 120, TAP_SLOP = 10;
 
 // 按顶层逗号拆选择器列表（:is(a, b) 里的逗号不拆）
 function splitSel(s) {
@@ -121,28 +121,56 @@ function ripple(el, x, y) {
   place();
   rippleLayer().appendChild(box);
   const done = () => { live = false; box.remove(); };
+  let quitting = false;
   const grow = dot.animate([{ transform: 'scale(0)' }, { transform: 'scale(1)' }], { duration: GROW_MS, easing: 'cubic-bezier(0.2, 0.6, 0.35, 1)', fill: 'forwards' });
-  grow.finished.then(() => dot.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: 'ease-out', fill: 'forwards' }).finished)
-    .then(done, done);
+  grow.finished.then(() => quitting || dot.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: 'ease-out', fill: 'forwards' }).finished.then(done, done),
+    () => quitting || done());
+  // 放出来以后手指拖起来了（这一下是在滑列表，不是点）：用很短的时间淡掉，不再放完整个半秒多，也就不再每帧去量按钮和各层祖先
+  return () => {
+    if (!live || quitting) return;
+    quitting = true;
+    dot.animate([{ opacity: getComputedStyle(dot).opacity }, { opacity: 0 }], { duration: QUIT_MS, easing: 'ease-out', fill: 'forwards' }).finished.then(done, done);
+  };
 }
 
 // 手指按下先等一小会儿：在按钮上起手滑动列表时浏览器会发 pointercancel，那种不是点，不放水波（不然侧边栏一滑满屏闪灰圈）。
-// 等的这会儿内抬手了就当场放；鼠标、触控笔按下就放
-const wait = new Map();
+// 等的这会儿内抬手了就当场放；鼠标、触控笔按下就放。
+// 由脚本接管手指拖动的列表（挂着价签的账号表，acct-ptags.js）浏览器自己不滚，也就不发 pointercancel：
+// 所以手指挪出 TAP_SLOP、或者按下的按钮所在的滚动区滚起来了，也算在滑动，没放的不放，已经放了的提前淡掉
+const wait = new Map(), held = new Map();   // pointerId → 还在等着放的 / 已经放了、手指还按着的
+const slide = id => {
+  const w = wait.get(id);
+  if (w) { clearTimeout(w.t); wait.delete(id); }
+  held.get(id)?.quit();
+  held.delete(id);
+};
 document.addEventListener('pointerdown', e => {
   if (e.button) return;
   const el = e.target.closest?.('button, [role="button"]');
   if (!el || el.matches(NO_RIPPLE)) return;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const go = () => { wait.delete(e.pointerId); ripple(el, e.clientX, e.clientY); };
-  if (e.pointerType !== 'touch') return go();
-  wait.set(e.pointerId, { go, t: setTimeout(go, TOUCH_WAIT) });
+  const touch = e.pointerType === 'touch', at = { el, x: e.clientX, y: e.clientY };
+  const go = () => {
+    wait.delete(e.pointerId);
+    const quit = ripple(el, e.clientX, e.clientY);
+    if (touch && quit) held.set(e.pointerId, { ...at, quit });
+  };
+  if (!touch) return go();
+  wait.set(e.pointerId, { ...at, go, t: setTimeout(go, TOUCH_WAIT) });
 }, true);
+document.addEventListener('pointermove', e => {
+  const w = e.pointerType === 'touch' && (wait.get(e.pointerId) || held.get(e.pointerId));
+  if (w && Math.hypot(e.clientX - w.x, e.clientY - w.y) > TAP_SLOP) slide(e.pointerId);
+}, { capture: true, passive: true });
 document.addEventListener('pointerup', e => {
   const w = wait.get(e.pointerId);
   if (w) { clearTimeout(w.t); w.go(); }
+  held.delete(e.pointerId);   // 抬手了：已经放出来的照常放完
 }, true);
-document.addEventListener('pointercancel', e => {
-  const w = wait.get(e.pointerId);
-  if (w) { clearTimeout(w.t); wait.delete(e.pointerId); }
-}, true);
+document.addEventListener('pointercancel', e => slide(e.pointerId), true);
+// 按着的按钮所在的滚动区滚了（脚本设 scrollTop 也会发 scroll）也算滑动；整页滚的 target 是 document
+document.addEventListener('scroll', e => {
+  if (!wait.size && !held.size) return;
+  const box = e.target === document ? document.documentElement : e.target;
+  for (const [id, w] of [...wait, ...held]) if (box.contains?.(w.el)) slide(id);
+}, { capture: true, passive: true });

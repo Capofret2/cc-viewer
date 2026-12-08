@@ -163,8 +163,10 @@ export const CtxRing = {
     <p v-if="error" class="error">{{ spend ? '花费' : '上下文' }}没拆成：{{ error }}</p>
     <p v-else-if="!tree" class="empty">{{ loading ? '正在从会话记录里拆…' : '还没有内容' }}</p>
     <template v-else>
+      <!-- 顶上的路径：在最外层时不画（只有一颗「上下文」「全部花费」，和切换按钮、卡片底下的字重复）；
+           钻进去以后照旧写「上下文 › 工具结果」，点前面一段退回。这一行的高度一直留着（.ctx-crumbs 的 min-height），钻进去时圆环不往下跳 -->
       <div class="ctx-crumbs">
-        <template v-for="(n, i) in stack" :key="i"><span v-if="i" class="sep">›</span><button
+        <template v-for="(n, i) in (stack.length > 1 ? stack : [])" :key="i"><span v-if="i" class="sep">›</span><button
           type="button" :disabled="i === stack.length - 1" @click.stop="zoomTo(i)">{{ i ? n.n : spend ? '全部花费' : '上下文' }}</button></template>
         <small v-if="loading">正在更新…</small>
       </div>

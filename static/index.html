@@ -14,79 +14,227 @@
   <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="vendor/github.min.css" media="(prefers-color-scheme: light)">
-  <link rel="stylesheet" href="vendor/github-dark.min.css" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="vendor/katex.min.css">
-  <link rel="stylesheet" href="css/01-core-theme-vars.css?v=2">
-  <link rel="stylesheet" href="css/02-accounts-round-quota-owner.css?v=2">
-  <link rel="stylesheet" href="css/03-core-layout-theme.css?v=2">
-  <link rel="stylesheet" href="css/04-core-tabs.css?v=2">
-  <link rel="stylesheet" href="css/05-core-board-controls.css?v=2">
-  <link rel="stylesheet" href="css/06-accounts-account-marks.css?v=2">
-  <link rel="stylesheet" href="css/07-remote-scope-workdev.css?v=2">
-  <link rel="stylesheet" href="css/08-accounts-reserve-prices.css?v=2">
-  <link rel="stylesheet" href="css/09-remote-devices.css?v=2">
-  <link rel="stylesheet" href="css/10-convo-personas.css?v=2">
-  <link rel="stylesheet" href="css/11-ledger-users-grants.css?v=2">
-  <link rel="stylesheet" href="css/12-accounts-quota-plans.css?v=2">
-  <link rel="stylesheet" href="css/13-core-settings-theme.css?v=2">
-  <link rel="stylesheet" href="css/14-family-recent.css?v=2">
-  <link rel="stylesheet" href="css/15-convo-context-info.css?v=2">
-  <link rel="stylesheet" href="css/16-accounts-account-icons.css?v=2">
-  <link rel="stylesheet" href="css/17-accounts-panel-bars.css?v=2">
-  <link rel="stylesheet" href="css/18-convo-info-panel.css?v=2">
-  <link rel="stylesheet" href="css/19-convo-composer.css?v=2">
-  <link rel="stylesheet" href="css/20-core-work-status.css?v=2">
-  <link rel="stylesheet" href="css/21-widgets-toggle.css?v=2">
-  <link rel="stylesheet" href="css/22-core-menus.css?v=2">
-  <link rel="stylesheet" href="css/23-core-message-log.css?v=2">
-  <link rel="stylesheet" href="css/24-accounts-spend.css?v=2">
-  <link rel="stylesheet" href="css/25-core-process-bubbles.css?v=2">
-  <link rel="stylesheet" href="css/26-core-tool-cards.css?v=2">
-  <link rel="stylesheet" href="css/27-core-ask-cards-diagrams.css?v=2">
-  <link rel="stylesheet" href="css/28-core-system-notes-attachments.css?v=2">
-  <link rel="stylesheet" href="css/29-core-find.css?v=2">
-  <link rel="stylesheet" href="css/30-core-dial-paging.css?v=2">
-  <link rel="stylesheet" href="css/31-family-all-sessions.css?v=2">
-  <link rel="stylesheet" href="css/32-widgets-session-tags.css?v=2">
-  <link rel="stylesheet" href="css/33-convo-new-session.css?v=2">
-  <link rel="stylesheet" href="css/34-accounts-new-session-accounts.css?v=2">
-  <link rel="stylesheet" href="css/35-core-mobile.css?v=2">
-  <link rel="stylesheet" href="css/36-core-top-board.css?v=2">
-  <link rel="stylesheet" href="css/37-family-fork-pill.css?v=2">
-  <link rel="stylesheet" href="css/38-convo-composer-pills.css?v=2">
-  <link rel="stylesheet" href="css/39-core-chip-row.css?v=2">
-  <link rel="stylesheet" href="css/40-accounts-account-cards.css?v=2">
-  <link rel="stylesheet" href="css/41-family-sidebar.css?v=2">
-  <link rel="stylesheet" href="css/42-core-tab-bar.css?v=2">
-  <link rel="stylesheet" href="css/43-family-sidebar-list.css?v=2">
-  <link rel="stylesheet" href="css/44-family-subsession-cards-groups.css?v=2">
-  <link rel="stylesheet" href="css/45-ledger-account-page-stats.css?v=2">
-  <link rel="stylesheet" href="css/46-convo-new-session-wide.css?v=2">
-  <link rel="stylesheet" href="css/47-core-user-bubbles-process.css?v=2">
-  <link rel="stylesheet" href="css/48-widgets-material.css?v=2">
-  <link rel="stylesheet" href="css/49-widgets-round-icon-buttons.css?v=2">
-  <link rel="stylesheet" href="css/50-family-card-wall.css?v=2">
-  <link rel="stylesheet" href="css/51-convo-personas-settings.css?v=2">
-  <link rel="stylesheet" href="css/52-core-reply-body.css?v=2">
-  <link rel="stylesheet" href="css/53-core-board-card-footer.css?v=2">
-  <link rel="stylesheet" href="css/54-core-hover-cards-immerse.css?v=2">
-  <link rel="stylesheet" href="css/55-tools-todos.css?v=2">
-  <link rel="stylesheet" href="css/56-tools-review-board.css?v=2">
-  <link rel="stylesheet" href="css/57-family-group-chat.css?v=2">
-  <link rel="stylesheet" href="css/58-ledger-balance-screen-time.css?v=2">
-  <link rel="stylesheet" href="css/59-convo-context-manage.css?v=2">
-  <link rel="stylesheet" href="css/60-core-latency.css?v=6">
-  <script src="vendor/vue.global.prod.js"></script>
-  <script src="vendor/marked.umd.js"></script>
-  <script src="vendor/katex.min.js"></script>
-  <script src="vendor/purify.min.js"></script>
-  <script src="vendor/highlight.min.js"></script>
-  <script src="vendor/diff.min.js"></script>
-  <!-- 点击诊断（临时，查手机上点击失灵）：普通脚本，排在 app.js 前面，监听先挂上；开源版里是空脚本 -->
-  <script src="js/tap-diag.js?v=1"></script>
+  <!-- 启动画面：避免多份样式表与库脚本阻塞首屏导致刷新时白屏；
+       接着 #app 带 v-cloak 藏着，要等 app.js 一层层牵出 50 多个模块、再等确认是谁，又白屏一阵。现在 head 里什么都不挡：
+       先画下面的启动画面，加载器把样式表、库脚本、模块（modulepreload）一次全发出去，每到一个进度跳一格；
+       页面正文和样式表、库脚本都到了才起 app.js，界面搭好后写「正在确认登录身份」，确认完写「正在取会话内容」，当前会话的首批内容显示出来时由 app.js 叫 __boot.done() 淡出收起。
+       样式表、库脚本的引用和版本号（?v=）改在下面的 CSS、LIB 里，顺序就是层叠顺序和执行顺序；
+       app.js 新 import 的模块写进 MODS（漏写也照常能用，只是不提前取、不计进度）。有文件没取到就停在启动画面上写明是哪几个，给重新加载 -->
+  <style>
+    [v-cloak] { display: none; }
+    #boot { position: fixed; inset: 0; z-index: 2147483000; display: flex; align-items: center; justify-content: center;
+            background: #faf9f9; color: #1f2328; font: 14px/1.6 "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+            transition: opacity .3s ease, visibility .3s; }
+    #boot.gone { opacity: 0; visibility: hidden; }
+    #boot .boot-card { width: min(320px, 82vw); transition: transform .3s ease; }
+    #boot.gone .boot-card { transform: translateY(-6px); }
+    #boot .boot-title { font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+    #boot .boot-bar { position: relative; height: 4px; border-radius: 2px; background: #e3e5e8; overflow: hidden; }
+    /* 进度条和按钮用这台设备选的主题色：下面加载器第一行先从本机设置读出 theme 写到根上的 data-theme，
+       这里按它取色，和 css/03-core-layout-theme.css 的 --me-strong 是同一套值（那边改了这里跟着改）；没选过、读不到就是默认的绿 */
+    #boot { --boot-c: #3b915d; }
+    :root[data-theme="blue"] #boot { --boot-c: #2f7bc4; }  :root[data-theme="purple"] #boot { --boot-c: #7a55c9; }
+    :root[data-theme="pink"] #boot { --boot-c: #c2497f; }  :root[data-theme="teal"] #boot { --boot-c: #22857f; }
+    :root[data-theme="amber"] #boot { --boot-c: #b8672c; }
+    #boot .boot-bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--boot-c); border-radius: 2px; transition: width .25s ease; }
+    /* 一道亮光一直从左往右扫：一阵子没有文件到的时候也看得出页面没死 */
+    #boot .boot-bar::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; left: -40%;
+            background: linear-gradient(90deg, transparent, rgb(255 255 255 / .6), transparent); animation: boot-sweep 1.4s ease-in-out infinite; }
+    @keyframes boot-sweep { to { left: 100%; } }
+    @keyframes boot-in { from { opacity: 0; transform: translateY(3px); } }
+    #boot .boot-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
+    #boot .boot-file { font-size: 12px; color: #6b7280; min-height: 1.6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: boot-in .18s ease; }
+    #boot .boot-err { margin-top: 10px; font-size: 12px; color: #d0453a; overflow-wrap: anywhere; animation: boot-in .2s ease; }
+    #boot .boot-err[hidden] { display: none; }
+    #boot .boot-err button { display: block; margin-top: 8px; font: inherit; color: #fff; background: var(--boot-c); border: 0; border-radius: 6px; padding: 4px 14px; }
+    /* 一步等了 30 秒还没往前走时冒出来：先进去（界面搭好了才有）、重新加载 */
+    #boot .boot-slow { display: flex; gap: 8px; margin-top: 10px; animation: boot-in .2s ease; }
+    #boot .boot-slow[hidden], #boot .boot-slow button[hidden] { display: none; }
+    #boot .boot-slow button { font: inherit; font-size: 12px; color: #fff; background: var(--boot-c); border: 0; border-radius: 6px; padding: 4px 14px; }
+    #boot .boot-slow button + button { color: #1f2328; background: #e3e5e8; }
+    @media (prefers-color-scheme: dark) {
+      #boot { background: #17181b; color: #e6e6e6; }
+      #boot .boot-bar { background: #33363c; }
+      #boot { --boot-c: #6bbd89; }
+      :root[data-theme="blue"] #boot { --boot-c: #6bb0e8; }  :root[data-theme="purple"] #boot { --boot-c: #a98ae8; }
+      :root[data-theme="pink"] #boot { --boot-c: #e88ab5; }  :root[data-theme="teal"] #boot { --boot-c: #5fc8c2; }
+      :root[data-theme="amber"] #boot { --boot-c: #e79a63; }
+      #boot .boot-err button { color: #17181b; }
+      #boot .boot-row, #boot .boot-file { color: #9aa0a8; }
+      #boot .boot-err { color: #ef6b5f; }
+      #boot .boot-slow button { color: #17181b; }
+      #boot .boot-slow button + button { color: #e6e6e6; background: #33363c; }
+      #boot .boot-bar::after { background: linear-gradient(90deg, transparent, rgb(255 255 255 / .18), transparent); }
+    }
+    @media (prefers-reduced-motion: reduce) { #boot .boot-bar::after { animation: none; } }
+  </style>
+  <script>
+  // 这台设备选的主题色（app.js 的 persistRef('theme')，本机 localStorage 的 theme，存的是 JSON 字符串）先写到根上：
+  // 启动画面的进度条按它取色，样式表到了以后整页一开始也就是这个色，不用等 app.js；读不到（隐私模式、没选过）就照旧默认的绿
+  try { var th = JSON.parse(localStorage.getItem('theme')); if (typeof th === 'string' && /^[a-z]+$/.test(th)) document.documentElement.dataset.theme = th; } catch (e) {}
+  (function () {
+    // 顺序就是原来 head 里的顺序：样式表按它层叠，库脚本按它执行（async = false），点击诊断排在 app.js 前面，监听先挂上；开源版里它是空脚本
+    var CSS = [
+      ['vendor/github.min.css', '(prefers-color-scheme: light)'], ['vendor/github-dark.min.css', '(prefers-color-scheme: dark)'],
+      'vendor/katex.min.css', 'css/01-core-theme-vars.css?v=2',
+      'css/02-accounts-round-quota-owner.css?v=3', 'css/03-core-layout-theme.css?v=2',
+      'css/04-core-tabs.css?v=2', 'css/05-core-board-controls.css?v=2',
+      'css/06-accounts-account-marks.css?v=2', 'css/07-remote-scope-workdev.css?v=2',
+      'css/08-accounts-reserve-prices.css?v=2', 'css/09-remote-devices.css?v=2',
+      'css/10-convo-personas.css?v=2', 'css/11-ledger-users-grants.css?v=2',
+      'css/12-accounts-quota-plans.css?v=2', 'css/13-core-settings-theme.css?v=2',
+      'css/14-family-recent.css?v=2', 'css/15-convo-context-info.css?v=2',
+      'css/16-accounts-account-icons.css?v=2', 'css/17-accounts-panel-bars.css?v=2',
+      'css/18-convo-info-panel.css?v=2', 'css/19-convo-composer.css?v=5',
+      'css/20-core-work-status.css?v=4', 'css/21-widgets-toggle.css?v=2',
+      'css/22-core-menus.css?v=2', 'css/23-core-message-log.css?v=2',
+      'css/24-accounts-spend.css?v=2', 'css/25-core-process-bubbles.css?v=2',
+      'css/26-core-tool-cards.css?v=2', 'css/27-core-ask-cards-diagrams.css?v=5',
+      'css/28-core-system-notes-attachments.css?v=2', 'css/29-core-find.css?v=2',
+      'css/30-core-dial-paging.css?v=2', 'css/31-family-all-sessions.css?v=2',
+      'css/32-widgets-session-tags.css?v=2', 'css/33-convo-new-session.css?v=2',
+      'css/34-accounts-new-session-accounts.css?v=2', 'css/35-core-mobile.css?v=2',
+      'css/36-core-top-board.css?v=2', 'css/37-family-fork-pill.css?v=2',
+      'css/38-convo-composer-pills.css?v=2', 'css/39-core-chip-row.css?v=4',
+      'css/40-accounts-account-cards.css?v=2', 'css/41-family-sidebar.css?v=2',
+      'css/42-core-tab-bar.css?v=2', 'css/43-family-sidebar-list.css?v=2',
+      'css/44-family-subsession-cards-groups.css?v=2', 'css/45-ledger-account-page-stats.css?v=2',
+      'css/46-convo-new-session-wide.css?v=3', 'css/47-core-user-bubbles-process.css?v=3',
+      'css/48-widgets-material.css?v=2', 'css/49-widgets-round-icon-buttons.css?v=2',
+      'css/50-family-card-wall.css?v=2', 'css/51-convo-personas-settings.css?v=2',
+      'css/52-core-reply-body.css?v=2', 'css/53-core-board-card-footer.css?v=2',
+      'css/54-core-hover-cards-immerse.css?v=2', 'css/55-tools-todos.css?v=2',
+      'css/56-tools-review-board.css?v=2', 'css/57-family-group-chat.css?v=2',
+      'css/58-ledger-balance-screen-time.css?v=3', 'css/59-convo-context-manage.css?v=2',
+      'css/60-accounts-price-tags.css?v=1', 'css/60-core-latency.css?v=6',
+      'css/61-tools-eat.css?v=6', 'css/62-accounts-selfadd.css?v=3',
+    ];
+    var LIB = [
+      'vendor/vue.global.prod.js', 'vendor/marked.umd.js', 'vendor/katex.min.js',
+      'vendor/purify.min.js', 'vendor/highlight.min.js', 'vendor/diff.min.js',
+      'js/tap-diag.js?v=1',
+    ];
+    var APP = 'js/app.js?v=10';
+    // app.js 静态 import 到的全部模块：一开始就一起取，不等 app.js 到了再一层层发现
+    var MODS = [
+      'util.js', 'flow.js', 'item-row.js', 'isle.js', 'glyph.js', 'tabs.js',
+      'state-sync.js', 'qun.js', 'minimap.js', 'chat.js', 'send-fix.js', 'composer-text.js',
+      'sessions.js', 'menu.js', 'markdown.js', 'export.js', 'search.js', 'tag-picker.js',
+      'fresh-ripple.js', 'ui-select.js', 'xxlb.js', 'acct-tag.js', 'acct-ptags.js', 'tag-color.js',
+      'quota.js', 'reserve.js', 'points.js', 'users.js', 'plan.js', 'stats.js',
+      'latency.js', 'screen-clock.js', 'diagnostics.js', 'quota-round.js', 'devices.js', 'selfadd.js',
+      'personas.js', 'todos.js', 'eat.js', 'review-board.js', 'voice.js', 'avatar.js',
+      'ctx-ring.js', 'ctx-manage.js', 'ripple.js', 'img-view.js', 'back.js', 'side-drag.js',
+      'tag-fit.js', 'tool-card.js', 'kao.js', 'phase.js', 'input-history.js', 'draft.js',
+      'diagnostic-store.js', 'web-push.js',
+    ];
+    var S = { done: 0, total: 4, need: 0, html: false, started: false, mounted: false, over: false,
+              stage: '正在下载页面', last: '', moved: 0, pending: {}, errs: [], fatal: '', lastError: '' };
+    var head = document.head, els = null, shown = {};
+    var name = function (u) { return u.replace(/\?.*$/, '').replace(/^.*\//, ''); };
+    function track(u, el, blocking) {
+      S.total++; S.pending[u] = 1;
+      if (blocking) S.need++;
+      el.onload = function () {
+        delete S.pending[u]; S.done++; S.last = name(u); S.moved = performance.now();
+        if (blocking) S.need--;
+        next();
+      };
+      el.onerror = function () { delete S.pending[u]; S.errs.push(name(u)); next(); };
+    }
+    CSS.forEach(function (c) {
+      var l = document.createElement('link'), u = Array.isArray(c) ? c[0] : c;
+      l.rel = 'stylesheet'; l.href = u;
+      if (Array.isArray(c)) l.media = c[1];
+      track(u, l, true); head.appendChild(l);
+    });
+    LIB.forEach(function (u) {
+      var s = document.createElement('script');
+      s.src = u; s.async = false;
+      track(u, s, true); head.appendChild(s);
+    });
+    // 认不得 modulepreload 的浏览器（老 Safari）不预取：那样 link 不会触发 load，进度会卡住；模块照旧由 app.js 自己取
+    var probe = document.createElement('link');
+    if (probe.relList && probe.relList.supports && probe.relList.supports('modulepreload'))
+      [APP].concat(MODS.map(function (m) { return 'js/' + m; })).forEach(function (u) {
+        var l = document.createElement('link');
+        l.rel = 'modulepreload'; l.href = u;
+        track(u, l, false); head.appendChild(l);
+      });
+    // 页面脚本出错时记下原话：app.js 没把界面搭起来时写在启动画面上（资源取不到的错误不冒泡到这里）
+    addEventListener('error', function (e) { if (!S.over && e.message) S.lastError = e.message; });
+    function fail(msg) { S.fatal = msg; paint(); }
+    function next() {
+      if (!S.errs.length && !S.started && S.html && !S.need) start();
+      paint();
+    }
+    function start() {
+      S.started = true; S.stage = '正在搭界面';
+      var s = document.createElement('script');
+      s.type = 'module'; s.src = APP;
+      // 模块脚本执行完（哪怕中途抛错）都会触发 load；搭好界面时 app.js 已经叫过 mounted
+      s.onload = function () { if (!S.mounted && !S.over) fail('界面没搭起来' + (S.lastError ? '：' + S.lastError : '')); };
+      s.onerror = function () { if (!S.over) fail('app.js 或它引用的模块没取到'); };
+      document.body.appendChild(s);
+    }
+    function paint() {
+      var root = document.getElementById('boot');
+      if (!root || S.over) return;
+      if (!els) els = { bar: root.querySelector('.boot-bar i'), stage: root.querySelector('.boot-stage'), n: root.querySelector('.boot-n'),
+                        file: root.querySelector('.boot-file'), err: root.querySelector('.boot-err'), why: root.querySelector('.boot-why'),
+                        slow: root.querySelector('.boot-slow'), go: root.querySelector('.boot-go') };
+      var t = performance.now(), wait = Object.keys(S.pending);
+      els.bar.style.width = Math.min(100, S.done / S.total * 100) + '%';
+      els.stage.textContent = S.stage;
+      els.n.textContent = S.done + ' / ' + S.total + ' · ' + (t / 1000).toFixed(1) + ' 秒';
+      // 底下一行：刚到的是哪个文件；超过 2 秒一个都没到，改写还在等哪几个
+      var f = '';
+      if (S.stage === '正在下载页面' && wait.length && t - (S.moved || 0) > 2000)
+        f = '还在等 ' + wait.slice(0, 3).map(name).join('、') + (wait.length > 3 ? ' 等 ' + wait.length + ' 个' : '');
+      else if (S.last && !S.mounted) f = '刚到：' + S.last;   // 界面搭好以后不再写文件名，免得看着像卡在最后到的那个文件上
+      else if (S.mounted && t - S.moved > 3000) f = '这一步已经等了 ' + Math.floor((t - S.moved) / 1000) + ' 秒';
+      if (f !== shown.f) { shown.f = f; els.file.textContent = f; els.file.style.animation = 'none'; void els.file.offsetWidth; els.file.style.animation = ''; }
+      var e = S.fatal || (S.errs.length ? '这几个文件没取到：' + S.errs.join('、') + '。多半是网络断了一下' : '');
+      if (e !== shown.e) { shown.e = e; els.why.textContent = e; els.err.hidden = !e; }
+      // 一步等了 30 秒还没往前走：不自己收起（收了只剩一个空着的会话，看不出是在等还是坏了），给按钮由人定
+      var slow = !e && t - (S.moved || 0) > 30000;
+      if (slow !== shown.slow) { shown.slow = slow; els.slow.hidden = !slow; }
+      if (S.mounted !== shown.go) { shown.go = S.mounted; els.go.hidden = !S.mounted; }
+    }
+    var tick = setInterval(paint, 100);
+    window.__boot = {
+      // index.html 正文最后一行叫它：#app 整段都到了
+      html: function () { S.html = true; S.done++; S.last = '页面正文'; S.moved = performance.now(); next(); },
+      // app.js 挂载完叫它：界面搭好了，剩下等确认是谁
+      // 身份在挂载时就已确认（stage 先叫过）时不把阶段改回去
+      mounted: function () { if (S.over) return; S.mounted = true; S.done++; S.moved = performance.now(); if (S.stage === '正在搭界面') S.stage = '正在确认登录身份'; paint(); },
+      // app.js 确认完是谁、接着恢复标签页取当前会话内容时叫它
+      stage: function (t) { if (S.over) return; S.done++; S.moved = performance.now(); S.stage = t; paint(); },
+      // app.js 在当前会话的首批内容显示出来（或登录页、新会话页、打开出错）时叫它，人点了「先进去」也是它：进度走满，淡出，播完再删
+      done: function () {
+        if (S.over) return;
+        S.done = S.total; S.stage = '好了'; paint(); S.over = true; clearInterval(tick);
+        var root = document.getElementById('boot');
+        if (!root) return;
+        setTimeout(function () { root.classList.add('gone'); }, 120);
+        setTimeout(function () { root.remove(); }, 480);
+      },
+    };
+  })();
+  </script>
 </head>
 <body>
+<!-- 启动画面：样子见 head 里的 #boot，由那里的加载器填进度；app.js 确认完是谁后淡出删掉 -->
+<div id="boot" role="progressbar" aria-label="正在加载">
+  <div class="boot-card">
+    <div class="boot-title">会话查看器</div>
+    <div class="boot-bar"><i></i></div>
+    <div class="boot-row"><span class="boot-stage">正在下载页面</span><span class="boot-n"></span></div>
+    <div class="boot-file"></div>
+    <div class="boot-err" hidden><span class="boot-why"></span><button type="button" onclick="location.reload()">重新加载</button></div>
+    <div class="boot-slow" hidden><button type="button" class="boot-go" onclick="__boot.done()">先进去</button><button type="button" onclick="location.reload()">重新加载</button></div>
+  </div>
+</div>
 <div id="app" v-cloak>
   <!-- 多用户实例没有游客：没登录、登录失效、退出以后整页只有这一个登录 / 注册界面，
        别的什么都看不到；登录、注册成功后整页刷新（users.js 的 submitAuth）。还没确认是谁时（wait）整页空着 -->
@@ -118,12 +266,13 @@
   <!-- me-gap：宽屏收起侧边栏时左下角有头像（.rail-me），栏左边让开它 -->
   <!-- see-through：看着普通会话时栏底透明，和小标签那一排的渐隐连成一片（style.css 最后 .tabbar.see-through）；新会话页上那一排没有渐隐，照旧 -->
   <isle n="tabbar">
-  <div v-if="!sideTabs" class="tabbar" :class="{ tuck: tabbarTuck, clear: current?.fresh && !current.busy && !current.pending.length,
+  <!-- 开着吃什么页时也收起（ea.open）：那页底下有自己的导航，像个小 App -->
+  <div v-if="!sideTabs" class="tabbar" :class="{ tuck: tabbarTuck || ea.open, clear: current?.fresh && !current.busy && !current.pending.length,
                                                 'me-gap': sideWide && !sideOpen && me.name, 'see-through': !current?.fresh }">
     <nav class="tabs">
       <!-- 标签页上只写标题；花费、最近一句话放在悬停卡片里（tabTip），不用浏览器自带的提示（路径 用户反馈不写了） -->
       <!-- 开着待办页时没有哪个标签是当前的（待办页不占标签，和会话平级）；点哪个都是收起待办页、切到它，点底下那个也一样 -->
-      <button v-for="t in tabs" :key="t.id" class="tab" :class="{ on: t.id === (pagerOn || active) && !td.open, fresh: t.fresh }" @click="closeTodos(); select(t)"
+      <button v-for="t in tabs" :key="t.id" class="tab" :class="{ on: t.id === (pagerOn || active) && !overPage, fresh: t.fresh }" @click="closePages(); select(t)"
               v-longpress="e => tabMenu(e, t)" @mouseenter="showTabTip($event, t)" @mouseleave="tabTip.tab = null">
         <!-- 点和侧边栏「最近」同一套（sessions.js 的 sideDot：干活闪绿、停在额度上橙、出错红、未读绿，闲着不画）。
              点不放在文字那一行里，单独占一格（dot-slot），按药丸的实际高度和左端半圆同心（style.css 的 .dot-slot） -->
@@ -135,7 +284,7 @@
       </button>
     </nav>
     <!-- 左键在家目录开新会话，右键先选文件夹（以前悬停有一句说明，用户反馈不弹） -->
-    <button class="tab-new" aria-label="新会话" @click="closeTodos(); openFresh()" @contextmenu.prevent="openPicker()">
+    <button class="tab-new" aria-label="新会话" @click="closePages(); openFresh()" @contextmenu.prevent="openPicker()">
       <span class="plus">+</span>
     </button>
   </div>
@@ -177,7 +326,8 @@
          有孙会话（子会话开出的分身、子会话）时再来一颗同样的药丸，图标带上标 2（famGroups）。药丸出现、消失、数字变了、卡片开合、卡片里多了少了一行都有淡入淡出。数字右边一颗点（famKidsDot，同侧边栏第二行那颗）：
          有在跑的是来回呼吸的圆环，都停了、有没看过的是实心点，别的不画。
          离场的那颗钉在原地淡出（famPin），不占位置：不然换主、子会话时新来的那颗插在它前面，它先被挤到右边再淡出 -->
-    <div v-if="current && !current.fresh && !td.open" class="fam">
+    <!-- 新会话页上没有分身药丸，有完工药丸（下面 done-kids）时照样要这一格 -->
+    <div v-if="current && !overPage && (!current.fresh || doneNotes.length)" class="fam">
       <transition name="fam-pill" @before-leave="famPin">
         <button v-if="family.parent" type="button" class="fam-pill fam-back" aria-label="返回主会话" @click.stop="openFamily(family.parent)"><svg
                 viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4L6 8l4 4"/></svg></button>
@@ -223,14 +373,40 @@
         </div>
       </transition>
       </template>
+      <!-- 完工药丸（notify.js 的 doneNotes）：别的会话一轮做完了（服务器经推送连接推 done，只推顶层会话），页面在前台时在分身药丸右边提醒，
+           正看着的不提醒。药丸里是对勾、最近那个会话的名字、不止一个时「+几」和状态点（做完了绿、出错红、额度停下橙，同侧边栏）；
+           只有一个时点了直接跳过去，不止一个点开卡片（同分身药丸的卡片，family.open 是 done），一行一个，点哪个跳到哪个，最后一行全部清掉。
+           跳过去了、别的设备上看过了、它又开始干活了就拿掉。出现、消失、换名字、个数变了、卡片开合、行进出都有淡入淡出 -->
+      <transition name="fam-pill" @before-leave="famPin">
+        <div v-if="doneNotes.length" class="fam-kids done-kids">
+          <button type="button" class="fam-pill done-pill" :aria-label="doneLabel" :aria-expanded="family.open === 'done'"
+                  @click.stop="doneClick"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"/></svg><transition
+                  name="fam-num" mode="out-in"><span class="done-name" :key="doneNotes[0].id">{{ doneNotes[0].title || '会话' }}</span></transition><transition
+                  name="fam-num" mode="out-in"><span v-if="doneNotes.length > 1" class="fam-n" :key="doneNotes.length">+{{ doneNotes.length - 1 }}</span></transition><i
+                  class="kid-dot" :class="doneDot(doneNotes[0])"></i></button>
+          <transition name="fam-pop">
+            <div v-if="family.open === 'done'" class="fam-pop done-pop">
+              <transition-group name="fam-row">
+                <button v-for="n in doneNotes" :key="n.id" type="button" class="fam-row" @click.stop="openDoneNote(n)">
+                  <i class="dot side-dot" :class="doneDot(n)"></i>
+                  <span class="fam-line"><span class="fam-name">{{ n.title || '会话' }}</span></span>
+                  <small class="fam-kind">{{ doneKind(n) }}</small>
+                  <small class="fam-time">{{ shortAgo(n.t) }}</small>
+                </button>
+                <button key="clear" type="button" class="fam-row fam-cold-head done-clear" @click.stop="clearDoneNotes">全部清掉</button>
+              </transition-group>
+            </div>
+          </transition>
+        </div>
+      </transition>
     </div>
     <!-- 新建会话：和侧边栏里的「新会话」一样（纸上一支笔，Lucide 图标库的 square-pen，ISC 许可，24 格画布）。
          新会话的入口任何时候只有一处：宽屏侧边栏开着时只有侧边栏顶上那颗药丸，这里不画；
          宽屏收着时留在药丸里那支笔原来的位置（rail）；窄屏在右上角，已经在新会话页上时不画（右上角只剩头像） -->
-    <!-- 待办页（td.open）盖在新会话页上时照样要这颗：待办页不是新会话页 -->
+    <!-- 待办页、吃什么页（overPage）盖在新会话页上时照样要这颗：它们不是新会话页 -->
     <transition name="rail-fade">
-    <button v-if="!readonly && !(sideWide && sideOpen) && !(!sideWide && current?.fresh && !td.open)" class="icon-btn new-btn" :class="{ rail: sideWide }" aria-label="新会话"
-            @click.stop="closeTodos(); openFresh()">
+    <button v-if="!readonly && !(sideWide && sideOpen) && !(!sideWide && current?.fresh && !overPage)" class="icon-btn new-btn" :class="{ rail: sideWide }" aria-label="新会话"
+            @click.stop="closePages(); openFresh()">
       <svg viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
         <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
     </button>
@@ -245,23 +421,23 @@
          开着底部标签页时标签页栏左边让开它（.tabbar.me-gap） -->
     <transition name="rail-fade">
     <button v-if="sideWide && !sideOpen && me.name" class="icon-btn rail-me" :aria-label="`账号：${me.name}`" @click.stop="openMe()">
-      <i class="side-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ me.name.slice(0, 1) }}</template></i>
+      <i class="side-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ dn(me.name).slice(0, 1) }}</template></i>
     </button>
     </transition>
     <!-- 审稿看板（review-board.js）：只有自动审稿的会话（跑过 review.py、或选了审稿人设卡）才有这颗，挨在「⋯」左边；别的会话不画 -->
-    <button v-if="current && !td.open && reviewable(current)" class="icon-btn review-btn" aria-label="审稿看板" @click.stop="openReview()">
+    <button v-if="current && !overPage && reviewable(current)" class="icon-btn review-btn" aria-label="审稿看板" @click.stop="openReview()">
       <svg class="ico24" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M9 12.5l2 2 4-4.5"/></svg>
     </button>
     <!-- 会话的操作（重命名、标签、导出、删除，和右键标签页一样）放在右上角竖着的「⋯」里 -->
     <!-- 待办页上没有：它不是会话，菜单里没有能用的项 -->
-    <button v-if="current && !current.fresh && !td.open" class="icon-btn more-btn" aria-label="会话操作"            @click.stop="tabMenu($event, current)">
+    <button v-if="current && !current.fresh && !overPage" class="icon-btn more-btn" aria-label="会话操作"            @click.stop="tabMenu($event, current)">
       <svg viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="0.9"/><circle cx="8" cy="8" r="0.9"/><circle cx="8" cy="12.5" r="0.9"/></svg>
     </button>
     <!-- 新会话页的右上角是自己的头像（照 Gemini），占「⋯」的位置：还没开始的会话没什么可操作的。
          和侧边栏底下那个头像一个样子（主题色圆里写名字头一个字），点了打开账号页；没登录的没有。
          只给窄屏：宽屏的头像固定在左下角（侧边栏底下或收起时的 .rail-me），右上角再放一颗就重复了 -->
-    <button v-if="current?.fresh && !td.open && me.name && !sideWide" class="icon-btn avatar-btn" :aria-label="`账号：${me.name}`" @click.stop="openMe()">
-      <i class="side-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ me.name.slice(0, 1) }}</template></i>
+    <button v-if="current?.fresh && !overPage && me.name && !sideWide" class="icon-btn avatar-btn" :aria-label="`账号：${me.name}`" @click.stop="openMe()">
+      <i class="side-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ dn(me.name).slice(0, 1) }}</template></i>
     </button>
     <!-- 推送断了：顶上按钮底下居中的一颗药丸，带个转圈，字收短到手机上一行放得下（用户反馈横幅样式旧），重新连上就收起 -->
     <div v-if="pushLost" class="push-banner" role="status"><i class="push-spin"></i>连接已中断，正在重新连接…</div>
@@ -293,7 +469,9 @@
       <!-- 网页对话用的账号：名字、5 小时还剩多少，后面一根直的 5 小时血条（还能用的固定绿色、淡红呼吸的最近 30 分钟用掉的，
            本周不够时右端砍掉一截），不写本周；
            本周剩 0% 只写一句灰字「本周额度用完了」（真用完和被别人订掉都这样写）。悬停列出本组各号和各自的额度，换号后下次发话用新号续接 -->
-      <div v-if="!readonly && acctName" class="dd acct-dd" :class="{ on: openDd === 'account' }" @mouseenter="loadQuota(); acctWarm()"
+      <!-- 新会话一个号都挑不出来时（比如 Claude 号全到期）照样要有这一格，写「选择账号」：选号只有这一个入口。
+           设置还没取到时先不写，免得每次打开都先闪一下；取失败了也给，让用户能自己选 -->
+      <div v-if="!readonly && (acctName || (current?.fresh && (globalSettings.loaded || globalSettings.error)))" class="dd acct-dd" :class="{ on: openDd === 'account' }" @mouseenter="loadQuota(); acctWarm()"
            @mouseleave="acctCool($event.currentTarget)" @focusin="acctWarm()" @focusout="acctCool($event.currentTarget)">
         <button class="chip faint mode-chip acct-chip" v-longpress="() => accountRound(acctName)" @click.stop="toggleDd('account'); loadQuota()">
           <template v-if="accountBusy">切换中…</template>
@@ -302,14 +480,19 @@
                  名字写成单色的家族图标加编号（acct-tag.js），图标跟着字的提醒色走；悬停卡片里的是彩色的 -->
             <!-- 提醒色挂在图标、号名和百分比外面那层上，三样一起变色、一起呼吸（以前百分比照旧灰着） -->
             <!-- 套餐比 Pro 大的号：血条只画剩余所在的那层，下面还有满层时没填满的底色是浅绿（q-more，quota.js 的 layer） -->
-            <span><span :class="acctChip.warn"><acct-tag :name="acctName" :family="acctFamily(acctName)"></acct-tag><span
+            <transition name="mark-pop" mode="out-in" :appear="!acctName">
+            <span v-if="!acctName" key="pick">选择账号</span>
+            <span v-else key="acct" :class="{ 'quota-stale': acctChip.stale }"><span :class="acctChip.warn"><acct-tag :name="acctName" :family="acctFamily(acctName)"></acct-tag><span
               v-if="!acctChip.weekOut" class="acct-pct"> · {{ acctChip.text }}</span></span><span
-              v-if="acctChip.weekOut" class="q-week-out"> · 本周额度已用尽</span></span>
-            <span v-if="acctChip.bar" class="q-bar chip-bar" :class="{ 'q-more': acctChip.bar.view?.more }" :style="{ clipPath: acctChip.bar.view?.clip || null }"><quota-segs
+              v-if="acctChip.weekOut" class="q-week-out"> · 本周额度已用尽</span><small v-if="acctChip.stale" class="quota-stale-mark"> · 未更新</small></span>
+            </transition>
+            <span v-if="acctName && acctChip.bar" class="q-bar chip-bar" :class="{ 'q-more': acctChip.bar.view?.more }" :style="{ clipPath: acctChip.bar.view?.clip || null }"><quota-segs
               :f="acctChip.bar"></quota-segs></span>
           </template>
         </button>
+        <teleport :to="acctTo || 'body'" :disabled="sideWide || !acctTo">
         <div class="dd-panel modes acct-panel">
+          <transition name="side-subs-text"><p v-if="acctChip.stale" class="error">额度未更新，最后查询：{{ acctChip.checked }}；{{ acctChip.why }}</p></transition>
           <!-- 能选的号排成一张表，一个号一行，每样东西各占一列：账号、5 小时（血条、剩余、in）、本周（剩余、in）、查询、代理。
                in 是多久后重置（in 2h 13m / in 2d 5h），单独成列才能上下左对齐。表头只有一行、一律靠左，5 小时、本周跨各自那几列；
                不许一个号里又横又竖、底下另起一排；代理放最后。
@@ -320,6 +503,14 @@
                表头和各行还挂在同一张表上，列宽照旧共用；手机上表太宽时外面这层（acct-scroll）连表头一起左右滑。
                底下的红字也在表身里跟着滚；刷新额度浮在卡片底边上不动。
                卡片关着时这一块不画（app.js 的 acctLive）：号多时表格有几千个元素，整页每重画一次都要过一遍 -->
+          <!-- 号名后面的记号电脑上改挂成卡片左边外面的价签（acct-ptags.js 的 vPriceTags，样式在 60-accounts-price-tags.css）：卡片上对着那一行打孔，
+               细线穿出去连着价签，不占号名那一列的宽度。这一层在滚动区外面，不会被裁掉；各张的位置、孔和渐隐由指令逐帧对到各行。
+               号行里原来的小角标照旧写着：手机上、卡片左边外面放不下时用它们，挂上价签时样式把它们藏掉。
+               每个号都有一组（没有记号的是空的），整个号下架时那一组淡完才拆 -->
+          <b v-if="acctLive" class="acct-sheet" aria-hidden="true"><i><u></u></i></b>
+          <div v-if="acctLive" v-price-tags class="acct-ptags" aria-hidden="true"><transition-group name="ptag-set"><div
+               v-for="r in acctTagRows(accountGroups.available)" :key="r.key" class="acct-ptagset" :data-row="r.key"><transition-group
+               name="ptag-pop"><span v-for="m in r.marks" :key="m.key" class="acct-ptag" :class="m.cls"><em></em><span><u></u><b>{{ m.text }}</b><i></i></span></span></transition-group></div></transition-group></div>
           <div v-if="acctLive" class="acct-scroll">
           <div v-if="accountGroups.available.length || accountGroups.unavailable.length" class="acct-table"
                :style="{ '--num-w': acctNumWidth(accountGroups.available) }">
@@ -336,29 +527,62 @@
             <!-- 按余额计费的号、本周用完的号各收成一行（app.js 的 acctSections），点了逐行长出来、缩回去（rowIn / rowOut）；选着的号照样露着 -->
             <!-- 勾着的号是下次发话用的那个：冷了的会话服务器已经挑好要换的（nextAccount），旧后端不给就是会话现在的号 -->
             <template v-for="sec in acctSections(accountGroups.available, current.nextAccount || current.account || (current.fresh ? fallbackAccount() : ''))" :key="sec.key">
+            <transition :css="false" @enter="rowIn" @leave="rowOut"><div v-if="sec.title" class="acct-kind">{{ sec.title }}</div></transition>
             <button v-if="sec.label" type="button" class="acct-more acct-wait" :class="{ open: sec.open }" @click.stop="sec.toggle()">{{ sec.label }}<svg
                     viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button>
-            <template v-for="a in sec.rows" :key="a.name"><transition :css="false" @enter="rowIn" @leave="rowOut">
-            <div v-show="!sec.label || sec.open || a.name === sec.keep" class="dd-item acct-row" :data-acct="a.name" :class="{ on: a.name === (current.nextAccount || current.account || (current.fresh ? fallbackAccount() : '')), 'week-out': quotaCells(a.name).weekOut, 'acct-arrive': arrived.has(a.name) }"
-                 role="button" tabindex="0" @click="setAccount(a.name)" @keydown.enter.self.prevent="setAccount(a.name)"
-                 @keydown.space.self.prevent="setAccount(a.name)" v-longpress="() => accountRound(a.name)">
+            <!-- AWS（Amazon Quick）的号能选的有两个以上时收成一行「AWS · N 个」（app.js 的 awsFold）：余额那格写点了会用哪个号和它的额度，
+                 点这一行直接换到它（pickAwsGroup）；点右边「全部」把所有 AWS 号逐行展开自己挑，再点逐行缩回。选着的 AWS 号收着时照样露在这一行下面 -->
+            <!-- 反重力号拆成两颗药丸，一个额度池一颗（app.js 的 agySplit）：号名图标照旧，各画各池的额度、挂各池的折扣；
+                 亮哪颗看这个会话此刻的模型在哪个池（acctOn），点另一颗换到那个池的模型（pickPool）；热名额是整个号的，只写在下面那颗 -->
+            <template v-for="a in agySplit(awsFold(sec.rows))" :key="a.key || a.name"><transition :css="false" @enter="rowIn" @leave="rowOut">
+            <div v-if="a.group" v-show="!sec.label || sec.open" class="dd-item acct-row acct-group" :data-acct="a.pick" :data-sec="sec.key" :class="{ 'acct-arrive': a.rows.some(r => arrived.has(r.name)) }"
+                 role="button" tabindex="0" @click="pickAwsGroup(a)" @keydown.enter.self.prevent="pickAwsGroup(a)" @keydown.space.self.prevent="pickAwsGroup(a)">
+              <span class="acct-name"><acct-tag name="AWS" family="awsquick" color></acct-tag><small><span class="marks-up"><b class="paid-mark aws-count">{{ a.rows.length }} 个</b></span></small></span>
+              <small v-for="b in [quotaCells(a.pick).balance]" :key="'pick'" class="acct-balance" :class="{ low: b?.low, wrap: b?.wrap }">{{ a.pick.replace(/^aws/i, '') }} · {{ b?.text || '额度未知' }}</small>
+              <button type="button" class="acct-group-open" :class="{ open: awsOpen }" :aria-expanded="awsOpen" @click.stop="awsOpen = !awsOpen"
+                      @keydown.enter.stop @keydown.space.stop>全部<svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button>
+            </div>
+            <div v-else v-show="(!sec.label || sec.open || a.name === sec.keep) && (!a.inGroup || awsOpen || a.name === sec.keep)" class="dd-item acct-row" :data-acct="a.name" :data-pool="a.pool || null" :class="{ 'acct-in-group': a.inGroup, on: acctOn(a), 'week-out': quotaCells(a.name).weekOut, 'acct-arrive': arrived.has(a.name) }"
+                 role="button" tabindex="0" @click="pickPool(a)" @keydown.enter.self.prevent="pickPool(a)"
+                 @keydown.space.self.prevent="pickPool(a)" v-longpress="() => accountRound(a.name)">
               <!-- 免费号的绿色「免」去掉了（现在已经没有免费号，界面上的花费只写实扣的钱）。
                    限时特惠里的号挂「特惠 1折」（instance.PROMO，到点自动消失）；自己是号主的号挂「我的」（me.owns）；
-                   按时段计价的 API 号（DeepSeek、智谱）挂此刻是「峰」还是「谷」。「峰」「谷」要排在特惠前面：特惠那个总在（v-show），
-                   排在它后面时 style.css 数第二个角标会把只挂一个的也当成两个 -->
-              <span class="acct-name"><acct-tag :name="a.name" :family="acctFamily(a.name)" color loop-out></acct-tag><small v-if="promoTag(a.name) || me.owns.includes(a.name) || quotaCells(a.name).peak || quotaCells(a.name).fableOut || a.name.endsWith('（API回环）')"><span
+                   按时段计价的 API 号（DeepSeek、智谱）挂此刻是「峰」还是「谷」。特惠没有就不出这个元素（v-if）：
+                   以前用 v-show 藏着，样式数角标个数时只好在 :has() 里按 style 属性认，任何 style 一变浏览器就把整张卡片的样式作废重算（价签每帧写 style，手机上滚动发卡） -->
+              <span class="acct-name"><acct-tag :name="a.name" :family="acctFamily(a.name)" color loop-out></acct-tag><small v-if="promoTag(a.key || a.name) || me.owns.includes(a.name) || quotaCells(a.name).peak || quotaCells(a.name).fableOut || a.name.endsWith('（API回环）')"><span
                 class="marks-up"><b v-if="me.owns.includes(a.name)" class="paid-mark mine-mark">Owned</b><b v-if="quotaCells(a.name).peak"
-                class="paid-mark peak-tag" :class="{ off: quotaCells(a.name).peak.off }">{{ quotaCells(a.name).peak.label }}</b><transition name="mark-pop"><b
-                v-if="quotaCells(a.name).fableOut" class="paid-mark fable-out">Fable 用完</b></transition><b v-for="p in [promoTag(a.name)]" v-show="p"
-                :key="'promo'" class="paid-mark promo-mark">{{ p?.badge }}</b></span><b
+                class="paid-mark peak-tag" :class="{ off: quotaCells(a.name).peak.off }">{{ quotaCells(a.name).peak.label }}</b><transition name="mark-pop" mode="out-in"><b
+                v-if="quotaCells(a.name).fableOut" :key="quotaCells(a.name).fableNone ? 'none' : 'out'" class="paid-mark fable-out">{{ quotaCells(a.name).fableNone ? '无 Fable' : 'Fable 用完' }}</b></transition><template v-for="p in [promoTag(a.key || a.name)]"
+                :key="'promo'"><b v-if="p" class="paid-mark promo-mark">{{ p.badge }}</b></template></span><b
                 v-if="a.name.endsWith('（API回环）')" class="loop-mark">API回环</b></small></span>
               <!-- 本周用完的号（真用完或被别人订掉）只写一句「本周用完了，几时重置」，别的格子都不要 -->
               <template v-for="q in [quotaCells(a.name)]" :key="a.name">
                 <small v-if="q.weekOut" class="acct-week-out">本周额度已用尽{{ q.week.reset ? `，${q.week.reset} 重置` : '' }}</small>
-                <!-- API 号（DeepSeek）没有额度窗口：5 小时、本周那几格合成一格写平台余额，后面灰字写此刻是峰还是谷、到几点（quota.js 的 balance）；
+                <!-- API 号（DeepSeek）没有额度窗口：5 小时那一格灰字写此刻是峰还是谷、到几点，本周那一格写平台余额：「余额」靠左、数字连「元」靠右，各行小数点和元字对齐（quota.js 的 balance.yuan、amount）；
+                     AWS 号写本月、会话剩多少，照旧一格跨两列；
                      智谱有额度窗口，照下面 Claude 号的画 -->
+                <!-- 反重力号：两家各管各的额度，占 5 小时、本周两列画两组（quota.js 的 agyCells）：
+                     上面 Gemini、下面 Claude/GPT，两组按各账号实际返回的5小时和本周读数显示；每组前面一行小字写是哪一家 -->
+                <template v-else-if="q.agy">
+                  <div class="agy-quota">
+                    <template v-for="g in q.agy.filter(g => !a.pool || g.key === a.pool)" :key="g.key">
+                      <small class="agy-q-label">{{ g.label }}</small>
+                      <quota-cell :c="g.five"></quota-cell>
+                      <quota-cell :c="g.week"></quota-cell>
+                    </template>
+                  </div>
+                  <small class="acct-dim">{{ !q.tsAt ? '–' : shortAgo(q.tsAt) }}</small>
+                  <span v-if="a.proxy" class="acct-proxy acct-proxy-cell"><span class="port-long">{{ a.proxy.port }}</span><span
+                    class="port-short">-{{ String(a.proxy.port).slice(-1) }}</span> <small>{{ a.proxy.region }}</small></span>
+                  <small v-else class="acct-dim acct-proxy-cell">{{ a.proxy === null ? '直连' : '服务器版本过旧' }}</small>
+                </template>
                 <template v-else-if="q.balance">
-                  <small class="acct-balance" :class="{ low: q.balance.low }">{{ q.balance.text }}<small
+                  <template v-if="q.balance.yuan">
+                    <small v-if="q.balance.until" class="acct-until">{{ q.balance.until }}</small>
+                    <small class="acct-balance acct-yuan" :class="{ low: q.balance.low }"><template v-if="q.balance.amount != null"><span>余额</span><span>{{ q.balance.amount }} 元</span></template><span
+                      v-else>{{ q.balance.text }}</span></small>
+                  </template>
+                  <small v-else class="acct-balance" :class="{ low: q.balance.low, wrap: q.balance.wrap }">{{ q.balance.text }}<small
                     v-if="q.balance.until" class="acct-dim"> · {{ q.balance.until }}</small></small>
                   <small class="acct-dim">{{ !q.tsAt ? '–' : shortAgo(q.tsAt) }}</small>
                   <span v-if="a.proxy" class="acct-proxy acct-proxy-cell"><span class="port-long">{{ a.proxy.port }}</span><span
@@ -378,6 +602,17 @@
                   <small v-else class="acct-dim acct-proxy-cell">{{ a.proxy === null ? '直连' : '服务器版本过旧' }}</small>
                 </template>
               </template>
+              <!-- 热会话名额（quota.js 的 hotLine，服务器 hot_slots.quota_extra）：限额的号底下一行小字，点开是占着名额的会话，点会话跳过去；点这里不选号 -->
+              <transition name="acct-hot-list"><div v-if="a.pool !== 'gemini' && hotLine(a.name)" class="acct-hot" @click.stop @keydown.stop>
+                <template v-for="h in [hotLine(a.name)]" :key="'hot'"><button type="button" class="acct-hot-line" :class="{ full: h.full, open: h.open }"
+                        :aria-expanded="h.open" @click="toggleHot(a.name)"><transition name="mark-pop" mode="out-in"><span :key="h.text">{{ h.text }}</span></transition><svg
+                        viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button>
+                <transition name="acct-hot-list"><div v-if="h.open" class="acct-hot-list"><transition-group name="acct-hot-row" tag="ul">
+                  <li v-if="!h.rows.length" key="none" class="acct-hot-none">没有占着名额的会话</li>
+                  <li v-for="s in h.rows" :key="s.sid"><button type="button" @click="openHotSid(s.sid)">{{ s.title }}</button><small><transition name="mark-pop"
+                    mode="out-in"><span :key="s.left">{{ s.left }}</span></transition><template v-if="s.who && !s.mine"> · {{ s.who }}</template></small></li>
+                </transition-group></div></transition></template>
+              </div></transition>
             </div>
             </transition></template>
             </template>
@@ -414,45 +649,41 @@
                浮在卡片底边上，表格各行从它们底下滚过去，没有分隔线（以前在最上面，后来是线下面单独一行） -->
           <!-- 「价目表」在刷新额度左边，点了弹出各模型的单价和一次请求的花费（index.html 底下的 priceList 弹窗） -->
           <div class="dd-title acct-foot"><transition name="acct-hint"><small v-if="current.running">正在运行，暂不能切换账号</small></transition>
-            <span class="acct-foot-btns"><button v-if="quota.roundUsage" class="mini" @click.stop="accountRound(acctName)">本轮额度</button><button class="mini" @click.stop="priceList.open = true">价目表</button><button type="button" class="ico-btn ico-re" aria-label="刷新额度" :disabled="quota.busy"
+            <span class="acct-foot-btns"><transition name="mark-pop"><button v-if="acctName && quota.roundUsage" class="mini" @click.stop="accountRound(acctName)">本轮额度</button></transition><button class="mini" @click.stop="priceList.open = true">价目表</button><button type="button" class="ico-btn ico-re" aria-label="刷新额度" :disabled="quota.busy"
               @click.stop="refreshQuota()"></button></span></div>
         </div>
+        </teleport>
       </div>
       </div>
       <div class="chip-grp grp-c">
-       <!-- 卡顿生命值：放在金额右边。每 3 秒从前端探测一次 /api/config，红点和文字同时说明状态，点开看最近十分钟曲线。 -->
-       <div class="dd latency-dd" :class="{ on: openDd === 'latency' }">
-         <button type="button" class="chip latency-chip" :class="latencyStatus" :aria-label="latencyAria"
-                 @click.stop="toggleDd('latency')"><i class="latency-dot" aria-hidden="true"></i><span>{{ latencyLabel }}</span></button>
-         <div class="dd-panel latency-panel" role="dialog" aria-label="查看器卡顿详情">
-           <div class="dd-title"><b>查看器卡顿</b><small>最近 10 分钟</small></div>
-           <p class="latency-summary" :class="latencyStatus"><i class="latency-dot" aria-hidden="true"></i><span>{{ latencyLabel }}</span><small>{{ latency.failures ? `连续失败 ${latency.failures} 次` : '端到端请求延迟' }}</small></p>
-           <latency-chart :samples="latency.samples"></latency-chart>
-           <p v-if="latency.lastError" class="latency-error">最近一次探测失败：{{ latency.lastError }}</p>
-           <div class="latency-legend"><span><i class="latency-dot good"></i>≤1 秒</span><span><i class="latency-dot warn"></i>1–3 秒</span><span><i class="latency-dot bad"></i>超过 3 秒或失败</span></div>
-         </div>
-       </div>
+       <div v-if="failover.left" class="failover-bar" role="alert">{{ failover.msg }}，{{ failover.left }} 秒后{{ failover.back ? '切回主入口' : '切到备用入口' }}<button type="button" class="mini" @click.stop="cancelFailover">取消</button></div>
+       <!-- 卡顿生命值：放在金额右边。每 3 秒从前端探测一次 /api/ping，红点和文字同时说明状态，点开看最近十分钟曲线。
+            整颗是 latency.js 的 LatencyDd：这里只把 latency 对象交过去，不读里面的字段，探针更新时根组件不重画 -->
+       <!-- 状态那几颗（延迟、请求大小、花费、上下文）另包一层 grp-cs，display: contents，和别的小标签排在同一行里
+            （窄屏与宽屏均排在同一行里，见 39-core-chip-row.css） -->
+       <div class="chip-grp grp-cs">
+       <latency-dd :latency="latency" :on="openDd === 'latency'" @toggle="toggleDd('latency')"></latency-dd>
       <!-- 上下文用量：只写用了多少 k（不留小数，kiloInt），不画条、不写百分比；用多了字变色提醒（ctx.warn，分档见 chat.js）。
-           悬停弹出上下文组成的环形图（ctx-ring.js，像 GNOME 磁盘用量分析：里圈粗外圈细，拆到每个文件、每个气泡）；
-           电脑上点药丸照旧打开会话信息，手机上点药丸开关这张卡片，卡片底下有会话信息的入口 -->
+           点药丸弹出上下文组成的环形图（ctx-ring.js，像 GNOME 磁盘用量分析：里圈粗外圈细，拆到每个文件、每个气泡），再点收起；
+           电脑上同样点击才弹出，会话信息、管理从卡片底下的按钮进 -->
       <!-- 上下文这颗的卡片只画上下文（solo）；底下那排挤得把花费并回来时（toolsMerged）带回两种视角的切换，从这里进去先看上下文 -->
       <!-- 请求大小提醒（chat.js 的 reqWarn）：最大的一次请求到了上游单条上限的七成才出现，悬停看说明，手机上点一下弹出说明 -->
       <button v-if="reqWarn" class="chip req-chip" :class="reqWarn.over ? 'warn-r' : 'warn-o'"              @click.stop="say(reqWarn.tip)">{{ reqWarn.text }}</button>
       <!-- 花费（从上下文那颗的卡片里拆出来，两颗一样的样子）：写这个会话花了多少（和花费那张图顶上的数一样，写短的：两位有效数字、一百元以上不留小数、数后面带 ¥），
-           悬停（手机上点）弹出花费的环形图，卡片里不再切换；电脑上点它打开会话信息、先看花费。
-           底下那排放不下时（app.js 的 fitTools）先把 Remotes 缩成图标加台数，还不够才把它并回上下文那颗（fit-merge 时藏起来） -->
+           点它弹出花费的环形图（点击弹出），卡片里不再切换；会话信息从卡片底下的「会话信息」进、先看花费。
+           底下那排放不下时（app.js 的 fitTools）先把 Remotes 缩成图标加台数、再不写思考强度，还不够才把它并回上下文那颗（fit-merge 时藏起来） -->
       <div v-if="ctx && spentText(current.spent)" class="dd ctx-dd spend-dd" :class="{ on: openDd === 'spend' }" @mouseenter="loadCtxMap()">
-        <button class="chip ctx-chip spend-chip" @click.stop="touch ? (toggleDd('spend'), loadCtxMap()) : (ctxView = 'spend', openInfo())"><spent-pts chip
+        <button class="chip ctx-chip spend-chip" @click.stop="toggleDd('spend'); loadCtxMap()"><spent-pts chip
           :spent="current.spent" :paid="current.spentPaid" :blue="current.spentBlue"></spent-pts></button>
         <div class="dd-panel ctx-panel">
           <ctx-views view="spend" solo="spend" foot :maps="ctxMap" :tab-id="current.id" :ctx="ctx"
                      :spent="current.spent" :spent-paid="current.spentPaid" :spent-blue="current.spentBlue" @jump="jumpCtx">
-            <template #extra><button v-if="!readonly" class="mini" @click.stop="openDd = ''; ctxView = 'spend'; openInfo()">会话信息…</button></template>
+            <template #extra><button v-if="!readonly" class="mini" @click.stop="openDd = ''; ctxView = 'spend'; openInfo()">会话信息</button></template>
           </ctx-views>
         </div>
       </div>
       <div v-if="ctx" class="dd ctx-dd" :class="{ on: openDd === 'ctx' }" @mouseenter="ctxView = 'ctx'; loadCtxMap()">
-        <button class="chip ctx-chip" @click.stop="ctxView = 'ctx'; touch ? (toggleDd('ctx'), loadCtxMap()) : openInfo()"><span :class="ctx.warn">{{ kiloInt(ctx.total) }}</span></button>
+        <button class="chip ctx-chip" @click.stop="ctxView = 'ctx'; toggleDd('ctx'); loadCtxMap()"><span :class="ctx.warn">{{ kiloInt(ctx.total) }}</span></button>
         <!-- 两种视角：上下文里装着什么 / 这个会话的花费花在哪（第一圈是缓存写入、缓存命中、输出）。
              能点的都放在卡片最底下、挨着药丸，和手机上的做法一样：卡片从下看板往上开、底边不动，
              上面的内容怎么变高变矮，切换按钮都待在原处，鼠标不会被甩到卡片外面 -->
@@ -460,50 +691,54 @@
           <ctx-views v-model:view="ctxView" foot :solo="toolsMerged ? '' : 'ctx'" :maps="ctxMap" :tab-id="current.id" :ctx="ctx"
                      :spent="current.spent" :spent-paid="current.spentPaid" :spent-blue="current.spentBlue" @jump="jumpCtx">
             <!-- 上下文管理（ctx-manage.js）：把思考、工具调用、工具结果从往后的上下文里隐藏 -->
-            <template #extra><button v-if="!readonly && ctxEditApi" class="mini" @click.stop="openDd = ''; ctxManage = true">管理…</button><button v-if="!readonly" class="mini" @click.stop="openDd = ''; openInfo()">会话信息…</button></template>
+            <template #extra><button v-if="!readonly && ctxEditApi" class="mini" @click.stop="openDd = ''; ctxManage = true">管理</button><button v-if="!readonly" class="mini" @click.stop="openDd = ''; openInfo()">会话信息</button></template>
           </ctx-views>
         </div>
       </div>
-      <!-- 网页对话用的权限模式：悬停展开，点一下切换；只读模式只显示终端里的权限模式 -->
-      <div v-if="!readonly && (!current.fresh || current.modes?.length)" class="dd" :class="{ on: openDd === 'mode' }">
-        <!-- GPT 号上选着 auto 时实际按 dontAsk 跑（auto 要 Claude 模型审核，GPT 号没有），小标签上写成「auto→dontAsk」，面板里说明 -->
-        <button class="chip faint mode-chip" :class="'m-' + runModeOf(current)"
-                @click.stop="toggleDd('mode')"><span class="chip-text">{{ modeBusy ? '切换中…' : modeShort(current.webMode)
-                  + (runModeOf(current) !== current.webMode ? '→' + modeShort(runModeOf(current)) : '') }}</span></button>
+       </div>
+      <div v-if="!readonly && current.modes?.length" class="dd permission-dd" :class="{ on: openDd === 'mode' }">
+        <button type="button" class="chip faint mode-chip" :class="'m-' + runModeOf(current)" title="权限模式" :aria-expanded="openDd === 'mode'" @click.stop="toggleDd('mode')">
+          <span class="chip-text"><span class="perm-full">{{ modeBusy ? '切换中…' : modeShort(current.webMode) + (runModeOf(current) !== current.webMode ? '→' + modeShort(runModeOf(current)) : '') }}</span><span
+            class="perm-short">{{ modeBusy ? '切换中…' : '权限' }}</span></span><!-- 电脑上写模式名，还没生效时写「选的→在用的」；手机上只写「权限」两个字（给底栏腾地方），选的哪种点开卡片看 -->
+        </button>
         <div class="dd-panel modes">
           <div class="dd-title">权限模式<small v-if="current.mode">终端：{{ current.mode }}</small></div>
-          <button v-for="m in current.modes" :key="m" class="dd-item" :class="{ on: m === current.webMode }" @click="setMode(m)">
-            <span>{{ m }}</span><small v-if="m === 'auto' && autoFallback(current)"              >该账号不支持 auto，按 dontAsk 执行</small><small v-else>{{ MODE_TIPS[m] }}</small>
+          <button v-for="m in shownModes(current)" :key="m" type="button" class="dd-item" :class="{ on: m === current.webMode }" :disabled="!!modeBusy" @click="setMode(m)">
+            <span>{{ modeShort(m) }}</span><small>{{ m === 'auto' && autoFallback(current) && !nativeTab(current) ? '该账号不支持 auto，按 dontAsk 执行' : modeTip(current, m) }}</small>
           </button>
           <p v-if="modeError" class="error">{{ modeError }}</p>
         </div>
       </div>
-      <span v-else-if="current.mode" class="chip faint mode-chip" :class="'m-' + current.mode">{{ modeShort(current.mode) }}</span>
+      <span v-else-if="current.mode" class="chip faint mode-chip" :class="'m-' + current.mode" title="权限模式"><span class="perm-full">{{ modeShort(current.mode) }}</span><span class="perm-short">权限</span></span>
       <!-- 工作设备（devices.js 的 workShown 等，服务器 workdev.py）：小标签写「Remotes · 勾上几台」（底下那排放不下时只写图标加台数，work-short），点开勾选，当场生效（门卫按它放行，
            Claude 在下一句话收到新清单）；最底下一直有「＋ 添加设备」。新会话标签页也在这里（以前在中间的表单里单占一行）：
            勾选先记在标签页上（devices.js 的 toggleWork），发第一句话时交给服务器。
-           一台自己的设备都没有时挂小红点（devDot）。右上角「⋯」里的「工作设备…」打开的也是这张卡片 -->
-      <div v-if="workShown(current)" class="dd work-dd" :class="{ on: openDd === 'work' }" @mouseenter="dev.loaded || loadDevices()">
+           一台自己的设备都没有时挂小红点（devDot）。
+           已有会话不画这颗（work-menu，给底栏腾地方）：从右上角「⋯」里的「工作设备…」打开这张卡片，这一格只留着给卡片定位；新会话页右上角没有「⋯」，照旧画 -->
+      <div v-if="workShown(current)" class="dd work-dd" :class="{ on: openDd === 'work', 'work-menu': !current.fresh }" @mouseenter="dev.loaded || loadDevices()">
         <button class="chip faint mode-chip work-chip" @click.stop="toggleDd('work'); loadDevices()">
           <span class="chip-text work-full">{{ dev.workBusy === current.id ? '正在保存…' : workText(current) }}</span><span class="work-short"><svg viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>{{ dev.workBusy === current.id ? '…' : workCount(current) }}</span><i v-if="devDot" class="rdot"></i></button>
         <div class="dd-panel modes work-panel">
-          <div class="dd-title">本会话可用设备</div>
-          <label class="switch"><input type="checkbox" checked disabled><i></i>{{ CLOUD }}<small class="work-state">Claude 所在主机</small></label>
-          <label v-for="d in dev.devices" :key="d.name" class="switch">
+          <div class="dd-title"><span class="work-heading"><span aria-hidden="true" class="dev-icon"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12"
+              height="8" rx="1"/><path d="M6 14h4M8 11v3"/></svg></span>本会话可用设备</span><button type="button" class="mini" @click="openDd = ''; addDevice()">＋ 添加<i v-if="devDot" class="rdot"></i></button></div>
+          <label class="switch"><input type="checkbox" checked disabled><i></i><span aria-hidden="true" class="dev-icon"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12"
+              height="8" rx="1"/><path d="M6 14h4M8 11v3"/></svg></span><span class="menu-row-name">{{ CLOUD }}</span><small class="work-state">Claude 所在主机</small></label>
+          <label v-for="d in dev.devices" :key="d.name" class="switch" :class="{ saving: dev.workBusy === current.id }" :aria-busy="dev.workBusy === current.id">
             <input type="checkbox" :checked="workOn(current, d.name)" :disabled="!!dev.workBusy || !!(current.fresh && current.busy)"
-              @change="toggleWork(current, d)"><i></i>{{ d.name }}<small class="work-state" :class="devState(d).cls">{{ devState(d).text }}</small></label>
+              @change="toggleWork(current, d, $event.target)"><i></i><span aria-hidden="true" class="dev-icon" :class="devState(d).cls"><svg v-if="d.kind === 'pc'" viewBox="0 0 16 16"><rect x="2" y="3" width="12"
+              height="8" rx="1"/><path d="M6 14h4M8 11v3"/></svg><svg v-else viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="5"
+              rx="1"/><rect x="3" y="9" width="10" height="5" rx="1"/><path d="M5.5 4.5h.01M5.5 11.5h.01"/></svg></span><span class="menu-row-name">{{ d.name }}</span><small class="work-state dev-state" :class="devState(d).cls">{{ devState(d).text }}</small></label>
           <p v-if="dev.loading && !dev.loaded" class="empty">正在加载设备列表…</p>
           <p v-if="dev.error" class="error">{{ dev.error }}</p>
           <p v-if="dev.workError" class="error">{{ dev.workError }}</p>
           <p v-if="devDot" class="empty">添加您的电脑后，Claude 可直接在其上操作</p>
-          <button type="button" class="dd-item" @click="openDd = ''; addDevice()"><span>＋ 添加设备<i v-if="devDot" class="rdot"></i></span></button>
         </div>
       </div>
       </div>
       <div class="chip-grp grp-r">
       <!-- 模型：悬停/点开列出可选的，点一下切换。列表是固定的三个 5.5 模型，GPT 号换成三个 GPT 模型（chat.js 的 modelList），不用连 CLI 去问；
            悬停时顺手取一下已经连着的会话此刻用的模型，好标出是哪一项。
-           思考强度也在这里：电脑上跟在模型名后面用「·」隔开（.effort-part，手机上不写），面板下半截选（手机电脑都有） -->
+           思考强度也在这里：跟在模型名后面用「·」隔开（.effort-part；这一排放不下时 app.js 的 fitTools 在 Remotes 缩成图标之后不写它，整排留在下看板原处的手机上也不写），面板下半截选（手机电脑都有） -->
       <!-- 新会话刚建成、第一条回复回来之前记录里还没有模型（current.model 空），照 modelOf 写选的或设置里的默认模型，
            不然这一格消失几秒、回复回来又冒出来（以前账号、上下文先挤在左边，回复回来才跳到右边） -->
       <div v-if="(current.model || current.fresh || modelOf(current).model) && !readonly" class="dd model-dd" :class="{ on: openDd === 'model' }" @mouseenter="loadInfo(false, false)">
@@ -516,39 +751,50 @@
         <div class="dd-panel modes">
           <div class="dd-title">模型<small v-if="modelBusy">切换中…</small></div>
           <!-- 新会话标签页没选模型时，标出这个号 Claude Code 设置里的默认模型，名字右边注明来源（不再单列一项「默认模型」） -->
-          <button v-for="m in modelList" :key="m.value" class="dd-item"
-                  :class="{ on: isModel(m.value, current.fresh || current.runModel ? modelOf(current).model
-                                                  : current.webModel || (info.tab === current.id && info.data?.model) || current.model) }"
-                  @click="setModel(m.value)">
+          <!-- 反重力号按额度池分两段（app.js 的 modelGroups），每段上面一行小字写是哪个池，和账号卡片里的两颗药丸对上；别的号一整段、没有小字 -->
+          <template v-for="g in modelGroups" :key="g.key">
+          <div v-if="g.title" class="dd-title model-pool">{{ g.title }}</div>
+          <button v-for="m in g.items" :key="m.value" class="dd-item"
+                  :class="{ on: isModel(m.value, menuModel) || (m.fast && isModel(m.fast, menuModel)) }"
+                  @click="setModel(menuTarget(m))">
             <span>{{ m.displayName }}<small v-if="!nativeTab(current) && current.fresh && !current.webModel && !modelOf(current).dflt && isModel(m.value, modelOf(current).model)"
               class="from-cc">来自 Claude Code 默认设置</small></span>
-            <small>{{ m.value }}</small>
+            <small>{{ menuTarget(m) }}</small>
           </button>
+          </template>
+          <label v-if="modelMenu.some(m => m.fast)" class="switch"><input type="checkbox" :checked="fastOn"
+            :disabled="modelBusy || !fastPair" @change="toggleFast($event.target)"><i></i><span class="menu-row-name">快速</span><small class="fast-price">2.5 倍价</small></label>
           <p v-if="modelError" class="error">{{ modelError }}</p>
           <!-- 思考强度：CLI 连着时替用户发一句 /effort（Claude 正在回复时排到这一轮结束才执行），没连着的下次发话带着新强度续接；
                对话里自己打 /effort、终端里改的，这里也跟着变。定下的这档还没有请求用上过时整条灰着，下面一行写明这一轮还按哪档、
                什么时候改用新的，有请求用上了就变回彩色。 -->
-          <div v-if="!nativeTab(current)" class="dd-title effort-title">思考强度<small v-if="effortBusy">切换中…</small></div>
+          <transition name="todo-fold"><div v-if="nativeHas(current, 'effort') && effortChoices(current).length">
+          <div class="dd-title effort-title">思考强度<small v-if="effortBusy">切换中…</small></div>
           <!-- 五档排成一行的滑动药丸：底下一颗白色滑块停在此刻生效的那档上，换档时滑过去（--i 是第几档）；
                没自己选过的，有回复就停在最近一条回复实际用的那档，还没有回复停在 Claude Code 设置里写的那档（独立环境是那个环境自己的设置），下面一行注明；
                设置里也没写的停在实例的默认档（dflt，服务器拉起 CLI 就带它），这是查看器内部怎么定的，不加说明 -->
-          <div v-if="!nativeTab(current)" class="effort-seg" :class="{ pending: effortOf(current).pending }"
-               :style="{ '--n': effortList.length, '--i': effortList.indexOf(effortOf(current).level) }">
+          <!-- 反重力号只列当前模型有的那几档（effortChoices），只有一档的模型整块不出 -->
+          <div class="effort-seg" :class="{ pending: effortOf(current).pending }"
+               :style="{ '--n': effortChoices(current).length, '--i': effortChoices(current).indexOf(effortOf(current).level) }">
             <i v-if="effortOf(current).level" class="effort-thumb"></i>
-            <button v-for="e in effortList" :key="e" type="button" :class="{ on: e === effortOf(current).level }"
+            <button v-for="e in effortChoices(current)" :key="e" type="button" :class="{ on: e === effortOf(current).level }"
                     @click="setEffort(e)">{{ e }}</button>
           </div>
+          </div></transition>
           <!-- 还不知道实际用的是哪档（这个会话还没有回复，或者是老版本 CLI 写的记录）就不提它 -->
           <small v-if="effortOf(current).pending" class="effort-from effort-pending">{{ current.running
             ? `本轮剩余请求仍使用${effortOf(current).used ? ' ' + effortOf(current).used : '原强度'}，下一轮起改用 ${effortOf(current).level}`
             : `尚未生效${effortOf(current).used ? `（最近一次请求使用 ${effortOf(current).used}）` : ''}，下一次请求起改用 ${effortOf(current).level}` }}</small>
           <small v-if="effortOf(current).level && !effortOf(current).set && !effortOf(current).dflt" class="effort-from">{{ effortOf(current).actual
             ? `未设置，最近一次请求使用 ${effortOf(current).level}` : `${effortOf(current).level} 来自 Claude Code 默认设置` }}</small>
-          <p v-if="!nativeTab(current) && !effortOf(current).level" class="empty">未设置时使用 Claude Code 默认强度</p>
+          <p v-if="nativeHas(current, 'effort') && effortChoices(current).length && !effortOf(current).level" class="empty">{{ nativeTab(current) ? '未设置时使用模型默认强度' : '未设置时使用 Claude Code 默认强度' }}</p>
           <p v-if="effortError" class="error">{{ effortError }}</p>
         </div>
       </div>
-      <span v-else-if="current.model" class="chip model-chip">{{ chipModel(current.model) }}</span>
+      <div v-else-if="readonly && current.model" class="dd model-dd" :class="{ on: openDd === 'model' }">
+        <button type="button" class="chip model-chip" @click.stop="toggleDd('model')">{{ current.model ? chipModel(current.model) : '模型' }}</button>
+        <div class="dd-panel modes"><div class="dd-title">模型<small>{{ current.model ? chipModel(current.model) : '未设置' }}</small></div></div>
+      </div>
       </div>
     </div>
     </isle>
@@ -565,7 +811,7 @@
                    第二行标签药丸、花费；时间（只写最大的一个单位，shortAgo）在最右边、上下居中，各行靠右对齐（列表是网格，每行用子网格）。
                    「⋯」和药丸右端的半圆同心，电脑上悬停才出来、盖住时间，手机上一直在、时间让到它左边。
                    新会话标签页、刚建成还没进列表的会话排在最上面（sessions.js 的 recentTabs）：第二行写正在创建、工作区或刚刚，没有「⋯」 -->
-              <button v-for="t in recentTabs" :key="t.id" class="dd-item side-sess" :class="{ on: t.id === active && !td.open }" @click="sideDone(); select(t)">
+              <button v-for="t in recentTabs" :key="t.id" class="dd-item side-sess" :class="{ on: t.id === active && !overPage }" @click="sideDone(); select(t)">
                 <i class="dot side-dot" :class="sideDot(t)"></i>
                 <span class="side-title">{{ t.fresh ? t.pending?.[0]?.text || '新会话' : t.title || fileName(t.path) }}</span>
                 <small class="side-meta">{{ t.fresh ? (t.busy ? '正在创建…' : t.cwd || '~') : '刚刚' }}</small>
@@ -600,7 +846,7 @@
               <!-- 一行连同它的子会话卡片包在 .side-fam 里：里面没有行距，卡片缩没了就不占地方；药丸和卡片合起来的影子画在它上面（lit，style.css 的 .side-fam） -->
               <div v-if="!(sideColdShut() && sec.coldAt >= 0 && i >= sec.coldAt && !inRow(s, active))" class="side-fam" :class="{ lit: subsShow(s) }">
               <!-- 子会话卡片展开着（fam-open）：这一行变成一颗白药丸，卡片垫在它后面往下长（样式见 style.css 的 .side-subs） -->
-              <button class="dd-item side-sess" :class="{ on: s.id === active && !td.open, 'cold-row': sideCold(s), 'fam-open': subsOpenRow(s) }"
+              <button class="dd-item side-sess" :class="{ on: s.id === active && !overPage, 'cold-row': sideCold(s), 'fam-open': subsOpenRow(s) }"
                       :data-cold="sec.coldAt >= 0 && i >= sec.coldAt && s.id !== active ? '' : null"
                       @click="sideDone(); openRecent(s)" v-longpress.quick="e => sideMenu(e, s)"
                       v-pin-swipe="sidePins ? () => togglePin(s) : null" :data-pin="s.pinned ? '取消置顶' : '置顶'" :data-id="s.id"
@@ -646,7 +892,7 @@
                     <button v-if="c.toggle" type="button" class="side-cold-head" :class="{ open: c.open }" :aria-expanded="c.open"
                             @click="toggleSubsCold(s)"><i class="side-cold-line"></i><svg class="side-grp-arrow" viewBox="0 0 16 16"
                             aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span>{{ c.n }} 个冷了的</span><i class="side-cold-line"></i></button>
-                    <button v-else class="dd-item side-sess side-child" :class="{ on: c.id === active && !td.open, 'cold-row': sideCold(c) }"
+                    <button v-else class="dd-item side-sess side-child" :class="{ on: c.id === active && !overPage, 'cold-row': sideCold(c) }"
                             @click="sideDone(); openRecent(c)" v-longpress.quick="e => sideMenu(e, c, true)" :data-id="c.id">
                       <i class="dot side-dot" :class="sideDot(c)"></i>
                       <!-- 一行：名字前面不画图标；它自己开过分身、子会话时名字后面跟分叉图标和个数（不能点，点进它在左上角看） -->
@@ -702,9 +948,9 @@
           </template>
           <template v-if="!readonly && me.multi && me.name">
             <div class="dd-group">个人设置<small>多设备同步</small></div>
-            <!-- 自动切号：当前的号被预测拦截拦下时，按自动挑号的排法换一个号接着发（server.switch_target），默认开着 -->
-            <label v-if="typeof globalSettings.autoSwitch === 'boolean'" class="switch"><input type="checkbox"
-              :checked="globalSettings.autoSwitch" :disabled="switchBusy" @change="setAutoSwitch($event.target)"><i></i>自动切换账号</label>
+            <!-- aws 会话整段重写前先确认（users.aws_rewrite_ask，默认开）：关了就不弹框，服务器替自己点确定、接着发（convo.routes.rewrite_tick）；旧后端不给，不出 -->
+            <label v-if="typeof globalSettings.awsRewriteAsk === 'boolean'" class="switch"><input type="checkbox"
+              :checked="globalSettings.awsRewriteAsk" :disabled="rewriteBusy" @change="setAwsRewrite($event.target)"><i></i>aws 会话整段重写前先确认</label>
             <!-- 振动反馈：点按钮、侧边栏和会话区滑到位、语音输入时手机振一下（util.js 的 buzz），默认开（users.vibrate）；
                  浏览器没有振动接口（iPhone）时不出 -->
             <label v-if="canBuzz && typeof globalSettings.vibrate === 'boolean'" class="switch"><input type="checkbox"
@@ -779,10 +1025,17 @@
           <!-- 桌面应用全屏打开（设备级）：装到桌面（PWA）以后整个应用窗口全屏，记在这台设备的 cookie 里，
                服务器按它给清单（server.py 的 /manifest.json、sessions.js 的 setPwaFull）；旧后端不给 cookie 名，不出 -->
           <label v-if="pwaCookie" class="switch"><input type="checkbox" :checked="pwaFull" @change="setPwaFull($event.target)"><i></i>桌面应用以全屏打开</label>
+          <!-- 后台完工通知（设备级，notify.js）：会话一轮做完了、这台设备上查看器不在前台时弹系统通知（Chrome、火狐经网页推送，服务器 core/notify.py）。
+               服务器不给公钥（旧后端、只读实例）、浏览器没有网页推送（安卓壳的 WebView、iPhone）、不是 https 时不出。下面一行是打开、关掉的结果 -->
+          <label v-if="pushOk" class="switch"><input type="checkbox" :checked="pushOn" :disabled="pushBusy"
+            @change="setPush($event.target)"><i></i>后台完工通知</label>
+          <transition name="fam-num" mode="out-in"><p v-if="pushOk && pushNote" :key="pushNote" class="global-note"
+            :class="{ error: pushErr }">{{ pushNote }}</p></transition>
           <label v-for="(label, key) in filterLabels" :key="key" class="switch">
             <input type="checkbox" v-model="show[key]"><i></i>{{ label }}
           </label>
           <label class="switch"><input type="checkbox" v-model="follow"><i></i>跟随最新</label>
+          <label class="switch"><input type="checkbox" v-model="sideBalance"><i></i>侧栏显示余额</label>
           <!-- 固定使用垂直标签栏（sessions.sideTabs，设备级，默认关）：标签页只竖着列在侧边栏「最近」上面，底下没有栏 -->
           <label class="switch"><input type="checkbox" v-model="vertTabs"><i></i>固定使用垂直标签栏</label>
           <label class="switch">
@@ -831,15 +1084,16 @@
        从账号页打开的账本、设备这些弹窗盖在侧边栏上面，关了回到账号页 -->
   <!-- 进场、退场放完（滑到位）振一下：app.js 的 sideSettled；退场时会话区正在翻页（点了会话）就只振翻页那下（sideHidden） -->
   <isle n="side">
-  <transition name="side-in" :duration="260" @after-enter="sideSettled" @after-leave="sideHidden">
+  <transition name="side-in" :duration="260" @after-enter="sideSettled(false)" @after-leave="sideHidden(false)">
   <!-- 手机上在对话区往右拖跟手拉出它（拖的时候 sideDrag 让它先露出来），在它上面往左拖跟手收起（app.js 的 startSideDrag、onSideTouchMove） -->
   <div v-show="sideOpen || sideDrag" class="side-wrap" @touchstart.passive="onSideTouchStart" @touchmove.passive="onSideTouchMove"
        @touchend.passive="onSideTouchEnd" @touchcancel.passive="onSideTouchCancel" @click.capture="onSideClickCapture">
   <div class="side-shade" @click="sideOpen = false"></div>
   <!-- 账号页、设置页铺满全屏（full），会话那一页右边留缝 -->
-  <!-- with-todo：「新会话」底下多一颗「待办」，顶上那块实心的高出一截，列表跟着往下让 -->
+  <!-- with-todo：「新会话」底下多一颗「待办」，顶上那块实心的高出一截，列表跟着往下让；with-eat：再多一颗「吃什么」，再高一截 -->
   <!-- me-page：账号页，宽屏分两列，内容比设置页宽（style.css 的 .side-me-grid） -->
-  <aside class="side" :class="{ full: sideView !== 'main', 'me-page': sideView === 'me', 'with-todo': !readonly && me.todos }" aria-label="侧边栏">
+  <aside class="side" :class="{ full: sideView !== 'main', 'me-page': sideView === 'me', 'with-todo': !readonly && me.todos,
+                                'with-eat': eatOn(globalSettings.features) }" aria-label="侧边栏">
     <!-- 阴影单独一层（style.css 的 .side-glow），收着、拉出来时跟着压暗的那层淡入淡出 -->
     <i class="side-glow" aria-hidden="true"></i>
     <div class="side-scroll" @scroll.passive="onSideScroll">
@@ -851,7 +1105,7 @@
       <template v-if="sideTabList">
         <div class="dd-title side-tabs-head">标签页</div>
         <div class="side-tabs">
-          <button v-for="t in tabs" :key="t.id" type="button" class="dd-item side-sess side-tab" :class="{ on: t.id === active && !td.open }"
+          <button v-for="t in tabs" :key="t.id" type="button" class="dd-item side-sess side-tab" :class="{ on: t.id === active && !overPage }"
                   @click="sideDone(); select(t)" v-longpress.quick="e => tabMenu(e, t)"
                   @mouseenter="showTabTip($event, t, true)" @mouseleave="tabTip.tab = null">
             <i class="dot side-dot" :class="sideDot(t)"></i>
@@ -876,7 +1130,7 @@
       <p v-if="!me.loaded" class="empty">{{ me.error ? `身份验证失败：${me.error}` : '正在验证身份…' }}
         <button v-if="me.error" type="button" class="ico-btn ico-re ico-sm" aria-label="重试" @click="loadMe()"></button></p>
       <template v-else>
-        <div class="side-who"><b>{{ me.name || me.guestName }}</b><small v-if="me.admin">查看器账号</small></div>
+        <div class="side-who"><b>{{ dn(me.name) || me.guestName }}</b><small v-if="me.admin">查看器账号</small></div>
         <!-- 设备、统计、列表三块（side-me-grid）：窄屏照旧从上往下排（网格不占位，三块直接排在 side-body 里）；
              宽屏分两列（用户要求），左边余额、额度计划、用量、名下合成一张大卡片（side-stats），右边设备卡片、下面列表。
              一张统计都没有（游客、旧后端）就不分列（solo） -->
@@ -909,6 +1163,9 @@
           <button v-if="showBalance && !bal.unsupported" type="button" class="side-card" @click="openLedger()">
             <span class="side-plans-head"><svg class="side-ico" viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path
               d="M2 7h9.5M11 10h.01"/><path d="M4 4l6-2 1 2"/></svg><b>余额</b><b class="side-card-num" :class="{ neg: me.balance < 0 }">{{ fmtPts(me.balance) }}</b></span>
+            <!-- 查看器账号给他单独放宽了透支线（me.overdraft 是他自己的线，users.overdraft_of）才写这一行；线是 0 的人不写。
+                 出现、消失、数变了都淡入淡出（按数做 key） -->
+            <transition name="todo-fold" mode="out-in"><small v-if="me.overdraft < 0" :key="me.overdraft" class="side-card-note">可透支至 {{ fmtPts(me.overdraft) }}</small></transition>
             <line-chart v-if="bal.data" :series="[{ key: 'b', label: '余额', values: bal.data.values, cls: 'me', area: true }]"
                         :times="bal.data.times" :fmt="v => money(v)" :height="78" idle="最近 30 天"></line-chart>
             <small v-else class="side-card-note" :class="{ neg: bal.error }">{{ bal.error || '正在加载…' }}</small>
@@ -933,10 +1190,14 @@
           </button>
           <!-- 名下（stats.js，原来叫「我的号」）：自己是号主的号一个一张，和额度计划差不多大。能用的在前、最近用过的在前，
                手机上露两个、宽屏露三个，其余点「展开全部」。每张写 5 小时和本周还剩多少、开通到到期走到哪了、自己和别人各在上面花了多少；
-               点了直接打开这个号的预定面板。旧后端没有接口、或者名下没有号，就没有这块 -->
-          <section v-if="ownedRows.length" class="side-card side-owned">
+               点了直接打开这个号的预定面板。旧后端没有接口、或者名下没有号，就没有这块。
+               开放了自助加号的实例（me.selfAdd）一直显示这块：标题右边「＋ 添加号」（js/selfadd.js），名下还没有号时写一句说明 -->
+          <section v-if="ownedRows.length || me.selfAdd" class="side-card side-owned">
             <span class="side-plans-head"><svg class="side-ico" viewBox="0 0 16 16"><circle cx="5.5" cy="8" r="3"/><path
-              d="M8.5 8H14M12 8v2.5M14 8v2"/></svg><b>名下</b><small>{{ ownedRows.length }} 个</small></span>
+              d="M8.5 8H14M12 8v2.5M14 8v2"/></svg><b>名下</b><small>{{ ownedRows.length }} 个</small><button v-if="me.selfAdd"
+              type="button" class="side-devs-add" @click="openSelfAdd()">＋ 添加号</button></span>
+            <transition name="todo-fade"><p v-if="!ownedRows.length && me.selfAdd" class="side-devs-empty sa-empty">还没有名下的号。点「＋ 添加号」可以把自己的
+              AI 账号接进来，在添加页面查看开放范围和计费说明</p></transition>
             <transition-group name="own" tag="div" class="own-list">
               <button v-for="o in ownedShown" :key="o.name" type="button" class="own-card" :class="{ dead: o.status }" @click="openReserve(o.name)">
                 <span class="own-head"><acct-tag :name="o.name" :family="acctFamily(o.name)" color></acct-tag>
@@ -970,6 +1231,13 @@
             <svg class="side-ico" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="6" cy="7" r="1.4"/>
               <path d="M3.8 11c.5-1.1 1.2-1.7 2.2-1.7s1.7.6 2.2 1.7M10 6.5h2M10 9h2"/></svg>
             <span>人设卡</span><i class="side-chev"></i></button>
+          <!-- 吃什么（eat.js）：一行开关，默认关（users.features 的 eat）；开着侧边栏「待办」底下才有「吃什么」，斜杠指令 /吃什么 也跟着它。
+               整行都能点（外面是 label），开关在最右；存的时候灰着点不了，没存上由 setFeature 报错、开关弹回去 -->
+          <label v-if="me.eat && globalSettings.features" class="side-row side-switch">
+            <svg class="side-ico" viewBox="0 0 16 16"><path d="M2 7.5h12a6 6 0 0 1-12 0z"/><path d="M5.5 14h5M6.3 5.2c0-.9.7-1.2.7-2.2M9.3 5.2c0-.9.7-1.2.7-2.2"/></svg>
+            <span>吃什么</span>
+            <span class="switch"><input type="checkbox" :checked="globalSettings.features.eat === true" :disabled="!!featureBusy"
+              @change="setFeature('eat', $event.target.checked)"><i></i></span></label>
           <a v-if="!readonly && accounts.some(a => a.apiAccess)" class="side-row" href="api-access.html" target="_blank" rel="noopener" style="text-decoration:none">
             <svg class="side-ico" viewBox="0 0 16 16"><circle cx="5.5" cy="5.5" r="3"/><path d="M7.7 7.7 13 13m-2-2 1.5-1.5M9.5 9.5 11 8"/></svg>
             <span>API 密钥</span><i class="side-chev"></i></a>
@@ -989,8 +1257,12 @@
             <span>设置</span><i class="side-chev"></i></button>
           <!-- 头像（avatar.js）：前面画现在的头像，没传过直接选图，传过了先弹菜单（换一张、恢复成文字头像）；旧后端不给 avatar 就没有这一行 -->
           <button v-if="me.multi && me.name && me.avatar !== undefined" type="button" class="side-row" :disabled="avatarBusy" @click="avatarRow($event)">
-            <i class="side-avatar side-ico-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ me.name.slice(0, 1) }}</template></i>
+            <i class="side-avatar side-ico-avatar"><img v-if="avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ dn(me.name).slice(0, 1) }}</template></i>
             <span>头像</span><small v-if="avatarBusy">正在上传…</small><i class="side-chev"></i></button>
+          <!-- 改名（users.js 的 nick）：只改界面上显示的名字，注册名照旧能登录；右边小字是现在显示的名字。旧后端不给 names 就没有这一行 -->
+          <button v-if="me.multi && me.name && me.names" type="button" class="side-row" @click="openNick()">
+            <svg class="side-ico" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-8 8H2.5v-3zM9 4l3 3"/></svg>
+            <span>名字</span><small>{{ dn(me.name) }}</small><i class="side-chev"></i></button>
           <!-- 改密码、退出登录接在同一张列表里，间距和上面一样（用户反馈以前另起一组、中间空一大截没必要） -->
           <button v-if="me.multi && me.name" type="button" class="side-row" @click="openPassword()">
             <svg class="side-ico" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
@@ -1017,7 +1289,8 @@
           <button v-if="sideWide" type="button" class="side-round" aria-label="收起侧边栏" @click="sideOpen = false">
             <svg class="ico24" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
         </div>
-        <button v-if="!readonly" type="button" class="side-new" @click="sideDone(); openFresh()">
+        <!-- 开着二次元风格界面时右边叠一条灰度的小小蓝白（side-kanban、kanban，样式在 43-family-sidebar-list.css；待办那颗同样） -->
+        <button v-if="!readonly" type="button" class="side-new side-new-main side-kanban" :class="{ kanban: feature('persona') }" @click="sideDone(); openFresh()">
           <svg class="ico24" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
             <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>新会话</button>
         <!-- 待办（todos.js）：紧挨着新会话，点了主区域换成待办页；开着时垫主题色浅底，右边写几条在做。
@@ -1025,6 +1298,11 @@
         <button v-if="!readonly && me.todos" type="button" class="side-new side-todo" :class="{ on: td.open }" @click="sideDone(); openTodos()">
           <svg class="ico24" viewBox="0 0 24 24"><path d="M3.5 6.5l1.8 1.8 3.2-3.4M3.5 15.5l1.8 1.8 3.2-3.4M12 7h8.5M12 16h8.5"/></svg>待办<small
             v-if="counts.doing">{{ counts.doing }} 工作中</small></button>
+        <!-- 吃什么（eat.js）：放在待办底下，账号页里的开关开着才有；点了主区域换成吃什么页 -->
+        <transition name="side-eat">
+        <button v-if="eatOn(globalSettings.features)" type="button" class="side-new side-todo side-eat" :class="{ on: ea.open }" @click="sideDone(); openEat()">
+          <svg class="ico24" viewBox="0 0 24 24"><path d="M3.5 11.5h17a8.5 8.5 0 0 1-17 0z"/><path d="M8 20.5h8M9 7.5c0-1.3 1-1.7 1-3M13 7.5c0-1.3 1-1.7 1-3"/></svg>吃什么</button>
+        </transition>
       </template>
       <template v-else>
         <button type="button" class="side-round side-back" aria-label="返回" @click="sideView = sideView === 'set' ? 'me' : 'main'">
@@ -1036,7 +1314,9 @@
          右边齿轮也进账号页（设置页在账号页列表里）。上面还有会话没滚出来时，上沿露出一条淡出（more） -->
     <footer v-show="sideView === 'main'" class="side-foot" :class="{ more: sideMoreBelow }">
       <button type="button" class="side-me" @click="sideView = 'me'">
-        <i class="side-avatar"><img v-if="me.name && avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ (me.name || me.guestName || '?').slice(0, 1) }}</template></i><span>{{ me.name || me.guestName }}</span></button>
+        <i class="side-avatar"><img v-if="me.name && avatarSrc" :src="avatarSrc" alt=""><template v-else>{{ (dn(me.name) || me.guestName || '?').slice(0, 1) }}</template></i><span>{{ dn(me.name) || me.guestName }}</span>
+        <transition name="side-balance" mode="out-in"><small v-if="sideBalance && showBalance" :key="fmtPts(me.balance)" class="side-balance" :class="{ neg: me.balance < 0 }">余额 {{ fmtPts(me.balance) }}</small></transition>
+      </button>
       <button type="button" class="side-round side-gear-btn" aria-label="账号" @click="sideView = 'me'">
       <!-- 齿轮：Lucide 图标库的 settings（ISC 许可），24 格画布 -->
       <svg class="side-gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -1048,6 +1328,21 @@
   </transition>
   </isle>
 
+  <!-- 账号表仍是同一份模板；窄屏移到右侧抽屉，和会话栏共用跟手、吸附和就位反馈。 -->
+  <isle n="account-drawer">
+  <transition name="side-in" :duration="260" @after-enter="sideSettled(true)" @after-leave="sideHidden(true)">
+    <div v-show="!sideWide && (acctDrawerOpen || acctDrag)" class="acct-drawer-wrap"
+      @touchstart.passive="onSideTouchStart" @touchmove.passive="onSideTouchMove" @touchend.passive="onSideTouchEnd"
+      @touchcancel.passive="onSideTouchCancel" @click.capture="onSideClickCapture">
+      <div class="side-shade" @click.stop="closeAcctDrawer"></div>
+      <aside class="side acct-drawer-side" aria-label="账号选择">
+        <i class="side-glow" aria-hidden="true"></i>
+        <div class="bar-tools acct-drawer-tools"><div id="acct-drawer-slot" class="dd on acct-drawer-dd"></div></div>
+      </aside>
+    </div>
+  </transition>
+  </isle>
+
   <isle n="main">
   <template v-if="current">
     <div class="logwrap" :class="{ sliding: !!slide.to }">
@@ -1056,7 +1351,7 @@
            换页时跟着新会话页一起滑：点标签页翻页时按翻页的方向滑进滑出（clouds-fwd / clouds-back，和 .log 的 slide-in、slide-out 同一套动画）；
            跟手翻页时由 app.js 的 render 跟着起手那页挪，停稳时已经挪出屏幕，这里不再放动画（clouds-none） -->
       <transition :name="slide.from ? (slide.dir < 0 ? 'clouds-back' : 'clouds-fwd') : 'clouds-none'">
-      <div v-if="current.fresh && !td.open" :key="current.id" class="fresh-clouds" :class="{ gone: current.busy || current.pending.length }"
+      <div v-if="current.fresh && !overPage" :key="current.id" class="fresh-clouds" :class="{ gone: current.busy || current.pending.length }"
            aria-hidden="true"><i></i><i></i><i></i><fresh-ripple v-if="feature('persona')"></fresh-ripple></div>
       </transition>
       <!-- 每个标签各留一份渲染好的内容，切换只是显示/隐藏，不重建；展开折叠、图片加载会改变高度，刻度尺跟着重算 -->
@@ -1081,7 +1376,7 @@
           <div v-if="feature('persona')" class="kao"><xxlb-live2d :kao="tab.kao" :active="tab.id === active"
             :cheer="!!(tab.busy || tab.pending.length)"></xxlb-live2d></div>
           <!-- 问候（照 Gemini 新会话页正中那句大字）：按时段问好接用户名（chat.js 的 greet），颜文字有的话在它上面 -->
-          <h1 class="fresh-hi">{{ greet(me.name) }}</h1>
+          <h1 class="fresh-hi">{{ greet(dn(me.name)) }}</h1>
           </div>
           <div class="fresh-opts"><div class="fresh-opts-in">
           <div class="fresh-form">
@@ -1105,10 +1400,10 @@
                            { value: 'shared', short: '共用', label: '共用环境' }]"></ui-select>
               <input v-model="tab.cwd" class="cwd-pill" :disabled="tab.busy" :placeholder="homeOf(tab.environment) || '~'" aria-label="工作目录"></span></div>
             <p v-if="environments.error && !me.newUser" class="error">{{ environments.error }} <button type="button" class="ico-btn ico-re ico-sm" aria-label="重试" @click="loadEnvironments()"></button></p>
-            <!-- 工作设备不在这里：和会话里一样收在输入框下面那排小标签的 Remotes 里（上面 work-dd） -->
+            <!-- 工作设备不在这里：收在输入框下面那排小标签的 Remotes 里（上面 work-dd；会话建好以后改从右上角「⋯」进） -->
             <!-- 标签对所有人一直有（没有开关），一开始选好这台设备上次选的（sessions.js 的 freshPrefs）；
                  人设卡跟着设置里的二次元（sessions.feature） -->
-            <div class="field">标签<tag-picker v-model="tab.tags" :options="allTags"></tag-picker></div>
+            <div class="field">标签<tag-picker v-model="tab.tags" :options="allTags" :load-state="tagLoad" @load="loadTags" @retry="retryTags"></tag-picker></div>
             <!-- 人设卡（personas.js）：一开始选中的是自己设的默认（没设是不用），界面上不写「默认」 -->
             <template v-if="me.personas && feature('persona')">
               <div class="field">人设卡<span class="fresh-persona"><ui-select :model-value="personaOf(tab)" :disabled="tab.busy"
@@ -1151,22 +1446,36 @@
               <template v-for="a in rows" :key="a.name">
                 <div v-for="q in [quotaCells(a.name)]" :key="a.name" class="fresh-acct acct-row" role="button" tabindex="0"
                      v-show="tab.acctOpen || shown.includes(a.name)"
-                     :class="{ on: a.name === picked, out: q.out, 'week-out': q.weekOut, 'acct-bal': !!q.balance, blocked: none }"
+                     :class="{ on: a.name === picked, out: q.out, 'week-out': q.weekOut, 'acct-bal': !!q.balance || !!q.agy, blocked: none }"
                      @click="none || pickFreshAccount(tab, a.name); tab.acctOpen = false"
                      @keydown.enter.self.prevent="none || pickFreshAccount(tab, a.name); tab.acctOpen = false"
                      @keydown.space.self.prevent="none || pickFreshAccount(tab, a.name); tab.acctOpen = false"
                      v-longpress="() => accountRound(a.name)">
                   <span class="acct-name"><acct-tag :name="a.name" :family="acctFamily(a.name)" color loop-out></acct-tag><small v-if="promoTag(a.name) || me.owns.includes(a.name) || q.peak || q.fableOut || a.name.endsWith('（API回环）')"><span
                     class="marks-up"><b v-if="me.owns.includes(a.name)" class="paid-mark mine-mark">Owned</b><b v-if="q.peak"
-                    class="paid-mark peak-tag" :class="{ off: q.peak.off }">{{ q.peak.label }}</b><transition name="mark-pop"><b
-                    v-if="q.fableOut" class="paid-mark fable-out">Fable 用完</b></transition><b v-for="p in [promoTag(a.name)]" v-show="p"
-                    :key="'promo'" class="paid-mark promo-mark">{{ p?.badge }}</b></span><b
+                    class="paid-mark peak-tag" :class="{ off: q.peak.off }">{{ q.peak.label }}</b><transition name="mark-pop" mode="out-in"><b
+                    v-if="q.fableOut" :key="q.fableNone ? 'none' : 'out'" class="paid-mark fable-out">{{ q.fableNone ? '无 Fable' : 'Fable 用完' }}</b></transition><template v-for="p in [promoTag(a.name)]"
+                    :key="'promo'"><b v-if="p" class="paid-mark promo-mark">{{ p.badge }}</b></template></span><b
                     v-if="a.name.endsWith('（API回环）')" class="loop-mark">API回环</b></small></span>
                   <!-- 本周用完的号只占一行：号名和一句「本周用完了，几时重置」（和看板账号面板一样） -->
                   <small v-if="q.weekOut" class="acct-week-out">本周额度已用尽{{ q.week.reset ? `，${q.week.reset} 重置` : '' }}</small>
+                  <!-- 反重力号：两家各管各的额度，占余额那一格画两组（quota.js 的 agyCells），这一行按余额行排（acct-bal，各主题、窄屏的定位照旧）：
+                       每组一行，前面写是哪一家，后面「5h」「周」各一小格（百分比、重置倒数、细血条），Gemini 那组 agy 不给 5 小时就不写 -->
+                  <template v-else-if="q.agy">
+                    <span class="acct-balance agy-fresh">
+                      <span v-for="g in q.agy" :key="g.key" class="agy-fresh-g"><small class="agy-fresh-label">{{ g.label }}</small><template
+                        v-for="(c, i) in [g.five, g.week]" :key="i"><span v-if="i || g.key !== 'gemini'" class="agy-fresh-c"><small
+                        class="acct-dim">{{ i ? '周' : '5h' }}</small><b :class="[c?.cls, { 'q-own': c?.own }]">{{ c ? c.own || c.value : '–' }}<transition
+                        name="mark-pop"><small v-if="c?.mineShort" class="q-mine">{{ c.mineShort }}</small></transition></b><small v-if="c?.inText" class="q-in">{{ c.inText }}</small><span
+                        class="q-bar"><quota-segs v-if="c" :f="c"></quota-segs></span></span></template></span>
+                    </span>
+                    <small class="acct-dim acct-ts"><span class="ts-long">{{ !q.tsAt ? '–' : shortAgo(q.tsAt) }}</span><span class="ts-short">{{ q.tsAt ? 'updated ' + agoEn(q.tsAt) : '–' }}</span></small>
+                    <span v-if="a.proxy" class="acct-proxy">{{ a.proxy.port }} <small>{{ a.proxy.region }}</small></span>
+                    <small v-else class="acct-dim">{{ a.proxy === null ? '直连' : '服务器版本过旧' }}</small>
+                  </template>
                   <!-- API 号（DeepSeek）：一格平台余额加峰谷到几点，同看板的账号面板 -->
                   <template v-else-if="q.balance">
-                    <small class="acct-balance" :class="{ low: q.balance.low }">{{ q.balance.text }}<small
+                    <small class="acct-balance" :class="{ low: q.balance.low, wrap: q.balance.wrap }">{{ q.balance.text }}<small
                       v-if="q.balance.until" class="acct-dim"> · {{ q.balance.until }}</small></small>
                     <small class="acct-dim acct-ts"><span class="ts-long">{{ !q.tsAt ? '–' : shortAgo(q.tsAt) }}</span><span class="ts-short">{{ q.tsAt ? 'updated ' + agoEn(q.tsAt) : '–' }}</span></small>
                     <span v-if="a.proxy" class="acct-proxy">{{ a.proxy.port }} <small>{{ a.proxy.region }}</small></span>
@@ -1182,6 +1491,17 @@
                     <span v-if="a.proxy" class="acct-proxy">{{ a.proxy.port }} <small>{{ a.proxy.region }}</small></span>
                     <small v-else class="acct-dim">{{ a.proxy === null ? '直连' : '服务器版本过旧' }}</small>
                   </template>
+                  <!-- 热会话名额（quota.js 的 hotLine，服务器 hot_slots.quota_extra）：限额的号底下一行小字，点开是占着名额的会话，点会话跳过去；点这里不选号 -->
+                  <transition name="acct-hot-list"><div v-if="hotLine(a.name)" class="acct-hot" @click.stop @keydown.stop>
+                    <template v-for="h in [hotLine(a.name)]" :key="'hot'"><button type="button" class="acct-hot-line" :class="{ full: h.full, open: h.open }"
+                            :aria-expanded="h.open" @click="toggleHot(a.name)"><transition name="mark-pop" mode="out-in"><span :key="h.text">{{ h.text }}</span></transition><svg
+                            viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button>
+                    <transition name="acct-hot-list"><div v-if="h.open" class="acct-hot-list"><transition-group name="acct-hot-row" tag="ul">
+                      <li v-if="!h.rows.length" key="none" class="acct-hot-none">没有占着名额的会话</li>
+                      <li v-for="s in h.rows" :key="s.sid"><button type="button" @click="openHotSid(s.sid)">{{ s.title }}</button><small><transition name="mark-pop"
+                        mode="out-in"><span :key="s.left">{{ s.left }}</span></transition><template v-if="s.who && !s.mine"> · {{ s.who }}</template></small></li>
+                    </transition-group></div></transition></template>
+                  </div></transition>
                 </div>
               </template>
             </div>
@@ -1219,12 +1539,14 @@
           <span v-if="tab.earlier" class="spinner small"></span>
           {{ tab.earlier ? '正在加载更早的内容…' : `还有 ${tab.offset} 条更早的内容，点击加载` }}
         </p>
-        <item-row v-for="(item, i) in tab.rows" :key="tab.gen + '#' + item.seq" v-memo="[item, tab.results[item.id], mdUser, pointsVer, item === tab.lastUser, procMark(item)]"
+        <!-- drafts：这条回复边写边出、还没写进记录的正文，接在它已有的气泡里（tabs.js 的 draftHost、draftIn） -->
+        <item-row v-for="(item, i) in tab.rows" :key="tab.gen + '#' + item.seq" v-memo="[item, tab.results[item.id], mdUser, pointsVer, item === tab.lastUser, procMark(item), item === tab.draftHost && tab.draftIn]"
                   :class="{ 'last-user': item === tab.lastUser }" :item="item" :result="tab.results[item.id]" :results="tab.results"
+                  :drafts="item === tab.draftHost ? tab.draftIn : null"
                   :data-idx="i" :data-seq="item.seq" @open="addTab" @qun-at="atMember"></item-row>
         <!-- 刷新页面、服务器重启以后还在恢复队伍里排着或正在开（tabs.js 的 reopen），切过来就先开它 -->
         <p v-if="tab.loading" class="empty"><span class="spinner small"></span> 正在加载…</p>
-        <p v-else-if="!tab.fresh && !tab.rows.length && !tab.running && !tab.loadError" class="empty">暂无内容</p>
+        <p v-else-if="!tab.fresh && !tab.rows.length && !tab.running && !tab.sending && !tab.pending.length && !tab.loadError" class="empty">暂无内容</p>
         <!-- 内容没取到（或推送来的没接上、补拉又失败）：写明原因，给个重试 -->
         <p v-if="tab.loadError" class="empty error load-err">内容加载失败：{{ tab.loadError }}
           <button type="button" class="ico-btn ico-re ico-sm" aria-label="重试" @click="retrySync(tab)"></button></p>
@@ -1234,42 +1556,74 @@
           <span v-if="tab.later" class="spinner small"></span>
           {{ tab.later ? '正在加载后面的内容…' : `后面还有 ${tab.total - tab.offset - tab.items.length} 条内容，点击加载` }}
         </p>
+        <transition name="side-subs-text"><p v-if="tab.qunError" class="error">{{ tab.qunError }}
+          <button type="button" :disabled="tab.qunLoading" @click="retryQun(tab)">重试同步</button></p></transition>
         <template v-if="!tab.cut">
         <!-- 刚发出、还没写进会话记录的话 -->
         <div v-for="p in tab.pending" :key="p.id" class="row sending" :class="{ 'todo-split': todoSplit(p.text)?.said }">
           <!-- 从待办开出的第一句，和写进记录后一样拆成两个气泡（util.js 的 todoSplit） -->
           <div v-if="todoSplit(p.text)?.said" class="bubble me auto"><div class="plain">{{ todoSplit(p.text).note }}</div></div>
-          <div class="bubble me" :class="{ auto: todoSplit(p.text) && !todoSplit(p.text).said }">
-            <small>{{ p.mid ? '插话' : $who.me }} · 发送中…</small>
+          <!-- 出了岔子（没发出、服务器没收到、送达待确认、等号、点开了可取消）：状态写在气泡里，按钮直接点（send-fix.js 的 sendFix） -->
+          <div class="bubble me" :class="{ auto: todoSplit(p.text) && !todoSplit(p.text).said, 'send-alert': !!sendFix(tab, p), 'send-tap': sendTappable(tab, p) }"
+               @click="sendTap(tab, p)">
+            <transition name="send-fix" mode="out-in">
+              <div v-if="sendFix(tab, p)" :key="sendFix(tab, p).key" class="send-fix" :class="'t-' + sendFix(tab, p).tone" role="status" aria-live="polite">
+                <span class="send-fix-text">{{ sendFix(tab, p).text }}</span>
+                <span v-if="sendFix(tab, p).acts.length" class="send-fix-acts">
+                  <button v-for="a in sendFix(tab, p).acts" :key="a.id + (a.warn ? '!' : '')" type="button" class="send-fix-btn"
+                          :class="{ main: a.main, warn: a.warn }" :disabled="!!p.busy || p.checking" @click.stop="sendAct(tab, p, a.id)">{{ a.label }}</button>
+                </span>
+              </div>
+            </transition>
+            <small>{{ p.mid ? '插话' : $who.me }} · {{ pendingText(p) }}</small>
             <img v-for="(src, i) in (p.shots || [])" :key="i" :src="src">
             <div v-if="p.text" class="plain">{{ todoSplit(p.text)?.said || p.text }}</div>
           </div>
         </div>
+        <!-- 边生成边推的正文（tabs.js 的 onPush、draft.js）：Claude 正在写、还没写进会话记录的那段，这条回复在记录里还没有气泡时单独画一行
+             （有了就接在那个气泡里，见上面 item-row 的 drafts）。长得和正式的请求气泡一模一样（头部、段的排法、和上一个气泡连成一块），淡一点：
+             记录里出现同一段就换成正式的那一行，高度不变、只从淡色亮回来（minimap.js 的 flowLeave 这一下直接拿掉，flow.js 的 after 接着它的高度）。
+             进来时从 0 长出来、淡入（flow.js），多了字从原来的高度弹到新的（v-grow），这一轮被打断、出错没写进记录的淡出、收起 -->
+        <transition-group :css="false" @leave="flowLeave">
+          <div v-for="g in tab.draftOut" :key="'draft#' + g.mid" class="row k-call drafting" :data-mid="g.mid" v-grow="g.parts.map(x => x.n).join()">
+            <div class="bubble ai call"><small class="ai-head"><span :class="draftHead(tab, g).cls || null">{{ draftHead(tab, g).name }}</span><span
+              v-if="draftHead(tab, g).effort" class="effort"> · {{ draftHead(tab, g).effort }}</span> · {{ clock(g.parts[0].t) }}</small><div class="fold-body"><div
+              v-for="x in g.parts" :key="x.k" class="call-part p-text"><div class="md" v-md="x.view"></div></div></div></div>
+          </div>
+        </transition-group>
         <!-- 从发出消息到这一轮回复全部结束，Claude 气泡的位置一直是状态那一块（下面 work-now） -->
         <!-- 这一轮结束了但后台还挂着任务（后台命令、后台子代理）：结束后 Claude 会自己接着说，挂着期间也不会被空闲回收。
              这两行用不动的小钟、没有进度条（会动的状态会让人以为这一轮还在干活，发话就成了插话或打断） -->
+        <!-- 这几行和下面这一轮的状态进来时从 0 长出来（flow.js），走的时候淡出、收起（minimap.js 的 flowLeave），不把上下的内容一下顶开、一下收回 -->
         <isle n="work">
+        <transition :css="false" @leave="flowLeave">
         <div v-if="!tab.running && tab.bg?.length" class="row working bg-work">
           <span class="bg-mark"></span>
           <span class="work-src">工具</span>
           <small>后台任务运行中（{{ tab.bg.length }} 个）：{{ bgLine(tab) }}，完成后 Claude 将继续回复</small>
         </div>
+        </transition>
         <!-- Claude 约了过一会儿自己接着干（ScheduleWakeup、定时任务）：在那之前不会被空闲回收，写明几点 -->
-        <div v-if="!tab.running && tab.wake" class="row working bg-work">
+        <transition :css="false" @leave="flowLeave">
+        <div v-if="tab.timer || (!tab.running && tab.wake)" class="row working bg-work">
           <span class="bg-mark"></span>
-          <span class="work-src">Claude Code</span>
-          <small>{{ wakeLine(tab) }}</small>
+          <span class="work-src">{{ tab.timer ? '定时任务' : 'Claude Code' }}</span>
+          <Transition name="fade" mode="out-in"><small :key="tab.timer?.error || !!tab.timer?.queued">{{ wakeLine(tab) }}</small></Transition>
         </div>
+        </transition>
         <!-- 额度恢复后自动继续：因为额度停着、或者开关开着时显示，开关就在这一行（chat.js 的 autoGoLine、setAutoGo） -->
+        <transition :css="false" @leave="flowLeave">
         <div v-if="!tab.running && tab.autoGo" class="row working auto-go">
-          <label class="switch auto-go-switch"><input type="checkbox" :checked="tab.autoGo.on" :disabled="readonly || tab.autoGoBusy"
-                 @change="setAutoGo(tab, $event.target.checked)"><i></i>额度恢复后自动继续</label>
+          <label class="switch auto-go-switch" :class="{ saving: tab.autoGoBusy }" :aria-busy="!!tab.autoGoBusy"><input type="checkbox" :checked="tab.autoGo.on" :disabled="readonly || tab.autoGoBusy"
+                 @change="setAutoGo(tab, $event.target)"><i></i>额度恢复后自动继续</label>
           <small v-if="tab.autoGo.on" :class="{ 'work-warn': tab.autoGo.why }">{{ autoGoLine(tab) }}</small>
         </div>
+        </transition>
         <!-- 这一轮的状态：上面一行居中写卡在链路的哪一段、在等什么（phase.js），出错重试、推送断了时标黄；下面一行居中一根细进度条。
              不转圈（转圈和进度条扫光重复了），动的只有进度条当前那格。整块固定两行高，话再长也不折行、不把会话区顶得跳：
              放不下时末尾省略号，悬停弹出全文卡片，点一下固定住、再点收起（chat.js 的 workTipHover、workTipPin） -->
-        <div v-if="tab.running" class="row working work-now">
+        <transition :css="false" @leave="flowLeave">
+        <div v-if="tab.running || tab.sending || tab.stateError || (!cachedSync(tab) && (tab.statePending || tab.recordsLoading || tab.recordPending))" class="row working work-now">
           <template v-for="w in [workLine(tab)]" :key="tab.id">
             <div class="work-line" @mouseenter="workTipHover(tab, $event, true)" @mouseleave="workTipHover(tab, $event, false)"
                  @click="workTipPin(tab, $event)">
@@ -1295,6 +1649,7 @@
             </div>
           </template>
         </div>
+        </transition>
         </isle>
         <!-- 待发的话：存在服务器上还没发出去，空心气泡；点发送时和输入框里的话一起发 -->
         <div v-for="s in tab.staged" :key="s.id" class="row staged">
@@ -1337,7 +1692,8 @@
             <button type="button" class="mini" @click="tab.failed = null">忽略</button>
           </p>
           <p v-else-if="tab.chatError" class="composer-err">{{ tab.chatError }}</p>
-          <p v-if="nativeTab(tab)" class="cmd-why">Antigravity：图片、人设卡、分身、定时任务暂未接入；跨账号续接待验证。</p>
+          <!-- 新后端声明支持原生跨号续接后才去掉限制，旧后端照旧提示。 -->
+          <transition name="voice-fade"><p v-if="nativeTab(tab) && nativeWhy(tab)" class="cmd-why">{{ nativeWhy(tab) }}</p></transition>
           <transition :css="false" @leave="cardShrink">
           <div v-if="tab.nativePermissions?.length" class="cmd-card" @vue:mounted="cardGrow" @vue:updated="cardGrow">
             <div v-for="permission in tab.nativePermissions" :key="permission.id">
@@ -1399,7 +1755,8 @@
                这个模板里不要再读 tab.draft、tab.composing、tab.typed，要看有没有字用 hasText(tab)（chat.js） -->
           <composer-text :tab="tab" :note="n" :el-ref="el => tab.id === active && (composerInput = el)"
                          :placeholder="tab.fresh ? askHint(tab) : n ? n.text : composerHint"
-                         @input="autoGrow()" @keydown.enter.exact="onEnter" @keydown.tab.exact="onCmdTab" @paste="onPaste"></composer-text>
+                         @input="autoGrow()" @keydown.enter.exact="onEnter" @keydown.tab.exact="onCmdTab"
+                         @keydown.up.exact="onHistKey" @keydown.down.exact="onHistKey" @paste="onPaste"></composer-text>
           </template>
           <!-- 添加图片和传文件收进左下角一个没有边框的「＋」，点开是自己画的小菜单（不是系统的选单），
                两项点的是下面两个藏起来的选文件框（选图片、回形针）。挂 dd 是为了点别处时由 sessions.js 那个监听收起 -->
@@ -1409,19 +1766,25 @@
             </button>
             <div v-if="openDd === 'plus'" class="plus-menu" role="menu">
               <button type="button" class="dd-item" role="menuitem"
-                      @click="openDd = ''; $event.currentTarget.closest('.composer').querySelector('.pick-img').click()">
+                      @click="pickImages(tab, $event); openDd = ''">
                 <span><svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><circle cx="6" cy="6.5" r="1"/><path d="m2.5 11.5 3.5-3.5 3 3 1.5-1.5 3 3"/></svg>图片</span></button>
-              <button type="button" class="dd-item" role="menuitem" @click="pickUpload($event); openDd = ''">
+              <!-- 拍照：手机上直接开相机（选文件框带 capture），拍好和选图片一样附上；电脑上没有这一项（capture 在电脑上只会打开选文件） -->
+              <button v-if="touch" type="button" class="dd-item" role="menuitem"
+                      @click="pickImages(tab, $event, true); openDd = ''">
+                <span><svg viewBox="0 0 16 16"><path d="M2.5 5.8c0-.8.7-1.5 1.5-1.5h1.3l1-1.6h3.4l1 1.6H12c.8 0 1.5.7 1.5 1.5v5.7c0 .8-.7 1.5-1.5 1.5H4c-.8 0-1.5-.7-1.5-1.5z"/><circle cx="8" cy="8.4" r="2.3"/></svg>拍照</span></button>
+              <button type="button" class="dd-item" role="menuitem" @click="pickUpload($event, tab); openDd = ''">
                 <span><svg viewBox="0 0 16 16"><path d="M10.5 4.5 5.4 9.6a1.4 1.4 0 0 0 2 2l5.3-5.3a2.8 2.8 0 0 0-4-4L3.3 7.7a4.2 4.2 0 0 0 6 6l4.2-4.2"/></svg>文件</span></button>
             </div>
           </div>
           <!-- 按钮浮在右下角，和文字互相让：文字占满整宽，最后几行碰到按钮时按钮挪到文字下面（chat.js 的 fitButtons） -->
           <div class="composer-btns" @mousedown.self.prevent>
           <!-- 选图片：手机上没法拖、也粘不进图，只能靠它；安卓上点开能直接拍照 -->
-          <input type="file" class="pick-img" accept="image/*" multiple hidden @change="onPickFiles">
+          <input type="file" class="pick-img" accept="image/*" multiple hidden @change="onPickFiles" @cancel="onPickCancel">
+          <!-- 拍照：capture 让手机直接开后置相机；拍出来是 HEIC 的由服务器转成 JPEG（chat.js 的 addImages） -->
+          <input type="file" class="pick-cam" accept="image/*" capture="environment" hidden @change="onPickFiles" @cancel="onPickCancel">
           <!-- 回形针：什么文件都能传，存到服务器上这个会话的上传目录，发话时告诉 Claude 放在哪。
                accept 写成 */*：不写的话，谷歌手机上的 Chrome 只打开系统的照片选择器，选不了别的文件 -->
-          <input type="file" class="pick-any" accept="*/*" multiple hidden @change="onPickAny">
+          <input type="file" class="pick-any" accept="*/*" multiple hidden @change="onPickAny" @cancel="onPickCancel">
           <!-- 只添加不发送：先存成一条待发的话（空心气泡），点发送时一起发出。
                先藏起来（加了回形针，按钮太挤），功能和接口都留着，把 false && 去掉就回来了 -->
           <button v-if="false && !tab.fresh" type="button" class="icon-btn stage" aria-label="只添加不发送"
@@ -1471,6 +1834,12 @@
         <div class="tools-fade" aria-hidden="true"></div>
       </main>
       </template>
+      <!-- 有缓存内容时，后台同步只画悬浮提示，不改变正文高度或滚动位置。 -->
+      <transition name="sync-orb">
+        <div v-if="cacheSyncOrb && !overPage" class="cache-sync-orb" role="status" aria-label="正在同步回复">
+          <span class="spinner small" aria-hidden="true"></span>
+        </div>
+      </transition>
       <!-- 跟手翻页时，要露出来的标签页已经收掉、没有画好的内容，就先拿这一页顶上（app.js 的 pageEl），停在它上面以后再加载 -->
       <div v-for="id in peeks" :key="id" class="log log-peek" :data-peek="id"><p>正在打开…</p></div>
       <!-- 待办页（todos.js、服务器 todos.py）：对话区里的一种页面，和新会话页、会话同级（不是能叉掉的弹窗）。
@@ -1507,7 +1876,7 @@
             <transition name="todo-fold">
             <transition-group v-if="!td.shut[g.name]" tag="div" name="todo-row" class="todo-grp">
               <div v-for="r in g.rows" :key="r.it.id" class="todo-row"
-                   :class="{ open: td.expanded === r.it.id, fresh: td.fresh === r.it.id, closed: g.name === '__done', sub: r.depth > 0 }"
+                   :class="{ open: td.expanded === r.it.id, fresh: td.fresh === r.it.id, closed: g.name === '__done', sub: r.depth > 0, saving: td.busy === 'set:' + r.it.id }"
                    :style="{ '--depth': r.depth }">
                 <button type="button" class="todo-ck" :class="{ on: td.picked.includes(r.it.id) }" :disabled="g.name === '__done'"
                         :aria-label="td.picked.includes(r.it.id) ? '取消选择' : '选择'" @click="togglePick(r.it)"><svg viewBox="0 0 12 12"><path
@@ -1609,6 +1978,11 @@
           <button type="button" class="ico-btn ico-no" aria-label="取消选择" @click="td.picked = []"></button>
           <button type="button" class="todo-send" @click="sendPicked()">发送到新会话</button></div>
       </section>
+      <!-- 吃什么页（eat.js、服务器 eat.py）：和待办页一样是对话区里的一种页面，盖在各对话区上面、顶上浮着的圆按钮底下；
+           往右划照旧拉出侧边栏（地图、卡片、弹出的店铺页和分享上不算，见 app.js 的 NO_SWIPE），侧边栏里挑会话、开新会话就换走 -->
+      <transition name="eat-page">
+        <eat-page v-if="ea.open" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" v-on="dragOn"></eat-page>
+      </transition>
       <!-- 回到顶部 / 底部合成一颗（minimap.js 的 jumpUp、jumpEnd）：箭头跟着刚才翻动的方向，往上翻朝上、点了回到顶部，往下翻朝下、点了回到底部；
            那头到了就换成另一头，箭头顺时针再转半圈调过来（.flip 标朝上，转多少看 minimap.js 的 jumpTurn，来回换都是顺时针）。peek：手机上刚翻动过，浮出来（电脑上不管这个）。
            图标是箭头顶到一道横线上（到底、到顶），和发送那个单独的箭头分开：一个是翻页面，一个是发消息（用户反馈两者长得一样） -->
@@ -1616,7 +1990,7 @@
       <!-- 新会话标签页（current.fresh）不是对话，用不着：切过去时离顶、离底还是上一个标签页量的，会平白冒出来 -->
       <!-- 回到顶部时上面还有没取回来的，转圈等开头那一段取回来 -->
       <isle n="mm">
-      <button class="icon-btn to-jump" :class="{ peek: jumpPeek, flip: jumpUp, gone: jumpGone || current?.fresh || td.open }"
+      <button class="icon-btn to-jump" :class="{ peek: jumpPeek, flip: jumpUp, gone: jumpGone || current?.fresh || overPage }"
               :style="{ '--jump-turn': jumpTurn * 180 + 'deg' }" :aria-label="jumpUp ? '回到顶部' : '回到底部'" @click="jumpEnd">
         <span v-if="jumpUp && current?.earlier" class="spinner small"></span>
         <svg v-else viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3.5 13.5h9"/></svg>
@@ -1680,6 +2054,8 @@
           ...(me.multi ? [{ value: 'owner', label: '按主人' }] : []), { value: 'none', label: '不分组' }]"></ui-select>
         <ui-select icon-only class="ico-btn ico-mask ico-sort" aria-label="排序" v-model="ovView.sort" @change="openOverview()"
           :options="[{ value: 'mtime', label: '最近更新' }, { value: 'recent', label: '最近用量' }]"></ui-select>
+        <!-- 只列最近几天更新过的，更早的放宽了才去扫（sessions.js 的 OV_DAYS） -->
+        <ui-select class="ov-days" aria-label="时间范围" v-model="ovView.days" @change="openOverview()" :options="ovDayOptions"></ui-select>
         <!-- 「更多」里放不常用的：路径、最近多少分钟、测试会话开关；点卡片别处就收起 -->
         <span class="ov-more-wrap" @click.stop>
           <button type="button" class="ico-btn ico-mask ico-more" aria-label="更多" :aria-expanded="overview.more" @click="overview.more = !overview.more"></button>
@@ -1713,7 +2089,7 @@
         <div class="groups" :ref="groupsRef">
           <transition name="todo-fade" mode="out-in">
           <p v-if="overview.loading && !overview.groups.length" key="scan" class="empty">正在扫描会话…</p>
-          <p v-else-if="!overview.loading && !overview.groups.length" key="none" class="empty">暂无会话</p>
+          <p v-else-if="!overview.loading && !overview.groups.length" key="none" class="empty">{{ overview.older ? `最近 ${overview.daysOf} 天没有更新过的会话` : '暂无会话' }}</p>
           <p v-else-if="ovOwn && !visibleGroups.length" key="own" class="empty">暂无您的会话</p>
           <p v-else-if="!visibleGroups.length" key="tests" class="empty">仅有测试会话，在右上角「更多」中开启「显示测试会话」后可见</p>
           <p v-else-if="!shownGroups.length" key="tag" class="empty">没有带「{{ overview.tag }}」标签的会话</p>
@@ -1731,7 +2107,7 @@
                 <span class="card-top"><span class="card-title"><span class="pts-stack card-cost"><spent-pts bare sign no-est :spent="s.spent" :paid="s.spentPaid" :blue="s.spentBlue"></spent-pts></span><svg v-if="lockedForOthers(s)" class="card-lock" viewBox="0 0 16 16" role="img" aria-label="私有"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/></svg><span class="card-name">{{ s.title || fileName(s.path) }}</span></span>
                 <span v-if="s.tags?.length" class="tags"><span v-for="t in s.tags" :key="t" class="tag" :style="tagStyle(t)">{{ t }}</span></span></span>
                 <!-- 所有者和谁能看（别人的私有会话标题前有红色小锁，不再写谁能看）、不按目录分组时的工作区；太长只截这一段，时间和大小不被截 -->
-                <small class="card-sub"><span class="card-who">{{ [s.owner && (lockedForOthers(s) ? s.owner : `${s.owner} · ${visText(s)}`), !g.dir && (fileName(s.ws) || s.ws)].filter(Boolean).join(' · ') }}</span><span class="card-when">{{ ago(s.mtime) }} · {{ kilo(s.size) }}B</span><!-- 按最近用量排时的统计量：样式同右上角的金额、右边对齐；手机上排在第二行最右边，字省成「近」 -->
+                <small class="card-sub"><span class="card-who">{{ [s.owner && (lockedForOthers(s) ? dn(s.owner) : `${dn(s.owner)} · ${visText(s)}`), !g.dir && (fileName(s.ws) || s.ws)].filter(Boolean).join(' · ') }}</span><span class="card-when">{{ ago(s.mtime) }} · {{ kilo(s.size) }}B</span><!-- 按最近用量排时的统计量：样式同右上角的金额、右边对齐；手机上排在第二行最右边，字省成「近」 -->
                   <span v-if="overview.recentOf" class="recent-pts card-recent"><span class="recent-label">最近 {{ overview.recentOf }} 分钟</span><i class="pts-total recent-short">近</i><spent-pts v-if="spentText(s.recent?.spent)" bare sign no-est :spent="s.recent.spent" :paid="s.recent.spentPaid" :blue="s.recent.spentBlue"></spent-pts><template v-else>无用量</template></span></small>
               </button>
             </transition-group>
@@ -1743,6 +2119,11 @@
             </button>
           </section>
           </transition-group>
+          <!-- 时间范围外的会话只数了个数（服务器的 older）：写出来，点一下放宽一档再列，不一下子全扫 -->
+          <transition name="todo-fold">
+            <p v-if="overview.older" class="ov-older">还有 {{ overview.older }} 个会话最近 {{ overview.daysOf }} 天没有更新，没有列出
+              <button type="button" class="mini" :disabled="overview.loading" @click="widenOverview()">{{ overview.loading ? '正在列出…' : '显示更早的' }}</button></p>
+          </transition>
           <!-- 新用户：别人的会话（公开的、无主的……）不进上面，收在这一组里，默认折叠，点开才列出来（sessions.js 的 othersGroup） -->
           <section v-if="othersGroup.sessions.length" class="group others">
             <h3><button type="button" class="group-more" :class="{ open: othersOpen }" @click="othersOpen = !othersOpen">
@@ -1755,7 +2136,7 @@
                         @click="pickCard(s)" v-on="menu.on(e => cardMenu(e, s))">
                   <span class="card-top"><span class="card-title"><span class="pts-stack card-cost"><spent-pts bare sign no-est :spent="s.spent" :paid="s.spentPaid" :blue="s.spentBlue"></spent-pts></span><svg v-if="lockedForOthers(s)" class="card-lock" viewBox="0 0 16 16" role="img" aria-label="私有"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/></svg><span class="card-name">{{ s.title || fileName(s.path) }}</span></span>
                   <span v-if="s.tags?.length" class="tags"><span v-for="t in s.tags" :key="t" class="tag" :style="tagStyle(t)">{{ t }}</span></span></span>
-                  <small class="card-sub"><span class="card-who">{{ [s.owner ? (lockedForOthers(s) ? s.owner : `${s.owner} · ${visText(s)}`) : '无主', fileName(s.ws) || s.ws].join(' · ') }}</span><span class="card-when">{{ ago(s.mtime) }} · {{ kilo(s.size) }}B</span></small>
+                  <small class="card-sub"><span class="card-who">{{ [s.owner ? (lockedForOthers(s) ? dn(s.owner) : `${dn(s.owner)} · ${visText(s)}`) : '无主', fileName(s.ws) || s.ws].join(' · ') }}</span><span class="card-when">{{ ago(s.mtime) }} · {{ kilo(s.size) }}B</span></small>
                 </button>
               </transition-group>
               <button v-if="othersGroup.sessions.length > foldAt" class="group-more" :class="{ open: openGroups.has('others') }"
@@ -1780,7 +2161,7 @@
                   <span class="card-top"><span class="card-title"><span class="pts-stack card-cost"><spent-pts bare sign no-est :spent="s.spent" :paid="s.spentPaid" :blue="s.spentBlue"></spent-pts></span><span class="card-name">{{ s.title || fileName(s.path) }}</span></span>
                   <span v-if="s.tags?.length" class="tags"><span v-for="t in s.tags" :key="t" class="tag" :style="tagStyle(t)">{{ t }}</span></span></span>
                   <!-- 归档的人就是会话归属的用户时，只写一遍名字 -->
-                  <small class="card-gone"><span><span v-if="s.owner && s.owner !== s.archived.by" class="gone-owner">{{ s.owner }} · {{ visText(s) }} · </span><span class="gone-by">由 {{ s.archived.by }} {{ s.archived.ts ? `于${ago(s.archived.ts)}` : '' }}归档</span></span>
+                  <small class="card-gone"><span><span v-if="s.owner && s.owner !== s.archived.by" class="gone-owner">{{ dn(s.owner) }} · {{ visText(s) }} · </span><span class="gone-by">由 {{ dn(s.archived.by) }}{{ s.archived.ts ? `于${ago(s.archived.ts)}` : '' }}归档</span></span>
                     <button type="button" class="ico-btn ico-mask ico-undo" aria-label="取消归档" :disabled="s.restoring" @click="unarchive(s)"></button></small>
                 </div>
               </transition-group>
@@ -1845,7 +2226,8 @@
               缓存写入 {{ kilo(current.tokens.cacheWrite) }} · 缓存命中 {{ kilo(current.tokens.cacheRead) }}
             </template>
             <template v-else>暂无记录</template>
-            <template v-if="current.cost != null"> · 花费 ${{ current.cost.toFixed(2) }}</template>
+            <template v-if="spentText(current.spent) && current.spentPaid"> · 花费 <spent-pts :spent="current.spent" :paid="current.spentPaid" :blue="current.spentBlue"></spent-pts></template>
+            <template v-else> · 花费待同步</template>
           </span>
         </div>
       </div>
@@ -1874,7 +2256,8 @@
               缓存写入 {{ kilo(current.tokens.cacheWrite) }} · 缓存命中 {{ kilo(current.tokens.cacheRead) }}
             </template>
             <template v-else>暂无记录</template>
-            <template v-if="current.cost != null"> · 花费 ${{ current.cost.toFixed(2) }}</template>
+            <template v-if="spentText(current.spent) && current.spentPaid"> · 花费 <spent-pts :spent="current.spent" :paid="current.spentPaid" :blue="current.spentBlue"></spent-pts></template>
+            <template v-else> · 花费待同步</template>
           </span>
         </div>
         <div class="info-row"><b>账号限额</b>
@@ -1900,6 +2283,38 @@
   <div v-if="rb.open && current && !current.fresh" class="mask" @click.self="closeReview()">
     <review-board :tab="current" @close="closeReview()" @open="openReviewed"></review-board>
   </div>
+
+  <!-- 原生跨号模型不兼容：复用页内弹窗和下拉，确定才把换号、模型、强度一起提交。 -->
+  <transition name="card-mask">
+  <div v-if="nativePick.open" class="mask over" @click.self="nativePickDone(false)" @keydown.esc="nativePickDone(false)">
+    <form class="picker small ask-box native-account-pick" role="dialog" aria-modal="true" aria-labelledby="native-pick-title" @submit.prevent="nativePickDone(true)">
+      <strong id="native-pick-title">切换到 {{ nativePick.account }}</strong>
+      <p class="ask-text">{{ nativePick.note }}</p>
+      <div class="field">模型<ui-select aria-label="目标模型" :model-value="nativePick.model" :options="nativePick.models" placeholder="请选择模型" @change="nativePickModel"></ui-select></div>
+      <transition :css="false" @leave="cardShrink">
+      <div v-if="nativePickEfforts.length" :key="nativePick.model" class="field" @vue:mounted="cardGrow" @vue:updated="cardGrow">思考强度<ui-select aria-label="目标思考强度" v-model="nativePick.effort" :options="nativePickEfforts.map(value => ({ value, label: value }))" placeholder="请选择强度"></ui-select></div>
+      </transition>
+      <div class="picker-foot">
+        <button type="button" class="linkish" @click="nativePickDone(false)">取消</button>
+        <button :disabled="!nativePickReady">确认切换</button>
+      </div>
+    </form>
+  </div>
+  </transition>
+
+  <!-- 页内确认框（chat.js 的 askOk）：离开、进入 aws 会话，整段重写之前问一句。压暗的底淡入、卡片弹出，关掉时淡出缩回（card-mask） -->
+  <transition name="card-mask">
+  <div v-if="askBox.open" class="mask over" @click.self="askDone(false)">
+    <form class="picker small ask-box" @submit.prevent="askDone(true)">
+      <strong>{{ askBox.title }}</strong>
+      <p class="ask-text">{{ askBox.text }}</p>
+      <div class="picker-foot">
+        <button type="button" class="linkish" @click="askDone(false)">取消</button>
+        <button autofocus>{{ askBox.ok }}</button>
+      </div>
+    </form>
+  </div>
+  </transition>
 
   <div v-if="rename.open" class="mask" @click.self="rename.open = false">
     <form class="picker small" @submit.prevent="saveRename">
@@ -1938,13 +2353,13 @@
       <strong>编辑标签</strong>
       <small>{{ tagEdit.title }}</small>
       <!-- 圈叉和新建标签的输入框排在同一行；输入框里没回车的字保存时一起算上（sessions.js 的 saveTags） -->
-      <tag-picker v-model="tagEdit.tags" :options="allTags" inline @typing="tagEdit.typed = $event">
+      <tag-picker v-model="tagEdit.tags" :options="allTags" :load-state="tagLoad" @load="loadTags" @retry="retryTags" inline @typing="tagEdit.typed = $event">
         <span class="dev-form-btns">
           <button class="ico-btn ico-ok" :class="{ busy: tagEdit.busy }" aria-label="保存" :disabled="tagEdit.busy"></button>
           <button type="button" class="ico-btn ico-no" aria-label="取消" @click="tagEdit.open = false"></button>
         </span>
       </tag-picker>
-      <p v-if="tagEdit.error" class="error">{ tagEdit.error }</p>
+      <p v-if="tagEdit.error" class="error">{{ tagEdit.error }}</p>
     </form>
   </div>
 
@@ -1965,15 +2380,30 @@
         <small v-else-if="search.done && search.scope === 'tab'">
           找到 {{ search.hits.length }} 处{{ search.more ? '（仅列出前面部分）' : '' }}
         </small>
-        <small v-else-if="search.done">在 {{ search.sessions.length }} 个会话中找到</small>
+        <small v-else-if="search.done">{{ search.daysOf ? `最近 ${search.daysOf} 天里，` : '' }}在 {{ search.found ?? search.sessions.length }} 个会话中找到{{ search.found > search.sessions.length ? `（列出前 ${search.sessions.length} 个）` : '' }}{{ search.took != null ? `，用时 ${search.took} 秒` : '' }}</small>
       </div>
-      <!-- 按来源筛：点一下勾上或去掉，数字是这一类命中了几处（不受筛选影响） -->
+      <!-- 按来源筛：点一下勾上或去掉，数字是这一类命中了几处（不受筛选影响；这次没找的那几类不写数字）。
+           全部会话里思考、工具、其他要读会话记录原文，前面标黄色感叹号，勾上了下面再写一行提醒（search.js 的 SLOW_KINDS）。
+           这一行最前面一个漏斗、时间那行最前面一个时钟（同侧边栏的漏斗），只标明这一行筛什么，不能点 -->
       <div class="kind-chips">
+        <svg class="chip-ico" viewBox="0 0 24 24" role="img" aria-label="按来源筛"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></svg>
         <button v-for="(label, k) in SEARCH_GROUPS" :key="k" type="button" class="kind-chip"
                 :class="{ on: searchKinds.includes(k) }" @click="toggleKind(k)">
-          {{ label }}<small v-if="search.done">{{ search.counts[k] || 0 }}</small>
+          <transition name="ui-pop"><i v-if="search.scope === 'all' && SLOW_KINDS.includes(k)" class="slow-mark" aria-hidden="true">!</i></transition>{{ label }}<transition name="ui-pop"><small v-if="search.done && search.searched.includes(k)">{{ search.counts[k] || 0 }}</small></transition>
         </button>
       </div>
+      <!-- 全部会话只找最近几天说的话：范围越短，要读的会话越少、越快 -->
+      <transition name="todo-fold">
+        <div v-if="search.scope === 'all'" class="kind-chips day-chips">
+          <svg class="chip-ico" viewBox="0 0 24 24" role="img" aria-label="时间范围"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+          <button v-for="d in SEARCH_DAYS" :key="d" type="button" class="kind-chip" :class="{ on: searchDays === d }"
+                  @click="setSearchDays(d)">{{ d ? `最近 ${d} 天` : '不限' }}</button>
+        </div>
+      </transition>
+      <transition name="todo-fold">
+        <p v-if="slowOn" class="finder-warn"><i class="slow-mark" aria-hidden="true">!</i>勾了思考、工具或其他，要把会话记录原文整份读一遍，搜索会明显变慢；时间范围选短一些会快很多</p>
+      </transition>
+      <transition name="todo-fold"><p v-if="search.note" class="finder-warn">{{ search.note }}</p></transition>
       <ul class="entries">
         <li v-for="h in search.hits" :key="h.seq" @click="jumpTo(h)">
           <span class="label"><span class="hit">{{ h.text }}</span><small>{{ hitLabel(h) }}</small></span>
@@ -2006,7 +2436,7 @@
                        :options="sortedAccounts.filter(a => !me.newUser || environments.accounts.includes(a.name))
                                  .map(a => ({ value: a.name, label: acctLabel(a), disabled: a.banned || !!paidBlock(a) }))"></ui-select>
           </label>
-          <div class="field">标签<tag-picker v-model="newChat.tags" :options="allTags"></tag-picker></div>
+          <div class="field">标签<tag-picker v-model="newChat.tags" :options="allTags" :load-state="tagLoad" @load="loadTags" @retry="retryTags"></tag-picker></div>
           <small>Ctrl+Enter 也能开始</small>
         </div>
         <button :disabled="newChat.busy || !newChat.text.trim()">{{ newChat.busy ? '正在启动…' : '开始' }}</button>
@@ -2029,6 +2459,18 @@
     </form>
   </div>
 
+  <div v-if="nick.open" class="mask" @click.self="nick.open = false">
+    <form class="picker small" @submit.prevent="submitNick">
+      <strong>修改名字</strong>
+      <input v-model="nick.value" autofocus autocomplete="off" maxlength="20" placeholder="新名字（1 到 20 个字）">
+      <p v-if="nick.error" class="error">{{ nick.error }}</p>
+      <div class="picker-foot ico-foot">
+        <button class="ico-btn ico-ok" :class="{ busy: nick.busy }" aria-label="保存" :disabled="nick.busy"></button>
+        <button type="button" class="ico-btn ico-no" aria-label="取消" @click="nick.open = false"></button>
+      </div>
+    </form>
+  </div>
+
   <!-- 预定额度：账号表表头的「预定」，或右键（手机上长按）某个号打开（reserve.js，规矩和算法见 reserve.py）。
        标题里的下拉换号，换了就重新取那个号的窗口；每个 5 小时窗口一行填订百分之几，另有周预定；每一批选先用还是当保底；
        底下列出自己在这个号上的每一批 -->
@@ -2036,8 +2478,8 @@
     <section class="picker reserve">
       <header class="info-head">
         <strong class="rv-title">预定<ui-select class="rv-acct" :model-value="rv.account" :disabled="rv.busy" placeholder="选择账号"
-          @change="openReserve" :options="[...(rv.account && !accountGroups.available.some(a => a.name === rv.account) ? [rv.account] : []),
-                                           ...accountGroups.available.map(a => a.name)].map(n => ({ value: n, label: n }))"></ui-select>的额度</strong>
+          @change="openReserve" :options="rvOptions([...(rv.account && !accountExpired(rv.account) && !accountGroups.available.some(a => a.name === rv.account) ? [rv.account] : []),
+                                           ...accountGroups.available.map(a => a.name)], quota.agy)"></ui-select>的额度</strong>
         <small v-if="rvExpiry(quota.expires[rv.account])" class="rv-expire">{{ rvExpiry(quota.expires[rv.account]) }}</small>
         <span class="head-btns"><button type="button" class="ico-btn ico-re" aria-label="刷新" :disabled="rv.loading" @click="openReserve(rv.account)"></button><button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="rv.open = false"></button></span>
       </header>
@@ -2048,8 +2490,8 @@
         <p v-else-if="rv.data.keeper.error" class="error">预定服务出错：{{ rv.data.keeper.error }}</p>
         <div class="rv-body">
           <!-- 号主才有（rv.data.owner，旧服务器不给就没有）：关掉后别人打开面板只看到「暂时不支持预定」，自己照常订，已有的预定不动 -->
-          <label v-if="rv.data.owner && !rv.data.noReserve" class="switch rv-open"><input type="checkbox" :checked="!rv.data.closed" :disabled="rv.busy"
-            @change="setReserveOpen($event.target.checked)"><i></i>接受他人预定</label>
+          <label v-if="rv.data.owner && !rv.data.noReserve" class="switch rv-open" :class="{ saving: rv.busy }" :aria-busy="rv.busy"><input type="checkbox" :checked="!rv.data.closed" :disabled="rv.busy"
+            @change="setReserveOpen($event.target)"><i></i>接受他人预定</label>
           <!-- 号主才有（ownerPromo，旧服务器不给就没有），只对收钱的号：拖进度条定这个号收原价的百分之几，松手才存，只管以后的调用 -->
           <label v-if="rv.data.owner && rv.data.charge && rv.data.ownerPromo != null" class="rv-win rv-promo">
             <span class="rv-when">折扣</span>
@@ -2059,7 +2501,7 @@
               @change="setOwnerPromo(+$event.target.value)"><b class="rv-val">{{ rvPromoPct() }}%</b></span>
           </label>
           <!-- 不开放预定的号（noReserve，只有号主打开时服务器才给）：只留上面的折扣，预定部分都不显示 -->
-          <p v-if="rv.data.noReserve" class="empty">{{ rv.account }} 不开放预定，这里只能设置折扣</p>
+          <p v-if="rv.data.noReserve" class="empty">{{ rvName(rv.account) }} 不开放预定，这里只能设置折扣</p>
           <template v-if="!rv.data.noReserve">
           <!-- 没有 5 小时限额的号（weekOnly）没有窗口可订，只能周预定 -->
           <div v-if="!rv.data.weekOnly" class="dd-title">5 小时窗口</div>
@@ -2116,11 +2558,11 @@
             <div class="dd-title">同账号他人预定</div>
             <ul class="entries">
               <li v-for="b in rv.data.all.filter(b => b.user !== me.name)" :key="b.id" class="plain rv-batch">
-                <span class="label"><span>{{ b.user }} · {{ ago(b.ts) }} · {{ b.front ? '前置' : '后置' }} · 已付 {{ fmtPts(b.points * (rv.data.price ?? 1)) }}</span>
+                <span class="label"><span>{{ dn(b.user) }} · {{ ago(b.ts) }} · {{ b.front ? '前置' : '后置' }} · 已付 {{ fmtPts(b.points * (rv.data.price ?? 1)) }}</span>
                   <small v-for="s in b.five" :key="s.start">{{ winText({ start: s.start, end: s.start + 18000 }) }}：预定 {{ +s.pct.toFixed(1) }}%，已用 {{ s.used.toFixed(1) }}%</small>
                   <small v-if="b.week">周预定 {{ +b.week.pct.toFixed(2) }}%，已用 {{ b.week.used.toFixed(2) }}%</small>
                   <small v-for="x in b.weeks || []" :key="x.until">{{ winText({ start: x.start, end: x.until }) }}：预定 {{ +x.pct.toFixed(2) }}%，已用 {{ x.used.toFixed(2) }}%</small>
-                  <small v-if="b.cancel" class="rv-cancelled">{{ b.cancel.by }} 于{{ ago(b.cancel.ts) }}撤销，已退回 {{ fmtPts(b.cancel.refund * (rv.data.price ?? 1)) }}</small></span>
+                  <small v-if="b.cancel" class="rv-cancelled">{{ dn(b.cancel.by) }} 于{{ ago(b.cancel.ts) }}撤销，已退回 {{ fmtPts(b.cancel.refund * (rv.data.price ?? 1)) }}</small></span>
                 <button v-if="!b.cancel && rv.data.canCancel !== false" type="button" :disabled="rv.busy" @click="cancelBatch(b)">撤销</button>
               </li>
               <li v-if="!rv.data.all.some(b => b.user !== me.name)" class="plain">暂无</li>
@@ -2129,7 +2571,7 @@
           </template>
         </div>
         <!-- 号主关了别人预定的号，查看器账号也能打开看、撤销，只是不能下新单 -->
-        <p v-if="rv.data.closed && !rv.data.owner" class="error">{{ rv.account }} 暂不接受预定，仅可查看和撤销</p>
+        <p v-if="rv.data.closed && !rv.data.owner" class="error">{{ rvName(rv.account) }} 暂不接受预定，仅可查看和撤销</p>
         <p v-for="p in rvOrder.problems" :key="p" class="error">{{ p }}</p>
         <!-- 价格和付款按钮固定在最底下（手机上也是），价格用大字。号主订自己的号（rv.data.owner）钱又流回自己，价格和余额都不写，按钮直接下单 -->
         <div v-if="!rv.data.noReserve" class="rv-foot">
@@ -2148,7 +2590,7 @@
   <!-- 付款确认：写明买了什么、多少钱、不退，在这里点确定才真的付 -->
   <div v-if="rv.open && rv.confirm && rv.data" class="mask over" @click.self="rv.busy || (rv.confirm = false)">
     <section class="picker rv-confirm">
-      <strong>确认预定 {{ rv.account }}</strong>
+      <strong>确认预定 {{ rvName(rv.account) }}</strong>
       <ul class="rv-confirm-list">
         <li v-for="x in rvOrder.five" :key="x.start">{{ winText({ start: x.start, end: x.start + 18000 }) }}：5 小时额度 {{ +x.pct.toFixed(1) }}%</li>
         <li v-if="rvOrder.week">本周额度 {{ +rvOrder.week.toFixed(2) }}%</li>
@@ -2171,7 +2613,7 @@
   <div v-if="ledger.open" class="mask over" @click.self="ledger.open = false">
     <section class="picker ledger">
       <header class="info-head">
-        <strong>{{ ledger.name ? `${ledger.name} 的账本` : '我的账本' }}</strong>
+        <strong>{{ ledger.name ? `${dn(ledger.name)} 的账本` : '我的账本' }}</strong>
         <small>单位：人民币元，仅统计限量号</small>
         <span class="head-btns"><button type="button" class="ico-btn ico-re" aria-label="刷新" :disabled="ledger.loading" @click="openLedger(ledger.name)"></button><button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="ledger.open = false"></button></span>
       </header>
@@ -2195,7 +2637,7 @@
             <!-- 额度计划发的那几期（users.plan_grants）带着 plan、part、parts：写明第几期 -->
             <span class="label"><b :class="g.amount < 0 ? 'neg' : 'pts'">{{ g.amount > 0 ? '+' : '' }}{{ fmtPts(g.amount) }}</b><small>{{ g.plan
               ? `额度计划第 ${g.part}/${g.parts} 期${g.note ? ` · ${g.note}` : ''}` : g.note || '无备注' }}</small></span>
-            <small>由 {{ g.by }} 发放 · {{ ago(g.ts) }}</small>
+            <small>由 {{ dn(g.by) }} 发放 · {{ ago(g.ts) }}</small>
           </li>
           <li v-if="!ledger.data.grants.length" class="plain">暂无收到的额度</li>
         </ul>
@@ -2230,8 +2672,8 @@
           <thead><tr><th>模型</th><th>输入</th><th>缓存写入</th><th>缓存命中</th><th>输出</th><th>单次调用估算</th><th>相对倍率</th></tr></thead>
           <tbody>
             <tr v-for="p in priceRows" :key="p.key">
-              <td class="price-name">{{ p.name }}<acct-tag v-if="p.account" :name="p.account" :family="acctFamily(p.account)" color></acct-tag><b
-                v-if="p.now" class="price-now">现在</b></td>
+              <td class="price-name"><span class="price-name-in">{{ p.name }}<acct-tag v-for="t in priceTags(p)" :key="t.name" :name="t.name" :family="t.family" color :bare="!(p.dup && t.own)"></acct-tag><b
+                v-if="p.now" class="price-now">现在</b></span></td>
               <td v-for="v in [p.r.in, p.r.cw, p.r.cr, p.r.out, p.call, p.times]" class="price-num" :tabindex="v == null ? null : 0"
                   :data-full="v == null ? null : priceFull(v)">{{ v == null ? '–' : priceNum(v) }}</td>
             </tr>
@@ -2241,6 +2683,7 @@
       <p v-if="!priceRows.length" class="empty">暂无可用账号的单价</p>
       <!-- 列名不带「（元）」（太啰嗦）；两家的高峰时段各占一行 -->
       <div class="price-note">
+        <small>价格已含当前生效的调价，未计限时特惠和号主折扣；相对倍率以当前订阅 Opus 5.5 为准。</small>
         <small>单次调用估算按大家实际使用 Opus 5.5 时平均一次调用的用量计算：缓存写入约 7600、缓存命中约 28 万、输出约 1200 token。各家分词方式不同，同一段内容的 token 数不完全一样，仅供比较。</small>
         <small v-if="priceRows.some(p => p.fam === 'deepseek')">DeepSeek 高峰为工作日 9:00～12:00、14:00～18:00，其余时间、周末和法定节假日为空闲。</small>
         <small v-if="priceRows.some(p => p.fam === 'glm')">智谱高峰为工作日 14:00～18:00，其余时间和周末为空闲。</small>
@@ -2385,7 +2828,7 @@
   <!-- 第一次用一张要先问的人设卡（personas.js 的 confirmPersona）：带命令、脚本的列出全部钩子和脚本全文，很长的写明每次多带多少字 -->
   <div v-if="pc.ask" class="mask" @click.self="answerAsk(false)">
     <section class="picker devices personas pc-ask">
-      <header class="info-head"><strong>使用人设卡「{{ pc.ask.card.name }}」前请确认</strong><small>作者：{{ pc.ask.card.owner }}</small></header>
+      <header class="info-head"><strong>使用人设卡「{{ pc.ask.card.name }}」前请确认</strong><small>作者：{{ dn(pc.ask.card.owner) }}</small></header>
       <div class="dev-body">
         <template v-if="pc.ask.card.runsCode">
           <p>此卡包含命令或脚本，将在您的会话中自动执行，权限与会话中的 Claude 相同（可读写文件、联网）。请先查看：</p>
@@ -2584,6 +3027,193 @@
     </section>
   </div>
 
+  <!-- 自助加号（js/selfadd.js、服务器 accounts/selfadd.py）：选类型（后端开了几种才有）→ 开始前 → 登录（几轮看登录程序）→ 结果。
+       各类型的说明、注意事项、按钮、结果文字各写各的；原生 Antigravity 的待授权号在最上面「继续登录」，和「新登记一个号」分开。
+       关的时候压暗的底淡出、卡片缩回去（card-mask）；三页互换、粘贴框换轮、提示出现消失都有动画。关了窗口登录照样在等，再打开接着做 -->
+  <transition name="card-mask">
+  <div v-if="sa.open" class="mask" @click.self="closeSelfAdd()">
+    <section class="picker devices selfadd">
+      <header class="info-head">
+        <transition name="todo-fade" mode="out-in"><strong :key="saTitle">{{ saTitle }}</strong></transition>
+        <span class="head-btns">
+          <transition name="todo-fade"><button v-if="saCanBack" type="button" class="ico-btn ico-mask ico-back" :aria-label="sa.view === 'intro' ? '返回选择类型' : '返回'"
+            :disabled="sa.busy" @click="saBack()"></button></transition>
+          <button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="closeSelfAdd()"></button>
+        </span>
+      </header>
+      <transition name="pc-swap" mode="out-in">
+      <!-- 选类型：卡片同设备页「我的电脑 / 服务器」那一步 -->
+      <div v-if="sa.view === 'choose'" key="choose" class="dev-body dev-choose">
+        <button type="button" class="dev-kind" @click="saSelectProvider('aws')">
+          <svg viewBox="0 0 16 16"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.7.9 2.6 2.6 0 0 0 .3 5.1z"/></svg>
+          <b>Amazon Quick</b><small>把自己的 Amazon Quick 订阅接进来，上线后大家都能在新建会话时选用，别人用掉的花费计入您的收入。</small></button>
+        <button type="button" class="dev-kind" @click="saSelectProvider('antigravity')">
+          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11M2.5 8h11"/></svg>
+          <b>原生 Antigravity</b><small>用 Google 账号授权登录。已经为您预留、还没授权的号也在这里继续登录。</small></button>
+      </div>
+
+      <!-- 原生 Antigravity 的开始页：已登记的号（能用的在前，还没接 Google 账号的在后、给「继续登录」）→ 新登记一个号 -->
+      <div v-else-if="sa.view === 'intro' && saNative" key="intro-native" class="dev-body sa-body">
+        <p class="dev-note">使用官方 Google 授权登录，每个号有自己独立的登录资料。授权和核对完成后即可使用，按页面上的价目计费；使用范围见下方说明。</p>
+        <p v-if="sa.loading && !sa.info" class="empty">正在加载…</p>
+        <transition name="todo-fade"><p v-if="sa.error" class="error">{{ sa.error }}</p></transition>
+        <transition name="todo-fade">
+        <div v-if="saReady.length" class="sa-mine-box">
+          <div class="dd-title">已登记的号</div>
+          <transition-group name="todo-fade" tag="div" class="sa-mine">
+            <div v-for="a in saReady" :key="a.name" class="sa-acct">
+              <span class="sa-acct-main"><b>{{ a.name }}</b><small>{{ a.email || (a.authenticated ? '官方邮箱尚未核对' : '预留的号名') }}{{ a.plan ? ` · ${a.plan}` : a.planError && a.verified ? ' · 套餐没检测出来' : '' }}{{ a.owner !== me.name ? ` · 号主 ${a.owner}` : '' }}</small>
+                <transition name="todo-fade" mode="out-in"><small :key="saState(a).text" class="sa-state" :class="saState(a).tone">{{ saState(a).text }}</small></transition>
+                <!-- Ultra 号买的是哪一档（accounts/agy_scale.py）：只有 20 倍档限热会话名额，还没选的按 20 倍档算 -->
+                <transition name="todo-fade" mode="out-in"><small v-if="a.ultra" :key="a.scale || 0" class="sa-state" :class="a.scale ? '' : 'wait'">{{ a.scale ? `Ultra ${a.scale} 倍档（${a.scale === 20 ? 200 : 100} 美元）` : '还没选这个 Ultra 号买的是哪一档' }}</small></transition>
+                <transition name="todo-fade"><small v-if="a.scaleWarn" class="sa-state bad">{{ a.scaleWarn }}</small></transition></span>
+              <span class="sa-acts">
+                <template v-if="a.canScale"><button v-for="n in [5, 20]" :key="n" type="button" :disabled="sa.pausing === a.name || a.scale === n" @click="saScale(a, n)">{{ n }} 倍档</button></template>
+                <button v-if="a.authenticated" type="button" :disabled="sa.busy || !!a.job" @click="saVerify(a.name)">核对连接</button>
+                <button type="button" :disabled="sa.busy || !!a.job" @click="saRelogin(a.name)">{{ a.authenticated ? '重新登录' : '继续登录' }}</button>
+                <button v-if="!a.paused || a.canEnable" type="button" :disabled="sa.pausing === a.name || !!a.job" @click="saPause(a)">{{ sa.pausing === a.name ? '正在处理…' : a.paused ? '启用' : '停用' }}</button>
+                <button v-if="a.canPublish" type="button" :disabled="sa.pausing === a.name || !!a.job" @click="saPublish(a)">{{ a.public ? '设为私有' : '开放公测' }}</button>
+              </span>
+            </div>
+          </transition-group>
+          <transition name="todo-fade"><p v-if="sa.pauseError" class="error">{{ sa.pauseError }}</p></transition>
+        </div>
+        </transition>
+        <div class="sa-warn">
+          <b>授权前请注意</b>
+          <ul>
+            <li>用单独的浏览器配置或无痕窗口打开 Google 授权页，确认选的是要接入的那个 Google 账号。</li>
+            <li>授权码和回调网址等同登录凭据，只粘进这里的输入框，不要发给别人，也不要贴进对话。</li>
+          </ul>
+        </div>
+        <div class="sa-rows">
+          <div class="sa-row"><span>号主</span><b>{{ me.name }}</b></div>
+          <div class="sa-row"><span>计费</span><span>{{ saRate || '正在加载…' }}</span></div>
+          <div class="sa-row"><span>谁能用</span><span>{{ sa.info?.defaultPublic ? '默认公开，所有用户都能选用；号主和收入归属保持不变' : '默认只有号主自己能用' }}</span></div>
+        </div>
+        <div class="sa-new">
+          <p>{{ saPending.length ? '新登记会另外分配一个新号名。列表里还没接 Google 账号的号，点它的「继续登录」即可。' : '新登记会分配一个新号名，然后打开 Google 授权。' }}</p>
+          <button type="button" class="dev-add" :disabled="sa.busy || sa.loading" @click="saStart()">{{ sa.busy ? '正在准备…' : '新登记一个号' }}</button>
+        </div>
+      </div>
+
+      <!-- Amazon Quick 的开始页：说明、单价、注意事项、注册入口；自己已经加过的号在这里重新登录、停用、恢复 -->
+      <div v-else-if="sa.view === 'intro'" key="intro" class="dev-body sa-body">
+        <p class="dev-note">把您自己的 Amazon Quick 账号接进来，大家都能在新建会话时选用；别人在这个号上用掉的花费计入您的收入。</p>
+        <p v-if="sa.info?.registerUrl" class="sa-reg">还没有 Amazon Quick 账号？<a :href="sa.info.registerUrl" target="_blank" rel="noopener">先去注册 ↗</a></p>
+        <div class="sa-rows">
+          <div class="sa-row"><span>号主</span><b>{{ me.name }}</b></div>
+          <div class="sa-row"><span>单价</span><span>{{ saRate || '正在加载…' }}</span></div>
+          <div class="sa-row"><span>开始计收入</span><span>上线时起</span></div>
+        </div>
+        <div class="sa-warn">
+          <b>登录前请注意</b>
+          <ul>
+            <li>用一个单独的浏览器配置或无痕窗口登录，每个号各用一个。</li>
+            <li>登完<b>直接关掉窗口，不要点「退出登录」</b>：退出会让这边保存的登录一起失效，号会立刻用不了，只能重新登录。</li>
+            <li>跳转后的网址里带着登录凭据，只粘进这里的输入框，不要发给别人，也不要贴进对话。</li>
+          </ul>
+        </div>
+        <transition name="todo-fade"><p v-if="sa.error" class="error">{{ sa.error }}</p></transition>
+        <transition name="todo-fade">
+        <div v-if="saMine.length" class="sa-mine-box">
+          <div class="dd-title">已添加的号</div>
+          <transition-group name="todo-fade" tag="div" class="sa-mine">
+            <div v-for="a in saMine" :key="a.name" class="sa-acct">
+              <span class="sa-acct-main"><b>{{ a.name }}</b><small>{{ a.email }}{{ a.paused ? ' · 已停用' : '' }}{{ a.owner !== me.name ? ` · 号主 ${a.owner}` : '' }}</small></span>
+              <button type="button" :disabled="sa.busy || !!a.job" @click="saRelogin(a.name)">重新登录</button>
+              <button type="button" :disabled="sa.pausing === a.name || !!a.job" @click="saPause(a)">{{ sa.pausing === a.name ? '正在处理…' : a.paused ? '恢复' : '停用' }}</button>
+            </div>
+          </transition-group>
+          <transition name="todo-fade"><p v-if="sa.pauseError" class="error">{{ sa.pauseError }}</p></transition>
+        </div>
+        </transition>
+        <div class="dev-foot"><button type="button" class="dev-add" :disabled="sa.busy || sa.loading" @click="saStart()">{{ sa.busy ? '正在准备…' : '我知道了，开始添加' }}</button></div>
+      </div>
+
+      <!-- 登录和后面几步：登录程序等着粘贴时给打开、复制和粘贴框，换一轮（第二个网址）整块换一遍 -->
+      <div v-else-if="sa.view === 'login'" key="login" class="dev-body sa-body">
+        <div v-if="saNative" class="sa-target"><span>{{ sa.job?.kind === 'add' ? '新登记的号名' : '正在登录的号' }}</span><b>{{ sa.job?.name }}</b>
+          <small>{{ sa.job?.email || '邮箱等 Google 确认' }}</small></div>
+        <ol class="dev-steps">
+          <li v-for="(s, i) in saSteps" :key="i" :class="s.state"><span class="dev-step-dot"></span>{{ s.name }}<transition name="todo-fade"><small v-if="s.note">{{ s.note }}</small></transition></li>
+        </ol>
+        <transition name="todo-fade" mode="out-in">
+          <div v-if="sa.job?.need" :key="'r' + sa.job.round" class="sa-paste">
+            <p class="dev-note">{{ saNative ? '请打开官方 Google 授权页，选择要接入此号的 Google 账号。' : sa.job.round > 1 ? '请在刚才那个窗口中打开下面的新链接，确认授权。' : '请在无痕窗口中打开登录页，用要接入的 Amazon Quick 账号登录。' }}</p>
+            <div class="sa-open">
+              <button type="button" class="dev-add" @click="saOpenLogin()">{{ saNative ? '打开 Google 授权页 ↗' : sa.job.round > 1 ? '打开授权页 ↗' : '打开登录页 ↗' }}</button>
+              <button type="button" @click="saCopyLogin()">复制链接</button>
+            </div>
+            <p class="dev-note">{{ saNative ? '完成 Google 授权后，把网页给出的授权码或完整回调网址粘到下面；不要贴进聊天。' : '完成后浏览器会跳到一个打不开的页面，这是正常的。把地址栏里的完整网址粘到下面：' }}</p>
+            <form class="sa-form" @submit.prevent="saSubmit()">
+              <input v-model="sa.url" :type="saNative ? 'password' : 'text'" :placeholder="saNative ? '授权码或完整 Google 回调网址' : 'http://localhost:18080/…'" autocomplete="off" spellcheck="false">
+              <button class="dev-add" :disabled="sa.busy">{{ sa.busy ? '正在提交…' : '提交' }}</button>
+            </form>
+            <transition name="todo-fade"><p v-if="sa.urlError" class="error">{{ sa.urlError }}</p></transition>
+            <small class="sa-warn-line">{{ saNative ? `只粘在这里，不要发给别人。${sa.job.left ? `授权窗口还剩约 ${Math.ceil(sa.job.left / 60)} 分钟。` : ''}` : '只粘在这里，不要发给别人。完成后直接关掉窗口，别点「退出登录」。' }}</small>
+          </div>
+          <p v-else :key="sa.job?.phase" class="dev-note">{{ sa.job?.phase === 'login' ? '正在处理，请稍候…'
+            : saNative ? '正在核对官方邮箱、可用模型、额度和套餐，大约需要一分钟…' : sa.job?.phase === 'starting' ? '登录成功，正在启动代理服务…' : '正在测试连接，大约需要半分钟…' }}</p>
+        </transition>
+        <div class="dev-foot"><transition name="todo-fade"><button v-if="sa.job?.phase === 'login' || (saNative && sa.job?.phase === 'testing')" type="button" :disabled="sa.busy" @click="saCancel()">{{ sa.busy ? '正在处理…' : '取消' }}</button></transition></div>
+      </div>
+
+      <!-- 结果：成功、取消或失败（写清卡在哪一步、怎么办） -->
+      <div v-else key="result" class="dev-body sa-body">
+        <ol class="dev-steps">
+          <li v-for="(s, i) in saSteps" :key="i" :class="s.state"><span class="dev-step-dot"></span>{{ s.name }}</li>
+        </ol>
+        <!-- 原生：授权成功不等于能用，结果页照列表里这个号的最新状态写清还差哪一步 -->
+        <div v-if="sa.job?.phase === 'done' && saNative" class="dev-result ok">
+          <b>{{ sa.job.kind === 'add' ? `已新登记 ${sa.job.name}` : sa.job.kind === 'verify' ? `${sa.job.name} 连接核对通过` : `${sa.job.name} 已完成授权` }}</b>
+          <p>{{ sa.job.email }}，可用模型和额度已核对{{ sa.job.plan ? `，套餐是 ${sa.job.plan}` : '' }}。</p>
+          <!-- 套餐没检测出来（服务器的 planError，accounts/selfadd.py 的 _native_run）：不挡加号，照 Pro 的额度计价，写明原因和怎么再检测 -->
+          <transition name="todo-fade"><p v-if="sa.job.planError" class="sa-state bad">套餐没有检测出来：{{ sa.job.planError }}。暂按 Pro 的额度计价，可以稍后在列表里点「核对连接」再检测一次。</p></transition>
+          <!-- Ultra 号要号主选买的是哪一档（accounts/agy_scale.py）：两档 Google 都叫 Ultra，检测不出来 -->
+          <transition name="todo-fade" mode="out-in"><div v-if="saJobRow?.ultra && saJobRow.canScale && !saJobRow.scale" key="pick" class="sa-btns">
+            <p class="sa-state wait">这是 Ultra 号，请选它买的是哪一档：100 美元的是 5 倍档，200 美元的是 20 倍档。选过以后要改得找管理员。</p>
+            <button v-for="n in [5, 20]" :key="n" type="button" :disabled="sa.pausing === saJobRow.name" @click="saScale(saJobRow, n)">{{ n }} 倍档（{{ n === 20 ? 200 : 100 }} 美元）</button>
+          </div><p v-else-if="saJobRow?.ultra && saJobRow.scale" key="done" class="sa-state">档位：Ultra {{ saJobRow.scale }} 倍档。</p></transition>
+          <transition name="todo-fade" mode="out-in">
+            <p v-if="!saJobRow" key="load" class="sa-state">正在读取这个号现在的状态…</p>
+            <p v-else :key="saState(saJobRow).text" class="sa-state" :class="saState(saJobRow).tone">{{ saJobRow.paused
+              ? (saJobRow.canEnable ? `还没启用：点下面的「启用 ${saJobRow.name}」后，新建会话时就能选它。`
+                : `还不能选用：${saJobRow.name} 暂时没能启用，请联系管理员。`)
+              : `${saJobRow.name} 已可使用，按页面上的价目计费，新建会话时可以选它。` }}</p>
+          </transition>
+          <transition name="todo-fade"><p v-if="sa.pauseError" class="error">{{ sa.pauseError }}</p></transition>
+          <span class="sa-btns"><transition name="todo-fade"><button v-if="saJobRow?.paused && saJobRow.canEnable" type="button" class="dev-add"
+            :disabled="sa.pausing === saJobRow.name" @click="saPause(saJobRow)">{{ sa.pausing === saJobRow.name ? '正在启用…' : `启用 ${saJobRow.name}` }}</button></transition>
+            <button type="button" @click="saBack()">返回列表</button><button type="button" @click="closeSelfAdd()">完成</button></span>
+        </div>
+        <div v-else-if="sa.job?.phase === 'done'" class="dev-result ok">
+          <b>{{ sa.job.kind === 'add' ? '已上线' : '已重新登录' }}</b>
+          <p v-if="sa.job.kind === 'add'">{{ sa.job.email }} 已接入，号名为「{{ sa.job.name }}」。新建会话时就能选它，账号页「名下」也会多出这一张卡片。</p>
+          <p v-else>{{ sa.job.name }} 已换上 {{ sa.job.email }} 的登录，可以照常使用。</p>
+          <p>记得直接关掉刚才登录用的窗口，不要点「退出登录」。</p>
+          <button type="button" @click="closeSelfAdd()">完成</button>
+        </div>
+        <div v-else-if="sa.job?.phase === 'cancelled'" class="dev-result wait">
+          <b>已取消</b><p>{{ saNative ? `${sa.job.name} 的登记保留着，可以在列表里点它的「继续登录」或「重新登录」再试。` : '这次没有添加任何号。' }}</p><button type="button" @click="saAgain()">返回</button>
+        </div>
+        <div v-else class="dev-result bad">
+          <b>{{ sa.job?.kind === 'verify' ? `${sa.job.name} 连接核对没有通过` : sa.job?.kind === 'relogin' ? (saNative ? `${sa.job.name} 登录没有完成` : '重新登录没有成功')
+            : saNative && sa.job?.name ? `新登记的 ${sa.job.name} 还没完成授权` : '没有添加成功' }}</b>
+          <p class="dev-raw">{{ sa.job?.error }}</p>
+          <p v-if="saNative && sa.job?.name">{{ sa.job.kind === 'add' ? `号名 ${sa.job.name} 已经留给您，重试时会接着用它，不会再分配新号。` : '号的登记保留着，没有公开，也没有开始收费。' }}</p>
+          <p v-else-if="sa.job?.tip">{{ sa.job.tip }}</p>
+          <transition name="todo-fade"><p v-if="sa.error" class="error">{{ sa.error }}</p></transition>
+          <span class="sa-btns"><button type="button" :disabled="sa.busy" @click="saAgain()">{{ sa.busy ? '正在重试…' : saNative && sa.job?.name
+            ? (sa.job.kind === 'verify' || sa.job.retryVerify ? `重新核对 ${sa.job.name}` : `重试登录 ${sa.job.name}`) : '重新开始' }}</button>
+            <button v-if="saNative" type="button" :disabled="sa.busy" @click="saBack()">返回列表</button></span>
+        </div>
+      </div>
+      </transition>
+    </section>
+  </div>
+  </transition>
+
   <!-- 余额看板：谁都能看，查看器账号不列，默认按余额从多到少，也能和用户管理一样按注册先后、最近用量排；
        最近用量按实际用掉的写（蓝的是预定付掉的调用，和会话那边一样，不给 bought）；透支到上限的标出来（限量号已经用不了） -->
   <div v-if="board.open" class="mask" @click.self="board.open = false">
@@ -2602,7 +3232,7 @@
       <p v-if="board.loading" class="empty">正在加载…</p>
       <ul class="entries">
         <li v-for="(u, i) in boardUsers" :key="u.name" :class="{ on: u.name === me.name }">
-          <span class="label">{{ i + 1 }}. {{ u.name }}<b v-if="u.blocked" class="paid-mark">透支停用</b>
+          <span class="label"><span class="board-name"><span>{{ i + 1 }}. {{ dn(u.name) }}</span><b v-if="u.blocked" class="paid-mark">透支停用</b></span>
             <small>收到 {{ fmtPts(u.granted) }} · 支出 {{ fmtPts(u.spent) }}<template v-if="u.ts"> · {{ ago(u.ts) }}注册</template></small>
             <small v-if="board.recentOf" class="recent-pts">最近 {{ board.recentOf }} 分钟
               <spent-pts v-if="spentText(u.recent?.all)" :spent="u.recent.all" :paid="u.recent.paid" :blue="u.recent.blue"></spent-pts><template
@@ -2621,10 +3251,29 @@
   <!-- 本轮额度：手机长按账号、电脑右键或账号卡片底部入口；只画服务器按权限聚合好的当前窗口。 -->
   <transition name="round-pop">
   <div v-if="qr.open" class="mask round-mask" @click.self="qr.open = false">
-    <section class="picker round-panel" role="dialog" aria-modal="true" aria-labelledby="round-title">
-      <header class="info-head"><strong id="round-title">{{ (qr.data ? qr.data.rolling : quota.weekOnly.includes(qr.account)) ? '最近 5 小时' : '本轮额度' }} · {{ qr.account }}</strong>
+    <section class="picker round-panel" :class="{ pools: qr.pools }" role="dialog" aria-modal="true" aria-labelledby="round-title">
+      <header class="info-head"><strong id="round-title">{{ !qr.pools && (qr.data ? qr.data.rolling : quota.weekOnly.includes(qr.account)) ? '最近 5 小时' : '本轮额度' }} · {{ qr.account }}</strong>
         <span class="head-btns"><button type="button" class="ico-btn ico-re" aria-label="刷新" :disabled="qr.loading" @click="loadRound()"></button><button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="qr.open = false"></button></span></header>
-      <transition name="side-subs-text" mode="out-in">
+      <!-- 反重力号：Gemini、Claude/GPT 两个额度池各一张饼图（窄屏上下排、宽屏左右排），各池自己的重置时刻、没开始、出错分开写 -->
+      <div v-if="qr.pools" class="round-pools">
+        <section v-for="p in qr.pools" :key="p.key" class="round-pool">
+          <h4 class="round-pool-name">{{ p.label }}</h4>
+          <transition name="side-subs-text" mode="out-in">
+            <div :key="poolState(p) + ':' + JSON.stringify(p.data)" class="round-pool-body" :class="{ busy: p.loading }">
+              <p v-if="poolState(p) === 'loading'" class="empty" role="status">正在读取本轮额度…</p>
+              <p v-else-if="poolState(p) === 'error'" class="error" role="alert">{{ p.error }}</p>
+              <template v-else>
+                <p v-if="p.data.reset" class="round-note">本轮 {{ roundTime(p.data.reset) }} 重置</p>
+                <p v-if="p.data.rolling" class="round-note">这个池只有本周额度：{{ roundTime(p.data.start) }} 到现在，各块是用掉本周额度的百分比</p>
+                <quota-pie v-if="p.data.status === 'ready'" :key="p.key + ':' + p.data.observed" :slices="p.data.slices" :cap="p.data.cap || 100"></quota-pie>
+                <p v-else class="empty" role="status">{{ p.data.message }}</p>
+                <p v-if="p.data.status === 'ready'" class="round-note">{{ p.data.rolling ? '按调用记录估算' : '会话占比为估算 · 额度更新于 ' + roundTime(p.data.observed) }}</p>
+              </template>
+            </div>
+          </transition>
+        </section>
+      </div>
+      <transition v-else name="side-subs-text" mode="out-in">
         <div :key="roundState + ':' + JSON.stringify(qr.data)" class="round-body" :class="{ busy: qr.loading }">
           <p v-if="roundState === 'loading'" class="empty" role="status">正在读取本轮额度…</p>
           <p v-else-if="roundState === 'error'" class="error" role="alert">{{ qr.error }}</p>
@@ -2642,19 +3291,33 @@
            数据由 reserve.js 的 loadOwnerCtl 取，开关和进度条和预定面板里那两样是同一套 -->
       <transition name="side-subs-text">
         <div v-if="rv.data && !rv.open && rv.account === qr.account && rv.data.owner" class="rv-body round-owner">
-          <label v-if="!rv.data.noReserve" class="switch rv-open"><input type="checkbox" :checked="!rv.data.closed" :disabled="rv.busy"
-            @change="setReserveOpen($event.target.checked)"><i></i>接受他人预定</label>
-          <label v-if="rv.data.charge && rv.data.ownerPromo != null" class="rv-win rv-promo">
+          <label v-if="!rv.data.noReserve" class="switch rv-open" :class="{ saving: rv.busy }" :aria-busy="rv.busy"><input type="checkbox" :checked="!rv.data.closed" :disabled="rv.busy"
+            @change="setReserveOpen($event.target)"><i></i>接受他人预定</label>
+          <label v-if="!rv.pools.length && rv.data.charge && rv.data.ownerPromo != null" class="rv-win rv-promo">
             <span class="rv-when">折扣</span>
             <small class="rv-max">{{ promoText(rvPromoPct()) }}</small>
             <span class="rv-input"><input type="range" min="0" max="100" step="1" :value="rvPromoPct()" :disabled="rv.busy"
               aria-label="按原价的百分比收费" @input="rv.promoDraft = +$event.target.value"
               @change="setOwnerPromo(+$event.target.value)"><b class="rv-val">{{ rvPromoPct() }}%</b></span>
           </label>
+          <!-- 反重力号：Gemini、Claude/GPT 两个额度池各一根折扣条，各存各的（池键，服务器 reserve.owner_factor） -->
+          <template v-for="p in rv.pools" :key="p.key">
+            <label v-if="p.data.charge && p.data.ownerPromo != null" class="rv-win rv-promo">
+              <span class="rv-when">{{ p.label }} 折扣</span>
+              <small class="rv-max">{{ promoText(rvPromoPct(p)) }}</small>
+              <span class="rv-input"><input type="range" min="0" max="100" step="1" :value="rvPromoPct(p)" :disabled="rv.busy"
+                :aria-label="p.label + ' 按原价的百分比收费'" @input="p.draft = +$event.target.value"
+                @change="setOwnerPromo(+$event.target.value, p)"><b class="rv-val">{{ rvPromoPct(p) }}%</b></span>
+            </label>
+          </template>
         </div>
       </transition>
       <transition name="side-subs-text"><p v-if="rv.error && !rv.open && rv.account === qr.account" class="error">{{ rv.error }}</p></transition>
-      <div class="picker-foot"><button type="button" class="linkish" @click="qr.open = false; openReserve(qr.account)">预定额度</button></div>
+      <!-- 反重力号（服务器给了 reserve: true）：Gemini、Claude/GPT 两个池各订各的，底部两个按钮各开一个池的预定面板（池键「号#gemini」「号#other」） -->
+      <div class="picker-foot"><transition name="mark-pop" mode="out-in"><span v-if="quota.agy[qr.account]?.reserve" key="pools" class="rv-pool-btns"><button
+        type="button" class="linkish" @click="qr.open = false; openReserve(qr.account + '#gemini')">预定 Gemini 额度</button><button
+        type="button" class="linkish" @click="qr.open = false; openReserve(qr.account + '#other')">预定 Claude、GPT 额度</button></span><button
+        v-else key="one" type="button" class="linkish" @click="qr.open = false; openReserve(qr.account)">预定额度</button></transition></div>
     </section>
   </div>
   </transition>
@@ -2672,10 +3335,10 @@
       </header>
       <div class="us-ctrl">
         <span class="us-chips"><button v-for="r in RANGES" :key="r.value" type="button" :class="{ on: us.days === r.value }"
-          @click="us.days = r.value">{{ r.label }}</button></span>
-        <ui-select v-if="me.admin && uv && uv.whoOptions.length > 2" v-model="us.who" :options="uv.whoOptions" aria-label="看谁的用量"></ui-select>
-        <span v-else class="us-chips"><button type="button" :class="{ on: !us.who }" @click="us.who = ''">我</button><button type="button"
-          :class="{ on: us.who === 'all' }" @click="us.who = 'all'">所有人</button></span>
+          @click="chooseUsage(r.value, us.who)">{{ r.label }}</button></span>
+        <ui-select v-if="me.admin && uv && uv.whoOptions.length > 2" :model-value="us.who" @update:model-value="chooseUsage(us.days, $event)" :options="uv.whoOptions" aria-label="看谁的用量"></ui-select>
+        <span v-else class="us-chips"><button type="button" :class="{ on: !us.who }" @click="chooseUsage(us.days, '')">我</button><button type="button"
+          :class="{ on: us.who === 'all' }" @click="chooseUsage(us.days, 'all')">所有人</button></span>
         <small v-if="us.loading && uv" class="us-busy">正在统计…</small>
       </div>
       <p v-if="us.error" class="error">{{ us.error }}</p>
@@ -2742,7 +3405,7 @@
         <section v-if="uv.users.length" class="us-sec">
           <header><b>每个人</b><small>只有查看器账号看得到，点名字看这个人的统计</small></header>
           <button v-for="u in uv.users" :key="u.name || '-'" type="button" class="us-hrow" :class="{ on: u.name === us.data.who }"
-                  @click="u.name && (us.who = u.name === me.name ? '' : u.name)"><span>{{ u.name || '无主会话' }}</span><i><i
+                  @click="u.name && chooseUsage(us.days, u.name === me.name ? '' : u.name)"><span>{{ dn(u.name) || '无主会话' }}</span><i><i
                   :style="{ width: u.w + '%' }"></i></i><b>{{ money(u.full) }}</b><small>{{ u.n }} 次</small></button>
         </section>
       </div>
@@ -2772,9 +3435,9 @@
         <p v-if="admin.error" class="error">{{ admin.error }}</p>
         <ul class="adm-list">
           <li v-for="u in adminUsers" :key="u.name"><button type="button" class="adm-row" @click="openUser(u.name)">
-            <i class="adm-ava">{{ u.name.slice(0, 1) }}</i>
+            <i class="adm-ava">{{ dn(u.name).slice(0, 1) }}</i>
             <span class="adm-main">
-              <span class="adm-name"><b>{{ u.name }}</b><b v-if="u.admin" class="paid-mark admin-mark">查看器账号</b><b v-if="u.newUser"
+              <span class="adm-name"><b>{{ dn(u.name) }}</b><b v-if="u.admin" class="paid-mark admin-mark">查看器账号</b><b v-if="u.newUser"
                 class="paid-mark">只用独立环境</b><b v-if="planning(u)" class="paid-mark mine-mark">计划中</b></span>
               <small>收到 {{ fmtPts(u.granted) }} · 支出 {{ fmtPts(u.spent) }}<template v-if="u.ts"> · {{ ago(u.ts) }}注册</template></small>
               <small v-if="admin.recentOf" class="recent-pts">最近 {{ admin.recentOf }} 分钟
@@ -2793,8 +3456,8 @@
       <template v-else>
         <header class="info-head adm-head">
           <button type="button" class="adm-back" aria-label="返回用户列表" @click="openUser('')"><i class="side-chev"></i></button>
-          <i class="adm-ava">{{ adminUser.name.slice(0, 1) }}</i>
-          <strong>{{ adminUser.name }}</strong>
+          <i class="adm-ava">{{ dn(adminUser.name).slice(0, 1) }}</i>
+          <strong>{{ dn(adminUser.name) }}<small v-if="dn(adminUser.name) !== adminUser.name"> · 注册名 {{ adminUser.name }}</small></strong>
           <small><b v-if="adminUser.admin" class="paid-mark admin-mark">查看器账号</b><template v-if="adminUser.ts">{{ ago(adminUser.ts) }}注册</template></small>
           <span class="head-btns"><button type="button" class="ico-btn ico-re" aria-label="刷新" :disabled="admin.loading" @click="openAdmin()"></button><button type="button" class="ico-btn ico-no ico-plain" aria-label="关闭" @click="admin.open = false"></button></span>
         </header>
@@ -2828,19 +3491,33 @@
             <div class="adm-sec-head"><b>额度计划</b></div>
             <div v-for="p in adminUser.plans" :key="p.id" class="adm-plan">
               <grant-plan :plan="p"></grant-plan>
-              <div class="adm-plan-foot"><small>{{ p.by }} 于 {{ ago(p.start) }}建立<template v-if="p.revoked">，{{ p.revoked.by }} 于 {{ ago(p.revoked.ts) }}撤销</template></small>
-                <button v-if="!p.revoked && admin.revoking !== p.id" type="button" class="mini danger"
-                        @click="admin.revoking = p.id">撤销</button></div>
+              <div class="adm-plan-foot"><small>{{ dn(p.by) }} 于 {{ ago(p.start) }}建立<template v-if="p.stopped">，{{ dn(p.stopped.by) }} 于 {{ ago(p.stopped.ts) }}终止</template><template
+                v-if="p.revoked">，{{ dn(p.revoked.by) }} 于 {{ ago(p.revoked.ts) }}撤销</template></small>
+                <!-- 终止：已发的留着、余下的不再发（还有没到期的才有）；撤销：当作没发生过、已发的一起收回（终止过的也能撤） -->
+                <transition name="mark-pop"><button v-if="!p.revoked && !p.stopped && p.items.some(it => !it.done) && admin.revoking !== p.id && admin.stopping !== p.id"
+                        type="button" class="mini" @click="admin.stopping = p.id; admin.revoking = ''">终止</button></transition>
+                <transition name="mark-pop"><button v-if="!p.revoked && admin.revoking !== p.id && admin.stopping !== p.id" type="button" class="mini danger"
+                        @click="admin.revoking = p.id; admin.stopping = ''">撤销</button></transition></div>
+              <transition name="todo-fold" mode="out-in">
+              <div v-if="admin.stopping === p.id" key="stop" class="dev-confirm">
+                <p>终止后<template v-if="p.given">已发放的 {{ fmtPts(p.given) }} 照旧保留，</template>余下的 {{ fmtPts(p.total - p.given) }} 不再发放。</p>
+                <div class="dev-form-btns"><button type="button" class="ico-btn ico-ok" :class="{ busy: admin.busy === 'stop' }" aria-label="确认终止" :disabled="!!admin.busy" @click="stopPlan(p)"></button><button type="button" class="ico-btn ico-no" aria-label="取消" @click="admin.stopping = ''"></button></div>
+              </div>
               <!-- 撤销就当这个计划没发生过：已发的几期一起收回 -->
-              <div v-if="admin.revoking === p.id" class="dev-confirm">
+              <div v-else-if="admin.revoking === p.id" key="revoke" class="dev-confirm">
                 <p>撤销后当作这个计划没有发生过：<template v-if="p.given">已发放的 {{ fmtPts(p.given) }} 一并收回，</template>余下的不再发放。</p>
                 <div class="dev-form-btns"><button type="button" class="ico-btn ico-ok" :class="{ busy: admin.busy === 'revoke' }" aria-label="确认撤销" :disabled="!!admin.busy" @click="revokePlan(p)"></button><button type="button" class="ico-btn ico-no" aria-label="取消" @click="admin.revoking = ''"></button></div>
-              </div>
+              </div></transition>
             </div>
             <p v-if="!adminUser.plans.length" class="adm-empty">暂无额度计划</p>
           </section>
           <section v-if="me.multi" class="adm-sec">
             <div class="adm-sec-head"><b>账号</b></div>
+            <!-- 替他改名（users.set_display）：注册名照旧是主键、照样能登录，留空恢复成注册名。旧后端不给 names 就没有这一栏 -->
+            <form v-if="me.names" class="adm-form" @submit.prevent="adminNick">
+              <input v-model="admin.nick" type="text" autocomplete="off" maxlength="20" :placeholder="`名字，留空即注册名 ${adminUser.name}`">
+              <button :disabled="!!admin.busy">{{ admin.busy === 'nick' ? '正在修改…' : '修改名字' }}</button>
+            </form>
             <form class="adm-form" @submit.prevent="resetPassword">
               <input v-model="admin.reset.password" type="text" autocomplete="off" placeholder="新密码（至少 4 位），请告知对方">
               <button :disabled="!!admin.busy">{{ admin.busy === 'reset' ? '正在修改…' : '重设密码' }}</button>
@@ -2849,6 +3526,13 @@
             <div v-if="'newUser' in adminUser" class="adm-line"><span>运行环境：{{ adminUser.newUser ? '只用独立环境' : '可选择共用环境' }}</span>
               <button type="button" class="mini" :disabled="!!admin.busy" @click="setNewUser(adminUser, !adminUser.newUser)">{{ admin.busy === 'new:' + adminUser.name
                 ? '正在修改…' : adminUser.newUser ? '允许共用环境' : '改为只用独立环境' }}</button></div>
+            <!-- 透支线（users.set_overdraft）：余额降到它就不能用限量号，留空是大家默认的线。用户管理只有查看器账号能打开；
+                 旧后端的名单上不带 overdraft，不显示这一栏 -->
+            <form v-if="'overdraft' in adminUser" class="adm-form" @submit.prevent="setOverdraft">
+              <label class="adm-amt"><input v-model="admin.od" inputmode="decimal" :placeholder="`默认 ${fmtPts(admin.defaultOd ?? 0)}`"><span>元</span></label>
+              <button :disabled="!!admin.busy">{{ admin.busy === 'od' ? '正在保存…' : '设置透支线' }}</button>
+            </form>
+            <p v-if="'overdraft' in adminUser" class="adm-hint">余额降至这个数后无法使用限量号，填负数即允许透支；留空恢复默认</p>
           </section>
           <p v-if="admin.error" class="error">{{ admin.error }}</p>
         </div>
@@ -2883,7 +3567,7 @@
           <li v-for="s in traffic.data.sessions" :key="s.sid" :class="{ 'traffic-alert': s.alert }"
               @click="s.path && (openFromLedger(s), traffic.open = false)">
             <span class="label"><span>{{ s.title || (s.nofile ? '不留记录的调用（保温等） ' + s.sid.slice(0, 8) : s.sid) }}</span>
-              <small>{{ s.owner || '无主' }} · {{ s.account }} · {{ s.n }} 条连接
+              <small>{{ dn(s.owner) || '无主' }} · {{ s.account }} · {{ s.n }} 条连接
                 <template v-if="s.alert"> · 有一个小时传了 {{ mbText(s.peakHour) }}，超过 {{ mbText(traffic.data.alertPerHour) }}</template></small></span>
             <small>上行 <b>{{ mbText(s.up) }}</b> · 下行 {{ mbText(s.down) }}</small>
           </li>
@@ -2896,6 +3580,7 @@
   </isle>
   </template>
 </div>
-<script type="module" src="js/app.js?v=7"></script>
+<!-- #app 整段到了：告诉启动画面的加载器，样式表、库脚本也都到了就起 app.js（以前直接写 app.js 的 script） -->
+<script>window.__boot && __boot.html()</script>
 </body>
 </html>

@@ -41,6 +41,11 @@ HANDOFF_NAME = re.compile(r"交给分身「(.*?)」")
 OPENER = re.compile(r"^【(?:分身|子会话)】你是从会话「[\s\S]*?」(?:分身|开)出来的[\s\S]*?你在那边决定交给这里做的事：")
 # 查看器的标签打头、后面还有别的字（排队时几段文字拼成一条）：后面的字可能是用户说的，所以拆开，标签那段照常画小字，后面的照常算
 VIEWER_LEAD = re.compile(r"\s*<(viewer-(?:subsessions|relay|handoff|restart))>.*?</\1>\s*", re.S)
+# 查看器捎给反重力会话 AI 的说明（acp_viewer.device_note：工作设备变了、起名提醒）包在 <viewer-note> 里：是给 AI 看的，页面上不显示。
+# 旧版记录里未包标签的系统附注按固定开头识别并隐藏，避免画成用户的对话气泡；
+# 记录文件不改，只是不画
+VIEWER_NOTE = re.compile(r"\s*<viewer-note>.*?</viewer-note>\s*", re.S)
+OLD_NOTES = ("【查看器定时任务】", "（网页提示，不是用户说的话）", "【会话起名】")
 RELAY_TAG = "viewer-relay"   # 传过来的话、转回来的传话回复都包在这个标签里（subsessions.RELAY_TAG，见 on_relay）
 # 群聊会话（groupchat.py）：汇报进群后用户几分钟没说话，查看器叫醒父会话的那句（groupchat.WAKE_TAG）画成一行小字，同汇报；
 # 不分叉的子会话第一句话里带的群聊记录（groupchat.TAG）页面上只写一句，记录在群聊里看
@@ -262,16 +267,22 @@ class Session:
             if entry.get("isSidechain"):
                 item["sidechain"] = True
             if entry.get("uuid"):
+                if getattr(self, '_entry_ref', None) is not entry:
+                    self._entry_ref, self._entry_part = entry, 0
+                item.setdefault("recordKey", f"{entry['uuid']}:{getattr(self, '_entry_part', 0)}")
+                self._entry_part = getattr(self, '_entry_part', 0) + 1
                 self.seq_of.setdefault(entry["uuid"], len(self.items))
             if self.dup:
                 item["dup"] = True
         self.items.append(item)
 
     def ingest(self, e):
+        self._entry_part = 0
         handler = getattr(self, "on_" + str(e.get("type")).replace("-", "_"), None)
         if handler:
             # seq_of 里有的就是前面生成过条目的记录行；一行拆成几个条目时要在处理之前判断，不然第二个条目会被当成重复
-            self.dup = e.get("uuid") in self.seq_of
+            # copyOf：切回 Claude 前把历史导入以后的记录换新编号复制的（acp_viewer.relink_imports），原件已经画过
+            self.dup = e.get("uuid") in self.seq_of or e.get("copyOf") in self.seq_of
             handler(e)
 
     # ---------- 各类条目 ----------
@@ -355,6 +366,11 @@ class Session:
                 self.landed.pop(next(iter(self.landed)))
 
     def on_user_text(self, text, e):
+        noted = False
+        while m := VIEWER_NOTE.match(text):   # 排队时几段拼成一条的话，后面的字可能是用户说的，照常算
+            text, noted = text[m.end():], True
+        if (noted and not text.strip()) or text.startswith(OLD_NOTES):
+            return None
         self.note_landed(text, e)
         # 答复申请卡片（chat.answer 交进来的就是这几个字）：把答复记到前面那条带申请的话上（askChosen），这句话本身
         # 像「中断了本轮」那样画成一行小字。手动打出来的「同意」前面没有带申请的话，照旧是正常的绿色气泡
@@ -548,6 +564,8 @@ class Session:
 
     def on_system(self, e):
         sub = e.get("subtype")
+        if sub == "acp_relink":   # 切回 Claude 前绕开历史导入段的收尾（acp_viewer.relink_imports），只给 Claude Code 续接认链尾，不画
+            return
         if sub == "turn_duration":
             return self.add({"kind": "duration", "ms": e.get("durationMs")}, e)
         if sub == "compact_boundary":
@@ -597,6 +615,17 @@ class Session:
         a = e["attachment"]
         kind = a.get("type")
         if kind == "queued_command":
+            # CLI 会给附件另起 uuid，source_uuid 才是输入队列收到的 SDK 用户消息编号。
+            # 记录键保持原状（前端、上下文索引都用它）；旁表只按本代、非重复的人类插话建立。
+            src, dst = a.get("source_uuid"), e.get("uuid")
+            if (not self.dup and not e.get("isSidechain") and not a.get("isMeta") and not a.get("origin")
+                    and a.get("commandMode", "prompt") == "prompt" and isinstance(src, str) and src
+                    and isinstance(dst, str) and dst and src != dst):
+                cached = getattr(self, "_queued_sources", None)
+                if cached is None or cached[0] != self.gen:
+                    cached = self._queued_sources = (self.gen, {})
+                if cached[1].setdefault(src, dst) != dst:
+                    cached[1][src] = None  # 同一来源出现冲突，不能猜其中哪条。
             # 带图的插话 prompt 是内容块列表（文字块加图片块），不能直接转字符串，不然气泡里是一整段 Python 列表和图片的 base64
             blocks = a.get("prompt") if isinstance(a.get("prompt"), list) else None
             prompt = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text") if blocks is not None else str(a.get("prompt"))

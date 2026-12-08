@@ -79,10 +79,12 @@ STDERR_KEEP = 8
 STDERR_MAX_CHARS = 1500
 # 交互式 bash 没有终端时每次都打的两行（claude_via_bashrc.sh），不是 CLI 说的
 STDERR_NOISE = ("cannot set terminal process group", "no job control in this shell")
-# 上游一次请求最多收多大。GPT 号：实测 ChatGPT 的 Codex websocket 单条消息 16,777,216 字节能收、再大就回关闭码 1009
-# （实测二分出来的）；Claude 号：Claude Code 自己收到 413 时写的「max 32MB」，没有实测。
+# 上游一次请求最多收多大。GPT 号：实测 ChatGPT 的 Codex websocket 单条消息 134,217,728 字节（128 MiB）能收、
+# 多 100 字节就在发送途中断开；
+# 这里量的是 CLI 发给翻译层的那段请求，和翻译层转发给 ChatGPT 的消息大小相近但不完全相同。
+# Claude 号：Claude Code 自己收到 413 时写的「max 32MB」，没有实测。
 # 网页上请求大小到了上限的 REQ_WARN_AT 才提醒（提醒不要一直显示），前端用这两个数
-REQ_LIMIT_GPT = 16 * 1024 * 1024
+REQ_LIMIT_GPT = 128 * 1024 * 1024
 REQ_LIMIT_CLAUDE = 32 * 1000 * 1000
 REQ_WARN_AT = 0.7
 
@@ -216,8 +218,12 @@ VIEWER_MODEL = """
 会话用的模型：
 - 你可以用 `{cmd}` 看、换你所在的这个会话用的模型，改不了别的会话：`{cmd}` 不带参数显示现在用的模型和号，\
 `{cmd} set <模型>` 换模型。模型名照 `{agent} models` 列的写（比如 claude-fable-5-2），只能换成这个号那一家的模型。
-- 换了以后从下一次请求起生效，以后自动换号、空闲后续接、查看器重启后续上都沿用它；用户在网页上选的、在对话里用 /model 换的也一样，以最后换的为准。
-- 用户要你换模型时就换，不用再问；别的时候要换先问用户：换了模型，整段上下文要在新模型上重新写入缓存，上下文长时这一下不便宜，单价也跟着变。"""
+- 换了以后从下一次请求起生效，空闲续接和重启沿用；换号不支持当前模型时，按新号选定并同步保存会话模型，不暗中保留旧选择。用户在网页上选的、在对话里用 /model 换的也一样，以最后换的为准。
+- 用户要你换模型时就换，不用再问；别的时候要换先问用户：换了模型，整段上下文要在新模型上重新写入缓存，上下文长时这一下不便宜，单价也跟着变。
+- 思考强度也用它看、换：`{cmd} effort` 显示现在的思考强度，`{cmd} effort <档>` 换一档（low、medium、high、xhigh、max）。\
+命令是在你这一轮里发的，这一轮结束后才执行，从下一轮起生效；以后自动换号、空闲后续接、查看器重启后续上都沿用它，\
+用户在网页上换的、在对话里用 /effort 换的也一样，以最后换的为准。用户要你换时就换；用户交代过什么时候换（比如判断用户不在就开到最大），\
+就照交代的自己换；别的时候要换先问用户。"""
 
 # 会话分组、给别的会话改名、改标签、归档（groups.py，走人设卡套接字）：共用环境都给。分组像文件夹、每个用户自己的，和标签两回事；
 # 只在用户明确要求时动，能动哪些会话照网页上这个用户的权限（服务端核对）；例外是归档自己开出的、冷了的分身和子会话，
@@ -320,6 +326,46 @@ VIEWER_TODO = """
 用户在网页待办页上的改动会列在输出最后，照着写进文件，再运行 `{cmd} synced <编号>…`。
 - 登记、新建清单等其余用法见 `{cmd} --help`。跟用户说话时用条目的显示名，不说文件名。"""
 
+# 查看器代管的用户级记忆（memory.py，instance.json 的 memory）：每个用户自己的「用户级 CLAUDE.md」加记忆索引，不管工作目录都拼进来；
+# 原生自动记忆照常开着，管各个项目自己的。条目写法照原生那段：四种类型、索引怎么写、什么不记；另外交代共用的那几处已经锁了。{index} 是会话开头拍的快照
+VIEWER_MEMORY = """
+
+用户级记忆：
+- 这个用户有一份自己的用户级记忆，由网页查看器替他保管，相当于他自己的用户级 `~/.claude/CLAUDE.md`：不管在哪个工作目录开会话，开头都读进来；只有这个用户自己的会话读得到，别的用户的会话看不到。\
+用 `{cmd}` 读写，用法和读写文件一样：`{cmd} ls` 列出文件，`{cmd} cat <文件>…` 读全文，`{cmd} write <文件>` 整份写入（内容从标准输入给，比如 heredoc），\
+`{cmd} append <文件> <文字>` 在末尾追加，`{cmd} edit <文件> <原文> <新文>` 精确替换（原文要一字不差、只出现一次），`{cmd} rm`、`{cmd} mv`、`{cmd} grep <词>`；全部用法看 `{cmd} --help`。
+- 写在哪里：用户要你在所有项目里都记住、都照做的（「全局记住」「以后都这样」「写进我的 CLAUDE.md」，还有他是谁、他的偏好），写进这份。\
+要照做的规矩、偏好直接写进 `CLAUDE.md`（每个会话开头读全文，写得短而准）；长一点的经验、背景写成条目文件，在 `MEMORY.md` 里加一行索引。\
+只跟当前项目有关的，照 Claude Code 原生的自动记忆写进这个项目自己的记忆目录，项目里的 `CLAUDE.md` 也照常用。
+- 条目一条一个文件，开头写 frontmatter：
+
+```markdown
+---
+name: <短的英文连字符名>
+description: <一句话，以后靠它判断和手上的事有没有关系>
+metadata:
+  type: user | feedback | project | reference
+---
+
+<这件事；feedback、project 后面再写 **Why:** 和 **How to apply:** 两行。相关的记忆用 [[它的 name]] 链接>
+```
+
+  user 记用户是谁（身份、专长、偏好）；feedback 记用户对你做事方式的指正，也记用户认可过的做法，连同原因；\
+project 记代码和 git 记录里看不出的进行中的事、目标、约束（相对日期换成绝对日期，用 UTC+8）；reference 记外部资源在哪（网址、看板、工单）。
+- 写好条目以后，在 `MEMORY.md` 里加一行指向它：`- [标题](文件名.md) — 一句话`（`{cmd} append MEMORY.md '…'`）。\
+`MEMORY.md` 是索引，每个会话开头自动读进来（只读前 200 行、25000 字节），一行一条，不写正文。\
+索引里的链接 `[标题](x.md)` 和正文里的 `[[name]]` 指的都是这份用户级记忆里的文件，要用 `{cmd} cat x.md` 读，Read、Glob 这些工具读不到。
+- 存之前先看有没有已经记过同一件事的文件，有就改那份，不重复建；发现记错了就删掉。代码结构、改过的 bug、git 记录、CLAUDE.md 里已经有的不用记，\
+只对这一次对话有用的也不记；用户要你记这类东西时，问清楚其中不显然的是什么，记那部分。
+- 用户纠正了你，或者认可了一种不显然的做法，也可以自己记下（跨项目的记这里，只跟这个项目有关的记原生的项目记忆）。\
+读到的记忆反映的是写下那时的情况，里面提到的文件、函数、开关，拿来用之前先核实还在。
+- 不要往 `~/.claude/CLAUDE.md`（各号配置目录的 `CLAUDE.md` 都链到它）、`~/CLAUDE.md`、家目录那份原生记忆（`~/.claude/projects/` 下对应家目录的 `memory/`）里写：这台机器的 Claude Code 由很多人共用，那几处所有人的会话开头都读进来，已经锁成只读。
+- 这个会话开着以后别的会话（包括你开出的分身、子会话）记下的，下面不会出现，要看最新的就 `{cmd} cat CLAUDE.md MEMORY.md`。
+
+这个用户的用户级记忆（会话开头时的内容）：
+
+{index}"""
+
 # 派子代理（ccagent，走人设卡套接字到 workflows.py）：共用环境都给（开放给所有人，和回忆、起名同一级）。
 # 子代理是主代理的工具、由主代理负责，所以只教用法、不设硬限制；更通用的 ccrun、包装 SDK 只指个路。
 # 把活交出去默认用分身、子会话（看得见、能追加），ccagent 只留给程序、批量、过后再取或用户点名，
@@ -377,6 +423,7 @@ VIEWER_SUB = """
 就像同一个人忘了某一段。它们做的事就是你做的事，查到的就是你查到的，结论由你负全责：跟用户讲时一律用第一人称（人设里有自称就用自称），\
 不说「分身查了」「它做错了」，也不把那边当外人去复查。想知道那边的细节、拿不准那边的结论、要那边接着做，随时用 `{cmd} say` 问那边的你、来回商量，\
 就像回想自己做过的事，不用等用户开口，也不用自己重新去查。
+- 限热会话名额的号（几个人合用的大号，同时热着的会话有上限）上，每多开一个分身、子会话就多占一个名额：所在的号是这种号时，只有用户自己说了要开分身、子会话才开，开的时候加 `--user-asked`；其他时候默认在这边自己干，下面「顺手的小活直接到分身那边去做」不适用，也不去问用户要不要开。不加 `--user-asked` 时查看器会拒，拒绝的话里写明这个号限名额；换号通知里换到这种号时也会写明。
 - 要换到分身那边做一件事时，用 `{cmd} new "任务说明" --name <名字>` 在这个会话下面开，几件事就开几个。用户说「分身去做」「分叉出去做」\
 「开个子会话」「这几件并行做」「派人去做」「让 DeepSeek 去做」这类话时照办；用户没说，顺手的小活，从一两步到五步左右就能做完、很快就能回来的，不用犹豫，也不用先问，直接到分身那边去做，\
 分身几乎不花什么；只有做的过程本身对这边接下来陪用户商量、统筹有帮助的，才留在这边做。大活要不要从头开子会话照下一条挑；要动配置、会花大钱的照旧先问用户。\
@@ -398,7 +445,8 @@ VIEWER_SUB = """
 分身连号和模型也和这个会话一样，不会自己换号，号的额度用完就停下，也不能指定号。子会话的号照网页新建会话那样挑，\
 也可以指定：先用 `{cmd} 号` 看此刻能挑哪些号（和网页账号表一样：每个号 5 小时剩多少、最近 30 分钟用掉多少、多久后重置，\
 本周额度用尽的收成一行），再加 `--account <号>`（只给子会话）。子会话的模型和这个会话一样；\
-用户点名要某个模型时加 `--model <模型>`（只给子会话，模型名见 ccagent models）。思考强度不跟这个会话，默认 high；\
+用户点名要某个模型时加 `--model <模型>`（只给子会话，模型名见 ccagent models）。\
+子会话也能开到 Antigravity（反重力）号上：`--fresh --account <反重力号>`，或者 `--fresh --model <反重力模型>`（不写 `--account` 时在能用的反重力号里挑剩得最多的），能点名的号列在 `{cmd} 号` 末尾。思考强度不跟这个会话，默认 high；\
 用户点名了、或者你判断这件事要别的强度，加 `--effort <强度>`（low、medium、high、xhigh、max）。
 - 顶层的会话是表会话：直接面向用户，用户就在里面说话；挂在它下面的分身、子会话是里会话：用户大多不看、也不在里面说话，只是偶尔点进去。\
 一个会话要变成用户直接对话的入口，就用 `{cmd} up <编号开头>` 升级成表会话：它指向父会话的指针删掉，侧边栏里单独一行，和普通会话一样；\
@@ -453,6 +501,7 @@ PERSONA_FILES = """
 PERSONA_CLIENT = str(Path(__file__).parent.parent / "ccpersona")
 NAME_CLIENT = str(Path(__file__).parent.parent / "ccname")
 TODO_CLIENT = str(Path(__file__).parent.parent / "cctodo")
+MEM_CLIENT = str(Path(__file__).parent.parent / "ccmem")
 RECALL_CLIENT = str(Path(__file__).parent.parent / "ccrecall")
 AGENT_CLIENT = str(Path(__file__).parent.parent / "ccagent")
 CHAN_CLIENT = str(Path(__file__).parent.parent / "ccchan")
@@ -496,9 +545,11 @@ def recall_prompt() -> str:
     return text
 
 
-def viewer_prompt(private: bool, admin: bool, ratio: int | None = None) -> str:
+def viewer_prompt(private: bool, admin: bool, ratio: int | None = None, native: bool = False) -> str:
     """这个会话追加在系统提示词后面的那段：private 是不是独立环境，admin 是会话归属的用户能不能下载任何地方的文件，
-    ratio 是这个会话的模型写入一次抵命中几次（rates.write_vs_read，None 就不写那句）。"""
+    ratio 是这个会话的模型写入一次抵命中几次（rates.write_vs_read，None 就不写那句）。
+    native 是反重力会话写 GEMINI.md 用的（acp_viewer.write_rules）：起名那段换成它自己的 NATIVE_NAME_RULE，这里就不给 VIEWER_NAME；
+    Claude 会话不传，一字不变。"""
     from core import instance
     from convo import naming
     from convo import personas
@@ -512,7 +563,7 @@ def viewer_prompt(private: bool, admin: bool, ratio: int | None = None) -> str:
                if personas.socket_path else "")
             + (VIEWER_NAME.format(cmd=name_cmd(private), width=naming.MAX_WIDTH // 2,
                                   other="别的会话改不了" if private else "给别的会话改名见下面的「会话分组、改名和标签」")
-               if personas.socket_path else "")
+               if personas.socket_path and not native else "")
             + (VIEWER_MODEL.format(cmd=MODEL_CLIENT, agent=AGENT_CLIENT) if personas.socket_path and not private else "")
             + (VIEWER_GROUP.format(cmd=GROUP_CLIENT, width=naming.MAX_WIDTH // 2) if personas.socket_path and not private else "")
             + (VIEWER_TODO.format(cmd=TODO_CLIENT) if personas.socket_path and not private else "")
@@ -523,11 +574,13 @@ def viewer_prompt(private: bool, admin: bool, ratio: int | None = None) -> str:
                if personas.socket_path and not private else ""))
 
 
-def session_prompt(session_id: str, private: bool, ratio: int | None = None) -> str:
+def session_prompt(session_id: str, private: bool, ratio: int | None = None,
+                   cwd: str | None = None, account: str | None = None) -> str:
     """追加在 Claude Code 系统提示词后面的全部内容，顺序是：注入的说明（共用环境才有，代替以前的全局 CLAUDE.md）、
     网页的功能、这个会话建的时候选的人设卡（personas.py）。CLI 只在会话第一次请求和压缩以后才用它，所以人设卡按会话存的快照来，
     不跟着卡以后的修改走。说明读不到时 personas.instructions 抛 RuntimeError，拉不起 CLI（新建会话那边报给用户）。
-    ratio 交给 viewer_prompt（prompt_ratio 按拉起时的号和模型算）。"""
+    ratio 交给 viewer_prompt（prompt_ratio 按拉起时的号和模型算）。cwd、account 交给记忆那段（memory_prompt）：
+    拉起这个会话自己的 CLI 时给，按它们判断要不要重拍记忆快照；不给就照现有的快照。"""
     from convo import personas
     from ledger import users
     from remote import workdev
@@ -539,9 +592,22 @@ def session_prompt(session_id: str, private: bool, ratio: int | None = None) -> 
             + workdev.prompt(session_id, users.owner_of(session_id))
             # 群聊会话（groupchat.py）：开着才写，关着的会话提示词一字不变；中途打开的，下一次请求附一次（groupchat.take 的 note）
             + (QUN_PROMPT.format(ccsub=SUB_CLIENT) if not private and groupchat_on(session_id) else "")
+            # 查看器代管的记忆（memory.py）：排在人设卡前面，人设卡照旧在最后
+            + memory_prompt(session_id, private, cwd, account)
             + (PERSONA_CARD.format(name=card["name"], text=card["text"].strip()) if card.get("text", "").strip() else "")
             + (PERSONA_FILES.format(name=card["name"], n=len(files), lines="\n".join(f"- {f['path']}（{f['size']} 字）" for f in files))
                if files else ""))
+
+
+def memory_prompt(sid: str, private: bool, cwd: str | None = None, account: str | None = None) -> str:
+    """查看器代管的用户级记忆那段（memory.py）：用法加上会话所属用户那份 CLAUDE.md、MEMORY.md 的快照。
+    cwd 不给（写摘要、保温的分叉，要和主会话一字不差）就只照现有的快照，不拍新的。"""
+    from convo import memory
+    from ledger import users
+    if not memory.on(private):
+        return ""
+    snap = memory.snapshot(sid, users.owner_of(sid), cwd, account)
+    return VIEWER_MEMORY.format(cmd=MEM_CLIENT, index=snap["text"]) if snap else ""
 
 
 def groupchat_on(sid: str) -> bool:
@@ -726,6 +792,30 @@ def cron_next(expr: str, after: float, within: float) -> float | None:
     return None
 
 
+WAKE_CLOCK_TZ = ZoneInfo("Asia/Shanghai")   # 用户说的、网页上显示的时刻都是上海时间；CLI 自己是洛杉矶时区（CLI_TZ），不能照它
+WEEKDAYS = "一二三四五六日"
+
+
+def wake_clock(now: float, scheduled: bool = True) -> str:
+    """附上海时间；恢复期间无法认出来源时只报时，不把普通发话误称为定时叫醒。"""
+    d = datetime.fromtimestamp(now, WAKE_CLOCK_TZ)
+    prefix = "【闹钟】这一轮是约好的定时叫醒，" if scheduled else "【当前时间】"
+    return f"{prefix}现在是上海时间 {d:%Y-%m-%d %H:%M}（周{WEEKDAYS[d.weekday()]}）。"
+
+
+def woke_by(wakes: dict | None, prompt) -> bool:
+    """提交的这句话是不是约好的叫醒（note_wake 记下的 prompt）到点时 CLI 塞进来的那句。钩子的输入里只有这句话、没有这一轮从哪来，
+    所以按原话认；用户自己打了一模一样的话也算，附上时间无害。"""
+    p = prompt.strip() if isinstance(prompt, str) else ""
+    return bool(p) and any(w.get("prompt") == p for w in list((wakes or {}).values()))
+
+
+def _wake_said(inp: dict) -> dict:
+    """约叫醒时写的那句话：到点时 CLI 拿它当用户消息开新的一轮，_guard 靠它认出这一轮是叫醒的（woke_by）。"""
+    p = inp.get("prompt")
+    return {"prompt": p.strip()} if isinstance(p, str) and p.strip() else {}
+
+
 def note_wake(wakes: dict, tid: str, name: str, inp: dict, t: float):
     """记一次约叫醒、删定时任务的工具调用（Driver.wakes 的格式），t 是调用的时刻。ScheduleWakeup 一个会话只挂一个，新约的顶掉旧的，
     stop 就是不再叫醒；秒数照它自己的说明夹在 60～3600 之间。CronCreate 不写 recurring 或写 true 都是周期任务（t0 记下约的时刻，
@@ -734,15 +824,15 @@ def note_wake(wakes: dict, tid: str, name: str, inp: dict, t: float):
         for k in [k for k, w in wakes.items() if w["kind"] == "wakeup"]:
             del wakes[k]
         if not inp.get("stop") and isinstance(inp.get("delaySeconds"), (int, float)):
-            wakes[tid] = {"kind": "wakeup", "at": t + min(max(inp["delaySeconds"], 60), 3600)}
+            wakes[tid] = {"kind": "wakeup", "at": t + min(max(inp["delaySeconds"], 60), 3600), **_wake_said(inp)}
     elif name == "CronCreate" and isinstance(inp.get("cron"), str):
         if inp.get("recurring") is False:
             # 约在 12 小时以后的也要记下：不然到了 12 小时以内也没人知道，照样被当成空闲收掉。next_wake 只看 WAKE_MAX_SECS 以内的，
             # 记远一点不影响回收；推到 CRON_KEEP 为止，扫满也才一万来分钟（实测十几毫秒），再远的不记
             if at := cron_next(inp["cron"], t, CRON_KEEP):
-                wakes[tid] = {"kind": "cron", "at": at}
+                wakes[tid] = {"kind": "cron", "at": at, **_wake_said(inp)}
         else:
-            wakes[tid] = {"kind": "cron", "cron": inp["cron"], "t0": t}
+            wakes[tid] = {"kind": "cron", "cron": inp["cron"], "t0": t, **_wake_said(inp)}
     elif name == "CronDelete" and (job := str(inp.get("id") or "")):
         for k in [k for k, w in wakes.items() if job in w.get("res", "")]:
             del wakes[k]
@@ -852,7 +942,8 @@ def driver_of(pids, drivers, starting: bool = False):
     for d in drivers:
         client = d.client or (getattr(d, "starting_client", None) if starting else None)
         proc = getattr(getattr(client, "_transport", None), "_process", None)
-        if (root := getattr(proc, "pid", None)) and root in up:
+        # 反重力会话的驱动（agy_print.PrintDriver）没有 SDK，自己报 agy 进程号（cli_pid）
+        if (root := getattr(proc, "pid", None) or getattr(d, "cli_pid", None)) and root in up:
             return d
     return None
 
@@ -998,6 +1089,8 @@ def cli_route(account: str, entry_account: str, device_id: str | None) -> dict[s
 class Driver:
     """独占一个 SDK 客户端的常驻任务。SDK 要求客户端从连接到断开都在同一个异步上下文里用，
     所以连接、发话、收回复都在 run() 里做；外面只往 inbox 里放话。"""
+    # 拉起时给记忆拍、更新快照（memory.snapshot）。写摘要、保温的分叉（routes._SummaryDriver）不拍：它们随后照主会话的快照重拼提示词
+    memory_snap = True
 
     # 收到限额事件时调用 on_limit(账号, RateLimitInfo)，由 server 设成「记进额度记录」。
     # CLI 只在限额状态变化时（比如从正常变成接近上限）才推这个事件，白捡的，不额外花任何请求
@@ -1011,6 +1104,7 @@ class Driver:
     # CLI 发请求之前能问到的几个时刻（工具执行前、执行后、执行出错，开新的一轮，压缩之前）调用 on_guard(驱动, 钩子输入)
     # （在线程里跑），由 server 设成预测拦截：返回非空的说明，就拦下这个 CLI（见 _guard、block）
     on_guard = None
+    on_guard_fast = None   # 首句依据未变时复用，不显示没有发生的重算
     # 主对话里工具执行后、用户发话时调用 on_name(驱动)（在线程里跑），由 server 设成起名提醒（naming.py）：
     # 返回非空的文字就附进对话，每个会话只有一次
     on_name = None
@@ -1019,10 +1113,23 @@ class Driver:
     on_check = None
     # 上游自己报了限额时调用 on_upstream_limit(驱动)，由 server 设成「记下这个号刚被上游拒过、当场重查它的额度」（见 _upstream_limit）
     on_upstream_limit = None
+    # 上游回了限额以外、说明这个号回不了话的错误（认证失败、欠费、连着几轮连不上）时调用 on_upstream_broken(驱动, 种类, 上游原文)，
+    # 由 server 设成「记下这个号用不了、当场重查它的额度」（accounts.routes.upstream_broken，见 _upstream_broken）
+    on_upstream_broken = None
     # 第一次拦下时调用 on_block(驱动)（在事件循环里），由 server 设成「按估计拦下的当场重查读数复核、额度用完了让同组的会话一起停」（见 block）
     on_block = None
+    # 认出 aws 会话要整段重写、等确认时调用 on_rewrite_ask(驱动)（在事件循环里），由 server 设成 convo.routes.rewrite_auto：
+    # 返回真就是会话归属的用户关了「整段重写前先确认」，这一次标上 auto、不弹框，停下以后由 rewrite_tick 替他确认
+    on_rewrite_ask = None
     # 一轮结束（或 CLI 没了）时调用 on_lap(驱动, 这一轮各步的时刻)，由 server 设成「追加进计时文件」（见 lap_mark）
     on_lap = None
+    # 主对话的正文边生成边推（见 _draft）：攒着的字最多 DRAFT_SECS 推一次，调用 on_draft(驱动, 草稿)，由 server 设成
+    # 「直接推给认得草稿的网页」（core/push.py 的 push_draft）。草稿是 {mid 回复编号, blocks [(第几个文字块, 到此刻的全部字)]}，
+    # 这条回复没写完就断了（打断、上游出错重试）是 {mid, drop: True}
+    on_draft = None
+    on_state = None
+    on_delivery = None
+    DRAFT_SECS = 0.2
     LAP_REQS_MAX = 50   # 一轮里各次请求的发出、回第一个字节最多记这么多次
     LAP_STALE = 60      # CLI 自己开的一轮，开轮前记下的步骤只算这么多秒以内的
     dropped = False     # 标签页已经决定收掉它（server.Tab.drop_driver），还没真的退出：不能被认领（server.held_driver）
@@ -1099,6 +1206,9 @@ class Driver:
         self.wakes: dict[str, dict] = {}
         # 续接时从哪份会话记录里接回约好的叫醒（restore_wakes）：server.Tab.connect 给；没给（崩了重起、新建的会话）就按会话编号找
         self.wakes_from = None
+        # 扫描只在线程里读；结果回事件循环后重放期间的工具事件，避免删除的闹钟被旧快照复活。
+        self._wake_restore_task: asyncio.Task | None = None
+        self._wake_restore_events: list | None = None
         # 续接时没能接回约好的叫醒（restore_wakes 读记录出错）：要附进之后第一次请求的说明，钩子（_guard）附上就清掉
         self.wake_lost: str | None = None
         # 发话时换了号，挂着的后台任务跟着旧号的 CLI 没了（server.hand_over）：要附进之后第一次请求的说明，钩子（_guard）附上就清掉
@@ -1111,6 +1221,11 @@ class Driver:
         # 最近一次请求的用量，按子代理分（键是 parent_tool_use_id，主对话是 None）：{mid, model, use {in, cw, cr, out}}。
         # 预测拦截要知道上一次请求的上下文多大，工具钩子触发时 CLI 往往还没把那次回复写进会话记录，所以从流事件里当场记
         self.last_use: dict[str | None, dict] = {}
+        # 主对话正在写的这条回复的正文（_draft）：{mid, sent 推过没有, blocks {块序号: {k 第几个文字块, chunks 收到的片段, done 这块写完了}}}，
+        # 没在写是 None；推草稿的定时器、上次推的时刻（节流）。只在内存里，不存盘
+        self.draft: dict | None = None
+        self._draft_timer: asyncio.TimerHandle | None = None
+        self._draft_t = 0.0
         # 预测拦截拦下时的说明（上游自己报了限额也记在这里，见 _upstream_limit）。非空时这个 CLI 一次请求都不许再发：钩子一律叫停、工具一律不许执行，
         # 网络闸门不放它去 anthropic.com、正连着的也掐断；用户再发话、发话那道拦截核过了才清掉（server.say）
         self.blocked = ""
@@ -1156,6 +1271,8 @@ class Driver:
         from ledger import users as _users
         if iocg_procs := iocg.procs_for(_users.owner_of(session_id)):
             launch_more["CC_VIEWER_IOCG"] = iocg_procs
+        # 查看器代管的用户级记忆（memory.py）只在 session_prompt 里拼进会话所属用户那份；原生项目级自动记忆照常开着。
+        # 工作流任务照调用方给的来，不动
         route_url = route.get('ANTHROPIC_BASE_URL')
         self.options = ClaudeAgentOptions(
             cwd=sdk_cwd,
@@ -1188,7 +1305,8 @@ class Driver:
             system_prompt=(task_profile.get("system", "") if task_profile is not None else
                            {"type": "preset", "preset": "claude_code",
                             "append": session_prompt(session_id, bool(self.environment),
-                                                     prompt_ratio(model or route.get("ANTHROPIC_MODEL"), account))}),
+                                                     prompt_ratio(model or route.get("ANTHROPIC_MODEL"), account),
+                                                     cwd=str(self.cwd) if self.memory_snap else None, account=account)}),
             # 选的账号（别名），入口标成 cli；代理换成网络闸门（启动脚本在 .bashrc 设好代理之后再换）
             env={**launch_env(account), **launch_more,
                  **({"CC_VIEWER_GATE": gate.url(self.gate_token)} if gate.port else {})},
@@ -1274,10 +1392,10 @@ class Driver:
                 self.since = time.time()
                 self.lap_mark("cli_start")
                 self._stderr.clear()
-                if self.options.resume == self.session_id and not self.options.fork_session:
-                    # 续接自己：CLI 会把还没响的定时任务接着挂上（换号续接后 CronList 照样列得出来），
-                    # 这边也要从记录里接回来，不然到点之前空闲 IDLE_SECS 就把 CLI 收掉、闹钟跟着没了
-                    await asyncio.to_thread(self.restore_wakes)
+                restore_wakes = self.options.resume == self.session_id and not self.options.fork_session
+                if restore_wakes:
+                    # 这里只记恢复中；先完成握手，历史扫描不得挡住 CLI 拉起和第一句话。
+                    self._wake_restore_events = []
                 if not self.options.resume or self.options.fork_session:
                     # 写新会话（新建、分叉）：会话文件现在就定了，登记给 calls.find（core/where.py），用不着等它出现再去扫目录；
                     # 不写记录的（保温的分叉）登记成没有文件
@@ -1292,10 +1410,13 @@ class Driver:
                     self.lap_mark("cli_ready")
                 finally:
                     self.starting_client = None
+                if restore_wakes:
+                    self._start_wake_restore(client)
                 asyncio.create_task(self.read_ctx(client))   # 一连上就先要一次上下文用量
                 try:
                     retry = await self._serve(client, retry)
                 finally:
+                    self._cancel_wake_restore()
                     self.client = None
                     with contextlib.suppress(Exception):   # 进程已经死了的话，断开时也会报错，不用管
                         await client.disconnect()
@@ -1314,6 +1435,7 @@ class Driver:
         except Exception as e:   # CLI 起不来、会话续接失败等，告诉前端
             self.error = f"{type(e).__name__}: {e}" + await self._cli_said(e)
         finally:   # CLI 没了，通行证作废：它留下的后台命令再拿这个代理地址去 anthropic.com 也不放行
+            self._cancel_wake_restore()
             gate.forget(self.gate_token)
             if any(n == "say" for n, _ in self._lap_pre):   # 交进来的话没等到开轮（CLI 起不来）：照样记下走到了哪一步
                 self.lap, self._lap_pre = {"marks": self._lap_pre, "reqs": []}, []
@@ -1410,15 +1532,54 @@ class Driver:
         finally:
             self.turn = False
             self._lap_close("cli_gone")
-            # CLI 没了，挂在它下面的后台任务、约好的叫醒也一起没了
+            self._draft_end()   # 正在写的那段：没写完的叫网页撤掉，定时器也收掉（不然到点还拿着这个驱动去推）
+            # CLI 没了，挂在它下面的后台任务、约好的叫醒也一起没了；迟到的扫描不得再填回来
+            self._cancel_wake_restore()
             self.phase, self.tools, self.tasks, self.wakes = None, {}, {}, {}
+            self._notify_state()
+
+    def _notify_state(self):
+        if Driver.on_state:
+            Driver.on_state(self)
 
     def _handle(self, client: ClaudeSDKClient, msg):
+        try:
+            return self._handle_msg(client, msg)
+        finally:
+            if (getattr(self, '_web_fifo_event', None) is not None and not getattr(msg, 'parent_tool_use_id', None)
+                    and (isinstance(msg, (AssistantMessage, ResultMessage)) or (isinstance(msg, UserMessage)
+                         and isinstance(msg.content, list) and any(isinstance(b, ToolResultBlock) for b in msg.content)))):
+                from convo.web_fifo import advance
+                advance(self)
+            self._notify_state()
+
+    def _handle_msg(self, client: ClaudeSDKClient, msg):
         """处理 CLI 吐出来的一条消息（见 _read）。"""
         self._note_mid(msg)
         self._count_think(msg)
         if isinstance(msg, AssistantMessage) and msg.error == "rate_limit":
             self._upstream_limit(msg)
+        elif isinstance(msg, AssistantMessage) and msg.error:
+            self._upstream_broken(msg)
+        elif isinstance(msg, AssistantMessage):
+            self._net_fails = []   # 有正常回复：连不上的次数从头数（_upstream_broken）
+        # 只认 aws 号上的会话（别的会话里 AI 引用这句话不算）；报错正文里的中文要是被转成了 \\uXXXX，先还原再认
+        if (isinstance(msg, AssistantMessage) and (API.get(self.account) or {}).get("vendor") == "awsquick"
+                and (m := self.REWRITE_ASK.search(re.sub(r"\\u([0-9a-fA-F]{4})", lambda u: chr(int(u[1], 16)),
+                                                         " ".join(b.text for b in msg.content if isinstance(b, TextBlock)))))):
+            # aws 会话要整段重写、等用户确认：记下来，Tab.brief 交给网页弹确认框，用户回答走 /api/tabs/{tid}/rewrite
+            ask = {"id": m[1], "why": m[2].strip(), "kb": int(m[3]), "t": time.time(), "account": self.account}
+            # 会话归属的用户关了「整段重写前先确认」：标上 auto，网页不弹框，这一轮停下以后由 rewrite_tick 替他确认。查不出来就照旧弹框问
+            # 正在跑的旧驱动类上可能还没有这个回调；仍须把待确认请求交给网页。
+            decide = getattr(Driver, "on_rewrite_ask", None)
+            if decide is not None:
+                try:
+                    ask["auto"] = bool(decide(self))
+                except Exception as e:
+                    print(f"会话 {self.session_id} 查不出整段重写要不要先问用户，照旧弹框问：{type(e).__name__}: {e}", flush=True)
+            self.rewrite_ask = ask
+            print(f"会话 {self.session_id}（{self.account}）要整段重写，{'用户设了不用确认，停下后替他确认' if ask.get('auto') else '等用户确认'}："
+                  f"{m[2].strip()}，约 {m[3]} KB", flush=True)
         if isinstance(msg, RateLimitEvent):
             if Driver.on_limit:
                 with contextlib.suppress(Exception):
@@ -1450,6 +1611,10 @@ class Driver:
         if done and self.req_up:
             self.req_up_last = self.req_up
         self._track(msg)
+        try:
+            self._draft(msg)
+        except Exception as e:   # 草稿只是让字早点出来：出错不能耽误下面这一轮的收尾，记下来照常往下走
+            print(f"会话 {self.session_id} 攒正文草稿出错，跳过了一条 {type(msg).__name__}：{type(e).__name__}: {e}", flush=True)
         if done:
             self._lap_close("result")
         if (isinstance(msg, SystemMessage) and msg.subtype == "api_retry" and not self.blocked
@@ -1474,7 +1639,13 @@ class Driver:
     #   出网 / 上游：waiting 请求已发出、等第一个字（status 按闸门报的连接进度再细分成 net，见 _net_view），replying 开始回了，
     #   thinking 思考（思考内容不下发，只有 CLI 估的 token 数在涨），writing 写回复，tool_input 写工具调用，compacting 压缩上下文，
     #   retry 出错重试（闸门知道原因时换成 blocked / proxy_down / dial_failed）
-    UPSTREAM = {"waiting", "replying", "thinking", "writing", "tool_input", "compacting", "retry"}
+    UPSTREAM = {"waiting", "replying", "thinking", "writing", "tool_input", "compacting", "retry", "split"}
+    # 拆分发送的进度（Amazon Quick 上游一条消息限 64 KB，本机 quickproxy 把一次请求拆成几条依次发，进度当思考内容推下来，
+    # 每段开头「〔分段 i/n〕已发出」，最后一段「〔分段 n/n〕已发出，等待回复」；README「思考块」）。认出来就切到 split 阶段
+    SPLIT_MARK = re.compile(r"〔分段 (\d+)/(\d+)〕")
+    REWRITE_MARK = re.compile(r"〔整段重写〕([^\n]*)")   # 整段重写那一行（见下面 content_block_delta）
+    # quickproxy 要整段重写、没有许可时停下来回的 400（aws-quickwork-2api 的 rewrite.go）：CLI 把它当 API 报错写进回复，_handle 认出来记进 rewrite_ask
+    REWRITE_ASK = re.compile(r"〔整段重写待确认 ([0-9a-f]{16})〕(.*?) · 约 (\d+) KB")
 
     async def _guard(self, inp, tool_use_id, ctx):
         """预测拦截的钩子（工具执行前、执行后、执行出错，开新的一轮，压缩之前都走这里）：预计 CLI 接下来那次请求会把这个人
@@ -1486,12 +1657,21 @@ class Driver:
         开新一轮前的钩子停下，这一轮就一次请求都不发（后台任务完成后 CLI 自己开的那一轮靠它拦，实测过）。
         预测本身出错也拦下：拿不准的时候放请求出去，可能用掉别人的额度（这是安全问题，最高优先级）。"""
         why, kind = self.blocked, "predict"
-        if not why and Driver.on_guard:
+        reused = False
+        if not why and getattr(Driver, "on_guard_fast", None):
+            try:
+                fast = await asyncio.to_thread(Driver.on_guard_fast, self, inp)
+                if fast is not None:
+                    why, reused = fast, True
+                    self.lap_mark("quota_reused")
+            except Exception as e:
+                print(f"会话 {self.session_id} 首句检查快路不可用，照常核对：{type(e).__name__}: {e}", flush=True)
+        if not why and not reused and Driver.on_guard:
             # 钩子在查看器这边算，CLI 停在那里等它：这段单独标出来，不算在 CLI 自己准备请求的时间里。算完回到原来那一步。
             # under 记着它打断的是哪一步（收到话后、工具执行前后各跑一次），前端的进度条停在那一格不动，不跳回「查看器准备」
             saved = (self.phase, self.phase_t0)
             under = (self.phase or {}).get("kind") or ("preparing" if self.client else "starting")
-            self._set("hook", event=inp.get("hook_event_name"), under=under)
+            self._set("hook", event=inp.get("hook_event_name"), under=under, step="quota")
             try:
                 why = await asyncio.to_thread(Driver.on_guard, self, inp)
             except Exception as e:
@@ -1501,12 +1681,21 @@ class Driver:
             finally:
                 if (self.phase or {}).get("kind") == "hook":
                     self.phase, self.phase_t0 = saved
+                    self._notify_state()
         if not why and self.deny_all and inp.get("hook_event_name") == "PreToolUse":
             # 全部拒绝模式：只拒掉这一次调用，这一轮照常接着，Claude 收到拒绝原因后改用文字回话
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": "这个会话的权限模式是全部拒绝（denyAll）：只能对话，不能调用任何工具。请直接用文字回答；需要用工具时，请用户在网页上换一个权限模式。"}}
         if not why:
             ev, notes = inp.get("hook_event_name"), []
+            # 约好的叫醒（定时任务、ScheduleWakeup）到点、CLI 自己开的这一轮：附上此刻的上海时间，醒来不用再调一次工具看钟。
+            # 到点的那句 CLI 照样走提交消息的钩子（记录里 turnOrigin 是 scheduled 的那几轮后面照样有钩子附的话）；放最前面，是醒来最先要知道的
+            if self.task_profile is None and ev == "UserPromptSubmit" and not inp.get("agent_id"):
+                if woke_by(getattr(self, "wakes", None), inp.get("prompt")):
+                    notes.append(wake_clock(time.time()))
+                elif getattr(self, "_wake_restore_events", None) is not None:
+                    # 首句可以早于恢复；此时只报时，不等待扫描，也不凭未齐全的记录判断消息来源。
+                    notes.append(wake_clock(time.time(), scheduled=False))
             # 续接时没能接回约好的叫醒（restore_wakes）：附进这之后的第一次请求，只附一次；子代理里的工具不附，那是给子代理看的
             if self.wake_lost and self.task_profile is None and ev in ("UserPromptSubmit", "PostToolUse") and not inp.get("agent_id"):
                 notes.append(self.wake_lost)
@@ -1657,8 +1846,47 @@ class Driver:
             except Exception as e:   # 重查不成不影响拦下和切号，说出来就行
                 print(f"会话 {self.session_id}（{self.account}）上游报了限额，重查额度没排上：{e}", flush=True)
 
+    # 连不上那一类上游报错的原文（CLI 自己重试过一遍才报出来）：代理断了、链路不通、网关回 502/503/504/524。
+    # 过载（529）、500 这种是上游整体的事，换号多半也一样，不算
+    NET_ERR_RE = re.compile(r"(?i)connection error|unable to connect|econnrefused|econnreset|etimedout|enotfound|eai_again|fetch failed|"
+                            r"socket hang up|request timed out|dial failed|api error: (502|503|504|524)\b")
+    NET_FAILS, NET_FAIL_SPAN = 2, 900   # 这么多秒之内连着这么多次连不上（中间没有一条正常回复），才算号用不了
+
+    def _upstream_broken(self, msg: AssistantMessage):
+        """CLI 报了限额以外的上游错误（额度充足的号遇到故障回不了话时，让会话自动切走）：
+        认证失败（封号、登录到期、没登录，authentication_failed）、欠费（billing_error）当场算这个号用不了；
+        连不上（NET_ERR_RE）要 NET_FAIL_SPAN 之内连着 NET_FAILS 次才算，单独一次多半是网络抖了一下。
+        算用不了就拦下（block_kind 是 account：switch_tick 等这一轮停下切号，挑不出号就照旧拦着），再交给 on_upstream_broken 记下这个号。
+        已经拦着时闸门回给 CLI 的 403（说明就是拦下那句）CLI 也标成 authentication_failed，那是查看器自己拦的，不算；
+        闸门认不出口令回的 403（「代理：认不出这个连接的口令」）是查看器这边的事，也不算"""
+        text = " ".join(b.text for b in msg.content if isinstance(b, TextBlock)).strip()
+        if self.blocked or "代理：认不出" in text:
+            return
+        if msg.error == "authentication_failed":
+            kind = "auth"
+        elif msg.error == "billing_error":
+            kind = "billing"
+        elif self.NET_ERR_RE.search(text) and "整段重写待确认" not in text:
+            now = time.time()
+            self._net_fails = [t for t in getattr(self, "_net_fails", []) if now - t < self.NET_FAIL_SPAN] + [now]
+            if len(self._net_fails) < self.NET_FAILS:
+                return
+            kind = "network"
+        else:
+            return
+        self._net_fails = []
+        self.block(text or "上游拒绝了这次请求", "account")
+        if getattr(self, "entry_account", self.account) in API_ENTRIES:
+            return   # 镜像入口：网关自己管它背后的号（同 _upstream_limit）
+        if Driver.on_upstream_broken:
+            try:
+                Driver.on_upstream_broken(self, kind, text)
+            except Exception as e:   # 记不下只是别的会话还可能挑它，这一个照样拦下、切号，说出来
+                print(f"会话 {self.session_id}（{self.account}）记成号用不了没排上：{type(e).__name__}: {e}", flush=True)
+
     def unblock(self):
         """用户再发话、发话那道拦截核过了：放开（server.say 调）。"""
+        self.rewrite_ask = None   # 用户自己再发话：等确认的整段重写作废（这句发出去还要整段重写的话，quickproxy 会再问）
         self.blocked, self._retry_stopped, self.switch_tried = "", False, False
         self.block_kind, self.recheck, self.used_up = "", None, False
         gate.release(self.gate_token)
@@ -1673,6 +1901,7 @@ class Driver:
 
     def _new_turn(self):
         """新的一轮开始：请求大小和重试的计数从头算，计时从开轮之前记下的那几步接着记。"""
+        self._live_run = __import__("uuid").uuid4().hex
         self.req_up, self._retry_base, self._retry_halted = 0, None, False
         self._said = ""
         self._lap_close("replaced")   # 上一轮没等到结果消息就开了新的一轮
@@ -1767,7 +1996,7 @@ class Driver:
         if isinstance(msg, StreamEvent) and (msg.event or {}).get("type") == "message_start":
             m = msg.event.get("message") or {}
             mid, u = m.get("id"), m.get("usage") or {}
-            self.last_use[msg.parent_tool_use_id] = {"mid": mid, "model": m.get("model") or "", "use": {
+            self.last_use[msg.parent_tool_use_id] = {"mid": mid, "end": time.time(), "model": m.get("model") or "", "use": {
                 "in": u.get("input_tokens") or 0, "cw": u.get("cache_creation_input_tokens") or 0,
                 "cr": u.get("cache_read_input_tokens") or 0, "out": u.get("output_tokens") or 0}}
             # 上游回的这次实际是哪个模型：没有单价的当场拦下（rates.unpriced）。CLI 自己会换模型（被安全检查挡下后退回旧模型、
@@ -1816,6 +2045,97 @@ class Driver:
         elif isinstance(msg, ResultMessage):
             self.think_runs = []   # 一轮结束了还没等到回复（被打断之类），这几串归不到哪次请求上，丢掉
 
+    def _draft(self, msg):
+        """边生成边推正文：主对话这条回复的文字片段攒成草稿，节流以后交给 on_draft 推给网页画临时气泡。只显示、不存盘：
+        记录里出现同一段，前端自己换成正式气泡（static/js/draft.js）。子代理的流事件带 parent_tool_use_id，不推；
+        思考块不推（阶段那行已经写着在思考，现在的模型思考内容大多是摘要或加密的）；工具参数本来就不是流式下发的。
+        每个片段都在事件循环上走这里一次，所以只往列表里放字符串，不做 IO。"""
+        if not Driver.on_draft:
+            return
+        if isinstance(msg, AssistantMessage) and not msg.parent_tool_use_id and not msg.error and msg.model != "<synthetic>":
+            # 没有逐字事件的引擎也能给出完整回复证据，不能只靠文件循环判断回复是否同步。
+            blocks = [(k, b.text) for k, b in enumerate(b for b in msg.content if isinstance(b, TextBlock))]
+            if msg.message_id and blocks:
+                self._draft_emit({"mid": msg.message_id, "blocks": blocks, "model": msg.model or ""})
+                self._draft_emit({"mid": msg.message_id, "complete": True})
+            return
+        if isinstance(msg, ResultMessage):
+            return self._draft_end()
+        if not isinstance(msg, StreamEvent) or msg.parent_tool_use_id:
+            return
+        ev = msg.event or {}
+        t = ev.get("type")
+        if t == "message_start":
+            # 新的一次请求：上一条写完了的留在网页上等记录接替，没写完就断了的（上游出错、CLI 重试）作废
+            self._draft_end()
+            self.draft = {"mid": (ev.get("message") or {}).get("id"), "model": (ev.get("message") or {}).get("model"), "sent": False, "blocks": {}}
+        elif not self.draft:
+            return
+        elif t == "content_block_start":
+            b = ev.get("content_block") or {}
+            if b.get("type") == "text":   # k 只数文字块：记录里每个文字块各成一条正文，前端按第几条认它落进记录没有
+                blocks = self.draft["blocks"]
+                blocks[ev.get("index")] = {"k": len(blocks), "chunks": [b["text"]] if b.get("text") else [], "done": False}
+        elif t == "content_block_delta":
+            delta = ev.get("delta") or {}
+            if delta.get("type") == "text_delta" and delta.get("text") and (blk := self.draft["blocks"].get(ev.get("index"))):
+                blk["chunks"].append(delta["text"])
+                self._draft_soon()
+        elif t == "content_block_stop" and (blk := self.draft["blocks"].get(ev.get("index"))):
+            blk["done"] = True
+        elif t == "message_stop":
+            self._draft_end()
+
+    def _draft_soon(self):
+        """攒着的字最多 DRAFT_SECS 推一次：离上次推够久了当场推，不然排一个定时器，到点把这期间攒的一起推。"""
+        if self._draft_timer:
+            return
+        wait = self._draft_t + self.DRAFT_SECS - time.monotonic()
+        if wait <= 0:
+            self._draft_send()
+        else:
+            self._draft_timer = asyncio.get_running_loop().call_later(wait, self._draft_send)
+
+    def _draft_send(self, d: dict | None = None):
+        """把草稿（默认是正在写的这条）到此刻的全部字交给 on_draft；每条连接推到了哪、只推多出来的那截由 push_draft 管。"""
+        self._draft_timer = None
+        self._draft_t = time.monotonic()
+        d = d or self.draft
+        if not d:
+            return
+        blocks = []
+        for b in d["blocks"].values():
+            if len(b["chunks"]) > 1:
+                b["chunks"] = ["".join(b["chunks"])]   # 拼过的存成一段，下次只拼新来的
+            if b["chunks"]:
+                blocks.append((b["k"], b["chunks"][0]))
+        if blocks:
+            d["sent"] = True
+            self._draft_emit({"mid": d["mid"], "blocks": blocks, **({"model": d["model"]} if d.get("model") else {})})
+
+    def _draft_end(self):
+        """这条回复的草稿到头了（下一次请求开始、一轮结束、CLI 没了）。都写完了的：还攒着没推的最后一截当场推出去，留在网页上等记录接替；
+        有文字块没写完就断了的（打断、上游出错重试），记录里不会有完整的它，推过的话告诉网页撤掉。"""
+        d, self.draft = self.draft, None
+        timer, self._draft_timer = self._draft_timer, None
+        if timer:
+            timer.cancel()
+        if not d:
+            return
+        whole = all(b["done"] for b in d["blocks"].values())
+        if whole:
+            self._draft_send(d)
+            if d["sent"]:
+                self._draft_emit({"mid": d["mid"], "complete": True})
+        if d["sent"] and not whole:
+            self._draft_emit({"mid": d["mid"], "drop": True})
+
+    def _draft_emit(self, draft: dict):
+        try:
+            Driver.on_draft(self, draft)
+        except Exception as e:   # 推不出去只是少了临时气泡，正文照样从记录出来；说出来，不悄悄没了
+            print(f"会话 {self.session_id} 推正文草稿失败：{type(e).__name__}: {e}", flush=True)
+
     def _set(self, kind: str, **extra):
         now = time.monotonic()
         if not self.phase or self.phase["kind"] != kind:
@@ -1823,6 +2143,7 @@ class Driver:
         if kind == "waiting":   # 刚发出请求：从这一刻起算上游多久没动静
             self.seen = now
         self.phase = {"kind": kind, **extra}
+        self._notify_state()
 
     def _track(self, msg):
         """按 CLI 吐出来的消息推进阶段。顺序（实测）：status=requesting → message_start → 各内容块的
@@ -1865,6 +2186,21 @@ class Driver:
                     self._set("tool_input", sub=sub, tool=b.get("name"))
                 else:
                     self._set("writing", sub=sub)
+            elif t == "content_block_delta":
+                d = ev.get("delta") or {}
+                th = (d.get("thinking") or "") if d.get("type") == "thinking_delta" else ""
+                # 整段重写（quickproxy 接不上原来的上游会话、带着历史整段新开时，进度最前面一行「〔整段重写〕原因 · 约 N KB」）：
+                # 状态行写明在整段重写、为什么；后面的分段进度照旧接着写，rewrite 跟着带下去
+                if rw := self.REWRITE_MARK.match(th):
+                    self._set("split", sub=sub, i=0, n=0, rewrite=rw[1].strip())
+                    th = th[rw.end():].lstrip("\n")
+                if m := self.SPLIT_MARK.match(th):
+                    i, n = int(m[1]), int(m[2])
+                    # 状态那句话后面的秒数（age）从这一段发出算起：换了一段就重新计时（_set 只在阶段种类变了时重算）
+                    if (self.phase or {}).get("kind") == "split" and self.phase.get("i") != i:
+                        self.phase_t0 = now
+                    keep = self.phase.get("rewrite") if (self.phase or {}).get("kind") == "split" else None
+                    self._set("split", sub=sub, i=i, n=n, reply=i == n, **({"rewrite": keep} if keep else {}))
             elif t == "message_stop":
                 running = [self.tools[i] for i in self.msg_tools if i in self.tools]
                 if running:
@@ -1884,12 +2220,7 @@ class Driver:
             for b in msg.content:
                 if isinstance(b, ToolResultBlock):
                     self.tools.pop(b.tool_use_id, None)
-                    if b.tool_use_id in self.wakes:   # 约叫醒没成（被拒、写错）就不算；成了记下返回的说明，里面有任务编号
-                        if b.is_error:
-                            self.wakes.pop(b.tool_use_id)
-                        else:
-                            c = b.content
-                            self.wakes[b.tool_use_id]["res"] = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
+                    self._note_wake_result(b)
             if self.tools:
                 self._set("tool", tools=list(self.tools.values()))
             else:
@@ -1908,8 +2239,10 @@ class Driver:
             elif msg.subtype == "thinking_tokens":
                 self.seen = now
                 p = self.phase or {}
-                keep = {k: v for k, v in p.items() if k != "kind"} if p.get("kind") == "thinking" else {}
-                self._set("thinking", **{**keep, "tokens": d.get("estimated_tokens")})
+                # 拆分进度推下来的「思考」（split 阶段）：token 数是进度文字和心跳的「·」估出来的，不是真思考，不换成思考阶段、不记数
+                if p.get("kind") != "split":
+                    keep = {k: v for k, v in p.items() if k != "kind"} if p.get("kind") == "thinking" else {}
+                    self._set("thinking", **{**keep, "tokens": d.get("estimated_tokens")})
             elif msg.subtype == "api_retry":
                 self._set("retry", attempt=d.get("attempt"), max=d.get("max_retries"), delay=d.get("retry_delay_ms"),
                           status=d.get("error_status"), error=str(d.get("error") or "")[:200])
@@ -1938,6 +2271,8 @@ class Driver:
                  # API 号连的是哪家的服务器（phase.js 写「请求已经送到 DeepSeek」），不是 API 号不给
                  **({"vendor": api_relay.vendor(self.account)["name"], "vhost": api_relay.vendor(self.account)["host"]}
                     if self.account in API else {})}
+        if kind == "split":   # 拆分发送：连接是通的（进度就是从它下来的），只带上是哪家服务器，phase.js 写「等待 Amazon Quick 回复」
+            return {**out, **where}
         if kind == "retry":
             e = self.gate_err
             if self.blocked:
@@ -1993,29 +2328,81 @@ class Driver:
         return any(now - t["t0"] < BG_MAX_SECS for t in self.tasks.values())
 
     def _note_wake(self, b: ToolUseBlock):
-        """主对话里 Claude 约叫醒、删定时任务的工具调用（见 self.wakes，规矩在 note_wake）。"""
-        note_wake(self.wakes, b.id, b.name, b.input or {}, time.time())
+        """恢复期间保留操作顺序：删除、停止也必须重放，不能只合并最后还活着的闹钟。"""
+        if b.name not in ("CronCreate", "CronDelete", "ScheduleWakeup"):
+            return
+        event = (b.id, b.name, dict(b.input or {}), time.time())
+        if self._wake_restore_events is not None:
+            self._wake_restore_events.append(("use", event))
+        note_wake(self.wakes, *event)
+
+    @staticmethod
+    def _apply_wake_result(wakes, b):
+        if b.tool_use_id in wakes:
+            if b.is_error:
+                wakes.pop(b.tool_use_id)
+            else:
+                c = b.content
+                wakes[b.tool_use_id]["res"] = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
+
+    def _note_wake_result(self, b):
+        # 扫描还没找出的旧任务也可能回来结果，先保留块引用；无关工具不解码、不复制大内容。
+        if self._wake_restore_events is not None:
+            self._wake_restore_events.append(("result", b))
+        self._apply_wake_result(self.wakes, b)
+
+    def _cancel_wake_restore(self):
+        task, self._wake_restore_task = self._wake_restore_task, None
+        self._wake_restore_events = None
+        if task is not None:
+            task.cancel()
+
+    def _start_wake_restore(self, client):
+        self._cancel_wake_restore()
+        self._wake_restore_events = []
+        carried = {k: dict(w) for k, w in self.wakes.items()}
+        self._wake_restore_task = asyncio.create_task(self._restore_wakes(client, carried))
+
+    async def _restore_wakes(self, client, carried):
+        task = asyncio.current_task()
+        try:
+            error = None
+            try:
+                got = await asyncio.to_thread(self.restore_wakes)
+            except Exception as e:
+                got, error = {}, e
+            # 取消不能停下已经在读盘的线程；它只返回数据，旧驱动、旧连接的结果一律不发布。
+            if self._wake_restore_task is not task or self.client is not client or getattr(self, "dropped", False):
+                return
+            if error is not None:
+                e = error
+                print(f"会话 {self.session_id} 续接时没能从记录里接回约好的叫醒：{type(e).__name__}: {e}", flush=True)
+                self.wake_lost = (f"<{WAKE_LOST_TAG}>续接时没能接回约好的闹钟，如果之前约过，到点可能不会自己醒来，需要的话请让它重新约。</{WAKE_LOST_TAG}>\n"
+                                  f"查看器续接这个会话时，没能从会话记录里接回之前约好的叫醒（ScheduleWakeup、定时任务），原因：{type(e).__name__}: {e}。"
+                                  "之前约过、现在还需要的，请重新约一次；没约过就不用管。")
+            else:
+                restored = len(got)
+                got = {**got, **carried}
+                for kind, event in self._wake_restore_events:
+                    if kind == "use":
+                        note_wake(got, *event)
+                    else:
+                        self._apply_wake_result(got, event)
+                self.wakes = got
+                if restored:
+                    print(f"会话 {self.session_id} 续接：从记录里接回 {restored} 个还没响的叫醒", flush=True)
+        finally:
+            if self._wake_restore_task is task:
+                self._wake_restore_task, self._wake_restore_events = None, None
+                self._notify_state()
 
     def restore_wakes(self):
-        """续接拉起 CLI 之前调（线程里，见 run）：从这个会话的记录里接回还没响的叫醒（wakes_in），并进 self.wakes，
-        已经记着的优先（比如切号时从旧驱动带过来的，server.Tab.drop_driver）。读不出来只记日志：最坏是到点前 CLI 被当成空闲收掉，和以前一样。"""
+        """后台线程只读记录，不触碰驱动状态；取消、换号后即使读盘才结束也不会回填旧结果。"""
         path = self.wakes_from
-        try:
-            if path is None:
-                root = self.environment.projects if self.environment else hostfs.HOME / ".claude" / "projects"
-                path = next(iter(root.glob(f"*/{self.session_id}.jsonl")), None)
-            got = wakes_in(path, time.time()) if path else {}
-        except Exception as e:
-            print(f"会话 {self.session_id} 续接时没能从记录里接回约好的叫醒：{type(e).__name__}: {e}", flush=True)
-            # 不能只记日志：到点前 CLI 可能被当成空闲收掉，闹钟就没了，用户和会话里的 AI 都不知道。
-            # 附进之后第一次请求：标签里那句页面上画成一行灰字（session.on_attachment），标签外的话只给 AI 看；不另开一轮、不主动叫醒
-            self.wake_lost = (f"<{WAKE_LOST_TAG}>续接时没能接回约好的闹钟，如果之前约过，到点可能不会自己醒来，需要的话请让它重新约。</{WAKE_LOST_TAG}>\n"
-                              f"查看器续接这个会话时，没能从会话记录里接回之前约好的叫醒（ScheduleWakeup、定时任务），原因：{type(e).__name__}: {e}。"
-                              "之前约过、现在还需要的，请重新约一次；没约过就不用管。")
-            return
-        if got:
-            self.wakes = {**got, **self.wakes}
-            print(f"会话 {self.session_id} 续接：从记录里接回 {len(got)} 个还没响的叫醒", flush=True)
+        if path is None:
+            root = self.environment.projects if self.environment else hostfs.HOME / ".claude" / "projects"
+            path = next(iter(root.glob(f"*/{self.session_id}.jsonl")), None)
+        return wakes_in(path, time.time()) if path else {}
 
     def next_wake(self) -> float | None:
         """约好的叫醒里最近的一次（time.time）：WAKE_MAX_SECS 以内的才算，到点过了 WAKE_GRACE 的不再算。没有就是 None。"""
@@ -2038,21 +2425,30 @@ class Driver:
                     if text is None:
                         return None
                     retried = False
+                outgoing = text
+                nonce = None
+                if isinstance(text, tuple):
+                    nonce, text = text
                 if not self.turn:   # 新的一轮；Claude 正在干活时插的话不改阶段
                     self._set("preparing")
                     self._new_turn()
                 self.turn, self.error = True, ""
                 try:
+                    self._guard_nonce = nonce
                     self.lap_mark("query")
                     await client.query(text if isinstance(text, str) else one(text))
                     self.lap_mark("queried")
+                    if nonce and Driver.on_delivery:
+                        Driver.on_delivery(self, nonce, "handed")
+                    self._notify_state()
                 except CLIConnectionError:
                     self.turn = False
                     if retried:
                         raise
-                    return text
+                    return outgoing
         finally:
             reader.cancel()
+            self._notify_state()
 
     async def _next_text(self, reader: asyncio.Task) -> str | dict | None:
         """等下一句话。空闲太久返回 None（收掉 CLI）；同时盯着读消息的任务，它出错死了也返回 None：
@@ -2069,12 +2465,12 @@ class Driver:
                 if not reader.cancelled() and reader.exception():
                     return None   # 错误已经由 _read 记进 self.error、打进日志
                 continue
-            if self.turn or self.waiting_bg() or self.next_wake():
+            if self.turn or self.waiting_bg() or self._wake_restore_events is not None or self.next_wake():
                 continue   # Claude 还在干活，或者还有后台任务、约好的叫醒等着它回来接着说，不算空闲
             return None
 
     def send(self, text: str, images: list[dict] | None = None, extra: list[str] | None = None,
-             marks: list[tuple[str, float]] | None = None):
+             marks: list[tuple[str, float]] | None = None, nonce: str | None = None):
         """只有一句话就直接发字符串；带图片或待发的话，就按 Anthropic 的内容块格式发一条消息：
         待发的话在前、这一句在后，各是一段文字（Claude 只回一次，记录里是几个气泡），图片排在最后。
         marks 是 server 在交话之前记下的几步（发话、核对额度……，见 lap_mark）：开新一轮的话才算进计时，插话不算。"""
@@ -2082,15 +2478,23 @@ class Driver:
             if marks:   # 比这句话到查看器还早的（只连上 CLI、没发话时记下的启动）不是这一轮的
                 self._lap_pre = [m for m in self._lap_pre if m[1] >= marks[0][1]] + list(marks)
             self.lap_mark("sent")
-        if not images and not extra:
+        if not images and not extra and not nonce:
             self.inbox.put_nowait(text)
+            self._notify_state()
             return
-        content = [{"type": "text", "text": t} for t in [*(extra or []), text] if t.strip()]
-        for im in images or []:
-            content.append({"type": "image", "source": {
-                "type": "base64", "media_type": im.get("media_type") or "image/png", "data": im["data"]}})
-        self.inbox.put_nowait({"type": "user", "message": {"role": "user", "content": content},
-                               "parent_tool_use_id": None})
+        if not images and not extra:
+            content = text  # 保留字符串，斜杠命令仍由CLI按原规则解释。
+        else:
+            content = [{"type": "text", "text": t} for t in [*(extra or []), text] if t.strip()]
+            for im in images or []:
+                content.append({"type": "image", "source": {
+                    "type": "base64", "media_type": im.get("media_type") or "image/png", "data": im["data"]}})
+        payload = {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+        if nonce:
+            from convo.live import message_uuid
+            payload['uuid'] = message_uuid(nonce)
+        self.inbox.put_nowait((nonce, payload) if nonce else payload)
+        self._notify_state()
 
     async def interrupt(self):
         """打断当前这一轮，排队还没发出去的话也一起丢掉。
@@ -2098,7 +2502,9 @@ class Driver:
         Claude 执行的命令碰了一个连不上的 sshfs 挂载，CLI 跟着停住，打断等满 60 秒报超时），所以像续接时一样盯着（_watch_fuse）：
         认出来就不再等这个 CLI，驱动结束、出错原因写清楚是哪个挂载，下次发话续接新的。认不出来的超时照旧往外抛。"""
         while not self.inbox.empty():
-            self.inbox.get_nowait()
+            queued = self.inbox.get_nowait()
+            if isinstance(queued, tuple) and Driver.on_delivery:
+                Driver.on_delivery(self, queued[0], "rejected", "消息尚未交给 CLI，已取消")
         client = self.client
         if not (client and self.turn):
             return
@@ -2123,7 +2529,9 @@ class Driver:
         不理 SIGTERM 的工具也停得下来。已经写进记录的都在，下次发话照常续接。收掉这个驱动是调用的一方的事（Tab.drop_driver）。"""
         self.forced = True
         while not self.inbox.empty():
-            self.inbox.get_nowait()
+            queued = self.inbox.get_nowait()
+            if isinstance(queued, tuple) and Driver.on_delivery:
+                Driver.on_delivery(self, queued[0], "rejected", "消息尚未交给 CLI，已取消")
         client = self.client or self.starting_client
         if not client:
             return
@@ -2213,10 +2621,11 @@ class Driver:
 
     async def set_model(self, model: str | None):
         """换模型：以后重连也用它；CLI 正连着就当场切换。"""
-        self.model = model
-        self.options = replace(self.options, model=model)
         if self.client:
             await self.client.set_model(model)
+        # CLI 拒绝时保留原执行模型，不能把未生效的选择用于预测。
+        self.model = model
+        self.options = replace(self.options, model=model)
 
     def model_to(self, model: str | None):
         """对话里的 /model 已经把连着的 CLI 换到这个模型（server.Tab.sync_model）：照实记下，CLI 没了自己续接时也带上它，

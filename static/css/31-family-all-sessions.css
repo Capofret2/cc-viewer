@@ -18,6 +18,10 @@
 /* 不按目录分组时：组名是所属用户或「全部会话」，不是路径；卡片上写工作区的末一段 */
 .group h3 .group-name { font-weight: 700; }
 .groups { flex: 1; overflow-y: auto; padding-right: 4px; }
+/* 时间范围（标题栏里写字的那个下拉）和时间范围外没列出的会话：卡片墙最下面一行淡色小字，后面跟「显示更早的」 */
+.overview > header .ov-days { font-size: 13px; }
+.ov-older { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px; margin: 14px 0 6px;
+            font-size: 13px; color: var(--muted); }
 .group h3 { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 8px; font-size: 14px; }
 .group h3 code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }

@@ -81,6 +81,25 @@ def touched(sid: str, end: str) -> float | None:
         return r.get("at") if r.get("end") == end else None
 
 
+# 主会话的记录里 end 是调用表记的时刻，这里记的 endTs 是记录末尾那一行的时刻（summary_tail），同一次调用两者能差出几分钟（长回复边生成边写）
+SAME_END = 900
+
+
+def touched_at(sid: str, end_ts: float) -> float | None:
+    """主会话最后一次调用的时刻是 end_ts（调用表里记的），这之后最后一次发出去了的保温是什么时候；没有是 None。
+    会话冷热、预测拦截拿它把缓存期限往后续（reserve.last_touch）：保温的分叉不写记录，不问这里就认不出缓存还热着"""
+    with _lock:
+        r = _state["sessions"].get(sid) or {}
+        at, base = r.get("at"), r.get("endTs") or 0
+    return at if at and base >= end_ts - SAME_END and at > end_ts else None
+
+
+def touched_since(since: float) -> set[str]:
+    """这之后发出去过保温的会话。"""
+    with _lock:
+        return {sid for sid, r in _state["sessions"].items() if (r.get("at") or 0) >= since}
+
+
 def stopped(sid: str, end: str) -> str:
     """这次空闲里停了保温的原因；没停是空的。"""
     with _lock:

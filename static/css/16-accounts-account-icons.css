@@ -2,6 +2,8 @@
 /* 号名写成家族图标加编号（acct-tag.js）：图标和字排在同一行里，按基线往上抬到字形中心（和血条一样的算法，图标高 1.1em）。
    在弹性盒子里会被当成块，下拉按钮里的 span 带着 overflow: hidden，放开免得图标被裁 */
 .acct-tag { white-space: nowrap; overflow: visible; }
+/* 编号补的前导 0（acct-tag.js 的 numPad）画得淡：跟着字色走，号名变色（提醒色、选中）时照样是同色的淡一号 */
+.acct-tag .num-pad { opacity: 0.35; }
 /* 账号表里各行的编号右对齐：短的编号前面补「这张表最宽的编号（表格上的 --num-w，acct-tag.js 的 acctNumWidth）
    减自己的宽（--n）」个字宽。两个宽度都由 acct-tag.js 拿 canvas 照 --mono 字体量出来（数字一个字一个宽，汉字站名宽一截，数字数算不对）。
    编号照旧是行内的字，不做成 inline-block：那样它自己另算行高和基线，号名那一行上下挪了位置。

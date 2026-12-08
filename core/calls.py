@@ -46,7 +46,7 @@ def merge(old: dict | None, new: dict) -> dict:
 
 def parse(raw: bytes) -> tuple[str, dict] | None:
     """一行会话记录 → (回复编号, {model, ts, use})；不是一次真的调用就是 None。"""
-    if b'"type":"assistant"' not in raw or b'"usage"' not in raw:
+    if (b'"type":"assistant"' not in raw and b'"type": "assistant"' not in raw) or b'"usage"' not in raw:
         return None
     try:
         e = json.loads(raw)
@@ -58,7 +58,8 @@ def parse(raw: bytes) -> tuple[str, dict] | None:
     use = usage_of(msg)
     # 按时段计价的模型（DeepSeek）在空闲时段的调用换成单价表里那一条的名字（peak.py）
     model = peak.tag(msg.get("model") or "", e.get("timestamp"))
-    return (msg["id"], {"model": model, "ts": e.get("timestamp"), "use": use}) if use else None
+    native = {"engine": "acp"} if e.get("engine") == "acp" else {}
+    return (msg["id"], {"model": model, "ts": e.get("timestamp"), "use": use, **native}) if use else None
 
 
 CHUNK = 8 << 20   # 大文件分块读，每块这么多字节（session.py、spendmap.py 也用它）
@@ -207,6 +208,7 @@ SAVE_SECS = 120
 IDLE_SECS = 1800   # 这么久没用到、改动也写回盘了的文件，调用表从内存里丢掉（_evict），再用到时从盘上读回、接着往后读
 RECENT_DAYS = 2    # 预写把最近这么多天动过的文件写进热块（write_hot），启动时只先恢复它们，别的用到再从各自的块里读
 REST_DELAY = 180   # 热块之外的等起来这么久再在后台恢复（_preload_rest）：重启后各跑一趟的后台活大多在三分钟内做完，不和它们抢全局锁
+rest_thread: threading.Thread | None = None   # 热块之外的后台恢复线程（preload_all 起的）：gcfreeze 等它读完再冻一次（server.py 交过去）
 REST_PAUSE = 0.2   # 恢复热块之外的那些时，每恢复完一块歇这么久
 REST_HOOKS: list = []   # 热块之外的每恢复进来一段，交给这些回调 [(会话文件, (大小, 修改时间 ns, inode))]，只给文件没动过的主会话；冷热（side.warm_heat）登记在这里
 _store_obj = None
@@ -399,6 +401,7 @@ def preload_all():
     """启动时在后台把热块里的调用表恢复进来（在它自己的线程里调）：一段一段读热块（段之间让出全局锁），每段成批核对，
     全部在锁外备好，最后只拿一次 _lock 整批放进去（备的这段时间里别处已经恢复或读过的不放）。对不上、打不开的不放，用到时从各自的块里读、从头算。
     热块之外的用到时再读（prefetch、file_calls）。做完在后台删掉以前一个文件一份的旧存盘"""
+    global rest_thread
     store = _store()
     if store is None:
         return
@@ -420,7 +423,8 @@ def preload_all():
     print(f"调用表存盘：启动时后台恢复了 {n} 个文件（热块里最近 {RECENT_DAYS} 天动过的 {seen} 个，对不上或打不开的 {seen - len(ready)} 个用到时从头读），"
           f"用了 {time.monotonic() - t:.1f} 秒", flush=True)
     threading.Thread(target=_old_format_cleanup, args=(_disk_dir,), name="calls-cleanup", daemon=True).start()
-    threading.Thread(target=_preload_rest, name="calls-rest", daemon=True).start()
+    rest_thread = threading.Thread(target=_preload_rest, name="calls-rest", daemon=True)
+    rest_thread.start()
 
 
 def _preload_rest():
@@ -618,7 +622,11 @@ def calls_of(sizes: list[tuple[Path, int | None]]) -> dict[str, dict]:
     result = {}
     for mid, c in out.items():
         account = api_calls.INDEX.account(mid)
-        result[mid] = {**c, "model": rates.billing_model(c["model"], account),
+        model = rates.billing_model(c["model"], account)
+        if c.get("engine") == "acp":
+            # 原生渠道未定价不能套同名Claude/GPT订阅价；旧记录没归属也明确标成未定价，不凭当前账号补历史。
+            model = rates.native_model(c['model'], account, c['ts'])
+        result[mid] = {**c, "model": model,
                        "use": platform_costs.quote(mid, account, c["model"], c["use"])}
     return result
 
@@ -657,9 +665,18 @@ def find_in(snap: Snapshot | None, sid: str) -> Path | None:
     root = env.projects if env else PROJECTS
     mains = snap.mains.get(str(root)) if snap is not None else None
     if mains is None:
-        return find(sid)
+        return find(sid) or native_file(sid)
     rel = mains.get(sid)
-    return root / rel if rel else None
+    return root / rel if rel else native_file(sid)
+
+
+def native_file(sid: str) -> Path | None:
+    """纯反重力会话的记录文件（convo.acp_viewer.mirror_file）：它在 agy 的镜像目录里、不在 Claude 的会话目录，
+    按编号找（find、find_in、统一汇总的 agg.lookup）都找不到，账本就会把这些会话列成「找不到记录」而漏计。
+    只认本进程里已知的反重力会话（acp_viewer.KNOWN），
+    别的会话一次集合查找就回 None；没加载反重力的进程（状态栏脚本这类）没有这个模块，照旧 None"""
+    av = sys.modules.get("convo.acp_viewer")
+    return av.mirror_file(sid) if av is not None and hasattr(av, "mirror_file") else None
 
 
 def by_model(calls) -> dict[str, dict]:

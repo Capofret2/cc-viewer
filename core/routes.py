@@ -6,6 +6,9 @@ import math
 import mimetypes
 import re
 import secrets
+import subprocess
+import sys
+import tempfile
 import time
 import contextlib
 from collections import Counter
@@ -14,18 +17,20 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
-from core import runtime, diskq, hostfs, rates
+from core import runtime, diskq, hostfs, rates, notify, files as effort_files
 from private import isolation
 from family import subsessions, groups
 from convo import voice
 from tools import workflows
-from ledger import users, agg, platform_costs
+from ledger import users, agg, platform_costs, screentime
 from accounts import api_relay
 from extapi import api_gateway
+import sessions as recall   # 回忆（sessions.py）：找话的正文读它的正文索引（见 search）
+import search_scan   # 找话读正文索引的子进程（见 index_hits）
 from core.instance import WEB_ENTRIES, base_account, web_account, CALL, DATA, HOST_NAME, ICON_THEME, PC_SETUP_URL, XXLB, ANTIGRAVITY, PAID, PROXIES, SHARE_URL, GPT, GPT_MODELS, API, API_MODELS, PRESENT_AS, RELAY, account_family, EXPIRES, owns, DEFAULT_MODE, DEFAULT_EFFORT, DEFAULT_MODEL
 from ledger.users import Who
 from core.files import children, private_call, project_dirs, settings_effort, side_touched, tab_id, tab_path
-from core.push import births, conn_who, delta_conns, deny_hidden, open_tab_async, open_target, publish, send, subs
+from core.push import births, conn_who, delta_conns, deny_hidden, draft_conns, open_tab_async, open_target, publish, send, subs
 from core.runtime import AUTO, EFFORTS, GPT_AUTO_MODE, HERE, PROBE_PROJECT, config, hooks
 from core.side import PINS_FILE, Pin, SEEN_FILE, SIDE_FILTERS, SIDE_PAGE_MAX, Seen, _overview, card_of, kids_spend, pins, read_title, recent_since, recent_snapshot, save_seen, seen_at, side_conns, side_feed_msgs, side_heat, side_heat_map, side_root, side_rows, side_scan, side_sent, side_state_of, side_states, side_heat_pre
 from core.tabs import SETTINGS_FILE, TAG_COLORS_FILE, remember_tags, saved, settings, spend_fields, tabs, tag_colors, tags, tid_sid
@@ -44,8 +49,33 @@ class NewTab(BaseModel):
     focus: bool | None = None
 
 
+@router.get("/api/ping")
+async def ping():
+    """延迟探针（static/js/latency.js）用：只回此刻，不做别的计算，量的就是请求在服务器上排队、往返要多久。
+    以前探针问 /api/config，每个开着的页面每 3 秒让服务器替这个人挑一遍默认号（default_account），人一多光探针就占住不少全局锁"""
+    return {"t": time.time()}
+
+
 @router.get("/api/config")
 def get_config(me: Who = Depends(who)):
+    start = time.monotonic()
+    window = effort_files._meter_window
+    if window is None or start >= window.end:
+        return _config_payload(me)
+    window.begin()
+    counts = [0, 0, 0, 0]
+    token = effort_files._config_meter.set(counts)
+    ok = 0
+    try:
+        result = _config_payload(me)
+        ok = 1
+        return result
+    finally:
+        effort_files._config_meter.reset(token)
+        window.finish(start, counts, ok)
+
+
+def _config_payload(me):
     exposed = set(api_gateway.allowed_accounts()) if api_gateway.enabled() and not config.readonly else set()
     return {"root": config.root, "readonly": config.readonly, "account": hooks.default_account()[0], "call": CALL,
             # host：机器在界面上的叫法；xxlb：部署者放好了看板娘的模型；pcSetupUrl：装卸电脑脚本对外的地址；
@@ -90,7 +120,9 @@ def get_config(me: Who = Depends(who)):
             "family": True,      # 有 /api/tabs/{tid}/family（左上角的分身药丸、返回主会话）；旧后端不给，前端不画
             "archive": True,     # 有 /api/sessions/{tid}/archived（分身、子会话跟着一起，看得到就能取消）；旧后端不给，前端照旧调 /deleted
             # 设备级的「桌面应用全屏打开」：前端在这台设备上写这个名字的 cookie，/manifest.json 看它；旧后端不给，前端不出这个开关
-            "pwaCookie": users.PWA_COOKIE}
+            "pwaCookie": users.PWA_COOKIE,
+            # 完工提醒（core/notify.py）：网页推送订阅用的服务器公钥。旧后端不给、只读实例给 null，前端不出「后台完工通知」开关
+            "notify": notify.public_key()}
 
 
 @router.get("/api/settings")
@@ -107,8 +139,8 @@ def get_settings(me: Who = Depends(who)):
             "showTests": users.show_tests(me),
             # features：新会话页上人设卡、共用环境这几项开没开（users.features），游客没有
             "features": my_features(me),
-            # autoSwitch：当前的号被预测拦截拦下时自动切号（users.auto_switch），游客没处关、不给（照样开着）
-            "autoSwitch": users.auto_switch(me) if users.MULTI and me.name else None,
+            # awsRewriteAsk：aws 会话整段重写前先弹框问（users.aws_rewrite_ask），关了就由 rewrite_tick 替他确认；游客没处关、不给（照样问）
+            "awsRewriteAsk": users.aws_rewrite_ask(me) if users.MULTI and me.name else None,
             # vibrate：手机上的振动反馈（users.vibrate），游客没处关、不给（照样振）；旧后端不给，前端照样振、不出这个开关
             "vibrate": users.vibrate(me),
             # voice：讯飞语音输入的配置（voice.info，没配是 {}），游客没有；旧后端不给，前端不出语音按钮和这项设置
@@ -192,9 +224,9 @@ async def add_tab(body: NewTab, me: Who = Depends(who)):
 
 
 @router.get("/api/stream")
-async def stream(ids: str = "", delta: int = 0, side: int = 0, me: Who = Depends(who)):
+async def stream(ids: str = "", delta: int = 0, side: int = 0, draft: int = 0, state: int = 0, me: Who = Depends(who)):
     """推送连接：订阅这几个会话，有新条目就推过来；服务器不认识的编号会让前端重新打开，看不到的告诉它没有权限。
-    delta=1 是前端说自己认得表的增量（见 publish）。side=1 是前端要侧边栏随推送下发（见 side_feed_tick）：
+    delta=1 是前端说自己认得表的增量（见 publish）。draft=1 是前端认得边生成边推的正文草稿（见 push_draft）。side=1 是前端要侧边栏随推送下发（见 side_feed_tick）：
     先回一声 sideFeed（前端听到才停掉轮询，旧后端不回就照旧轮询），再给此刻的状态点；一个会话都不订阅也能连"""
     wanted = [t for t in ids.split(",") if t]
     known = [t for t in wanted if t in tabs and users.can_see(me, tabs[t].sid) and not users.is_archived(tabs[t].sid)]
@@ -202,23 +234,39 @@ async def stream(ids: str = "", delta: int = 0, side: int = 0, me: Who = Depends
     hidden = [t for t in wanted if t in tabs and t not in known and t not in dead]
     # 网页新建、还没写出记录的会话（见 Birth）：只有建它的人订阅得到
     born = [t for t in wanted if t in births and births[t].me.name == me.name]
+    from core.push import state_conns, publish_live
     queue = asyncio.Queue(maxsize=256)
+    if state:
+        state_conns[queue] = {}
     conn_who[queue] = me
     if delta:
         delta_conns.add(queue)
+    if draft:
+        draft_conns[queue] = {}
     if side:
         side_conns[queue] = me
     for tid in known + born:
         subs[tid].add(queue)
 
+    async def first_side():
+        try:
+            first = (await asyncio.to_thread(side_feed_msgs, {me.name: me}, side_scan()))[me.name]
+            side_sent[queue] = first
+            send(queue, first)
+        except Exception as e:
+            send(queue, json.dumps({"sideError": f"侧栏状态暂未同步：{type(e).__name__}"}, ensure_ascii=False))
+
     async def events():
+        side_job = None
         try:
             yield "retry: 2000\n\n"
+            if state:
+                yield 'data: {"stateFeed": 2}\n\n'
+                for tid in known:
+                    publish_live(tabs[tid])
             if side:
                 yield 'data: {"sideFeed": 1}\n\n'
-                first = (await asyncio.to_thread(side_feed_msgs, {me.name: me}, side_scan()))[me.name]
-                side_sent[queue] = first
-                yield f"data: {first}\n\n"
+                side_job = asyncio.create_task(first_side())
             for tid in born:   # 订阅前那段时间的进展前端没收到：先把这一刻的状态给它
                 yield f"data: {json.dumps(births[tid].message(), ensure_ascii=False)}\n\n"
             for tid in set(wanted) - set(known) - set(hidden) - set(dead) - set(born):
@@ -245,10 +293,19 @@ async def stream(ids: str = "", delta: int = 0, side: int = 0, me: Who = Depends
                 if time.monotonic() - beat >= HEARTBEAT_SECS:
                     beat = time.monotonic()
                     v = {t: tabs[t].push_n for t in known if t in tabs and queue in subs.get(t, ())}
-                    yield f"data: {json.dumps({'ping': 1, 'every': HEARTBEAT_SECS, 'v': v})}\n\n"
+                    states = {}
+                    if state:
+                        for tid in known:
+                            if tid in tabs and queue in subs.get(tid, ()):
+                                live = publish_live(tabs[tid])
+                                states[tid] = {'epoch': live['epoch'], 'version': live['version']}
+                    yield f"data: {json.dumps({'ping': 1, 'every': HEARTBEAT_SECS, 'v': v, **({'states': states} if state else {})})}\n\n"
         finally:
+            if side_job and not side_job.done(): side_job.cancel()
             conn_who.pop(queue, None)
             delta_conns.discard(queue)
+            draft_conns.pop(queue, None)
+            state_conns.pop(queue, None)
             side_conns.pop(queue, None)
             side_sent.pop(queue, None)
             for tid in known + born:
@@ -391,14 +448,33 @@ def set_owner(tid: str, body: OwnerBody, me: Who = Depends(who)):
 @router.get("/api/tags")
 def all_tags(me: Who = Depends(who)):
     """只列这个用户看得到的会话标签，私有标签和颜色键也不能泄露给别人。"""
-    for d in project_dirs(me):
-        if d.is_dir():
-            for p in children(d, "*.jsonl"):
-                tid_sid[tab_id(p)] = p.stem
-    count = Counter(n for tid, names in tags.items()
+    tagged = list(tags.items())   # 标签写入会换整行；这次统计使用同一份条目，权限仍现查。
+    missing = {tid for tid, _ in tagged if tid not in tid_sid}
+    if missing:
+        from core.files import project_roots
+        snap = recent_snapshot(me)
+        memo = snap.__dict__.setdefault("_tag_ids", {})
+        for root in project_roots(me):
+            rs = str(root)
+            if rs in snap.listed:
+                if rs not in memo:
+                    prefix = rs.rstrip("/") + "/"
+                    # listed保留同一会话的不同路径，也包含探测工作区；不能套侧栏的筛选。
+                    memo[rs] = {tab_id(prefix + rel): rel.rsplit("/", 1)[1][:-len(".jsonl")]
+                                for rel in sorted(snap.listed[rs])}
+                index = memo[rs]
+                tid_sid.update((tid, index[tid]) for tid in missing if tid in index)
+            else:
+                # 旧读取助手不支持清点的根仍按原方法列；已清点的根不再逐目录查状态。
+                for d in children(root, "*"):
+                    if d.is_dir():
+                        for p in children(d, "*.jsonl"):
+                            tid_sid[tab_id(p)] = p.stem
+    count = Counter(n for tid, names in tagged
                     if tid in tid_sid and users.can_see(me, tid_sid[tid])
                     for n in names)
-    return {"tags": [n for n, _ in count.most_common()], "colors": {n: c for n, c in tag_colors.items() if n in count}}
+    return {"tags": [n for n, _ in count.most_common()],
+            "colors": {n: c for n, c in list(tag_colors.items()) if n in count}}
 
 
 class TagColorBody(BaseModel):
@@ -425,6 +501,17 @@ def set_tag_color(body: TagColorBody, me: Who = Depends(who)):
     return {"colors": all_tags(me)["colors"]}
 
 
+@router.get("/api/tabs/{tid}/state")
+async def get_live_state(tid: str, recover: int = 0, me: Who = Depends(who)):
+    tab = seen_tab(tid, me)
+    out = tab.live.recovery(tab) if recover else {"live": tab.live.read(tab)}
+    if recover:
+        from convo.priority_input import recover as recover_inputs
+        out['ownInputs'] = recover_inputs(tab, me)
+        out['stopInputError'] = getattr(tab, '_input_cut_error', '')
+    return {"id": tid, **out}
+
+
 @router.get("/api/tabs/{tid}/items")
 def get_items(tid: str, since: int = 0, gen: str = "", tail: int = 0, start: int = -1, end: int = -1,
               me: Who = Depends(who)):
@@ -436,14 +523,15 @@ def get_items(tid: str, since: int = 0, gen: str = "", tail: int = 0, start: int
     """
     tab = seen_tab(tid, me)
     s = tab.session
-    if start >= 0:
-        stop = len(s.items) if end < 0 else max(start, min(end, len(s.items)))
-        return Json({**tab.brief(), "start": start, "items": s.items[start:stop]})
-    # 先读一下记录新写的：内存里的条目只在后台循环那一圈才更新，可快照里「在不在跑」是从 CLI 那边现取的，
-    # 一轮刚结束时不读就会给出「已经不跑了、回复还没有」
-    s.poll()
-    at = since if gen == s.gen else (max(0, len(s.items) - tail) if tail else 0)
-    return Json({**tab.brief(), "start": at, "items": s.items[at:]})   # 几百条对话内容，不过 jsonable_encoder（Json）
+    if start < 0:
+        s.poll()
+    with s.lock:
+        tab.live.records(s)
+        if start >= 0:
+            stop = len(s.items) if end < 0 else max(start, min(end, len(s.items)))
+            return Json({**tab.brief(), "start": start, "items": s.items[start:stop]})
+        at = since if gen == s.gen else (max(0, len(s.items) - tail) if tail else 0)
+        return Json({**tab.brief(), "start": at, "items": s.items[at:]})
 
 
 class PushGap(BaseModel):
@@ -478,14 +566,28 @@ SEARCH_GROUPS = ("user", "text", "thinking", "tool", "other")
 KIND_GROUP = {"user": "user", "command": "user", "text": "text", "thinking": "thinking", "tool": "tool", "result": "tool"}
 # 带字的思考块是说给用户听的过渡话（见 session.py），能搜到字的思考块就算回复
 BLOCK_GROUP = {"text": "text", "thinking": "text", "tool_use": "tool"}
+# 「全部会话」里，正文两类（用户说的、Claude 的回复）从回忆的正文索引里找（sessions.py 的 recall_index：只存说的话、每次只补新写进来的，
+# 查看器后台的屏幕时间线程每半分钟到五分钟补一趟最近 31 天改过的会话）；思考、工具、其他索引里没有，勾了才把会话记录原文整份读一遍，
+# 前端在这几类上标明会变慢、默认只勾正文（避免每次搜索都把全部会话记录原文整份读一遍）
+FAST_GROUPS = ("user", "text")
+SLOW_GROUPS = ("thinking", "tool", "other")
+SEARCH_INDEX_SECS = 3    # 搜之前补索引最多花这么久（后台那趟正占着索引时也最多等这么久），没补上的照实告诉前端
+SEARCH_DAYS_MAX = 3660   # 找话、全部会话的时间范围最多这么多天（0 是不限）
+SCAN_SECS = 60   # 读正文索引的子进程最多跑这么久（8778 全部 9312 个会话的正文 362 MB 进程外 1.3 秒），超了掐掉、在本进程里找
+# 读原文找时，带字的思考块（过渡话，页面上算回复，见 BLOCK_GROUP）算「思考」：正文索引只收正文块、不收它们，
+# 照 BLOCK_GROUP 算进回复的话读原文时又被当成正文丢掉，就两头都搜不到了
+RAW_BLOCK_GROUP = {"text": "text", "thinking": "thinking", "tool_use": "tool"}
 
 
-def line_group(line: bytes, q: str) -> str:
-    """全部会话里命中的一行记录算哪一类。助手的一行里有好几块时，看词落在哪一块里。"""
+def line_group(line: bytes, q: str, since: str = "", groups_of: dict = BLOCK_GROUP) -> str | None:
+    """全部会话里命中的一行记录算哪一类。助手的一行里有好几块时，看词落在哪一块里。
+    给了 since（ISO UTC 时间串，精确到秒）时只算那之后的：这一行的时刻更早、没有时刻、读不出来的，返回 None"""
     try:
         d = json.loads(line)
     except ValueError:
-        return "other"
+        return None if since else "other"
+    if since and not str(d.get("timestamp") or "") >= since:
+        return None
     content = (d.get("message") or {}).get("content")
     blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
     if d.get("type") == "user" and not d.get("isMeta"):
@@ -493,25 +595,104 @@ def line_group(line: bytes, q: str) -> str:
     if d.get("type") == "assistant":
         for b in blocks:
             if q in json.dumps(b, ensure_ascii=False):
-                return BLOCK_GROUP.get(b.get("type"), "other")
+                return groups_of.get(b.get("type"), "other")
     return "other"
 
 
-def file_hits(data: bytes, needle: bytes, q: str) -> Counter:
-    """一个会话文件里每一类各有几行命中。只解析含有这个词的那几行，其余的不碰。"""
+def file_hits(data: bytes, needle: bytes, q: str, since: str = "", groups_of: dict = BLOCK_GROUP) -> Counter:
+    """一个会话文件里每一类各有几行命中。只解析含有这个词的那几行，其余的不碰；给了 since 只算那之后的（见 line_group）"""
     counts, at = Counter(), data.find(needle)
     while at >= 0:
         start, end = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at)
         end = len(data) if end < 0 else end
-        counts[line_group(data[start:end], q)] += 1
+        if (g := line_group(data[start:end], q, since, groups_of)) is not None:
+            counts[g] += 1
         at = data.find(needle, end)
     return counts
 
 
+def search_files(me: Who, lo: float | None) -> list[tuple]:
+    """找话要找的主会话 [(根目录, 编号, 路径, 大小, 修改时间, 身份)]（同 sessions._all_mains）：这个人看得到、没归档的；
+    给了 lo 只要那之后改过的，之前就没再改过的里面不会有这段时间说的话。清点同屏幕时间的后台线程，统一汇总那份够新就用它、不另清点"""
+    out = []
+    for f in recall._all_mains(screentime._snapshot(), since=lo):
+        p = f[2]
+        if p.parent.name == PROBE_PROJECT or workflows.is_run(p.stem):
+            continue
+        if not users.can_see(me, p.stem) or users.is_archived(p.stem):   # 看不到的、归档的会话，里面的话也搜不出来
+            continue
+        out.append(f)
+    return out
+
+
+def index_hits(files: list[tuple], q: str, since: str, counts: Counter, per: dict) -> str:
+    """正文两类从回忆的正文索引里找：先补索引（只补新写进来的，最多 SEARCH_INDEX_SECS 秒），再把要找的会话的正文文件交给子进程
+    逐个读、找词（search_scan.py；怎么找、为什么另起进程见那里），子进程没成就在本进程里调同一个 scan，结果一样、只是慢。
+    返回没找全的原因，找全了是空字符串"""
+    st, _ = recall._update_index(None, files, time.time() + SEARCH_INDEX_SECS)
+    d = recall._index_dir()
+    behind, have, todo = 0, [], []
+    for f in files:
+        rec = st.get(str(f[2]))
+        # 还没收进索引、或者新写的还没补上（这次没补完、后台那趟正占着索引）：这部分这次搜不到，要说出来
+        behind += not rec or rec["off"] < f[3]
+        if rec:
+            have.append(f)
+            todo.append([str(recall._body_file(d, f[2])), rec["blen"]])
+    try:
+        # 请求先写进临时文件再当标准输入交过去：经管道喂要一小块一小块写，每块都要再抢一次全局锁
+        with tempfile.TemporaryFile() as tmp:
+            tmp.write(json.dumps({"q": q, "since": since, "files": todo}, ensure_ascii=False).encode())
+            tmp.seek(0)
+            r = subprocess.run([sys.executable, "-I", search_scan.__file__], stdin=tmp, capture_output=True,
+                               timeout=SCAN_SECS, check=True)
+        got = json.loads(r.stdout)
+        hits, lost, bad = got["hits"], got["lost"], got["bad"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        err = (getattr(e, "stderr", None) or b"").decode(errors="replace").strip()[-300:]
+        print(f"找话：读正文索引的子进程没成（{type(e).__name__}: {e}{'；' + err if err else ''}），改在查看器进程里找", flush=True)
+        got = search_scan.scan(q, since, todo)
+        hits, lost, bad = got["hits"], got["lost"], got["bad"]
+    for i, u, a in hits:
+        f = have[i]
+        hit = Counter({k: n for k, n in (("user", u), ("text", a)) if n})
+        counts.update(hit)
+        per[str(f[2])] = [f[2], f[3], f[4], hit]
+    why = []
+    if behind:
+        why.append(f"有 {behind} 个会话的新内容还没收进索引，这次没搜全，过一会儿再搜一次")
+    if lost:
+        why.append(f"有 {lost} 个会话的索引读不出来，没有搜到")
+    if bad:
+        why.append(f"索引里有 {bad} 行读不出来，没有算进去")
+    return "；".join(why)
+
+
+def raw_hits(files: list[tuple], q: str, since: str, counts: Counter, per: dict) -> None:
+    """思考、工具、其他三类正文索引里没有，只能把会话记录原文整份读一遍再找（慢就慢在这里，前端标着）。
+    正文两类已经从索引里算过，这里只记这三类；带字的思考块算思考（RAW_BLOCK_GROUP）"""
+    needle = q.encode()
+    for f in files:
+        p = f[2]
+        try:
+            data = p.read_bytes()
+        except OSError:   # 刚被删掉的，跳过就好
+            continue
+        if needle not in data:
+            continue
+        hit = Counter({g: n for g, n in file_hits(data, needle, q, since, RAW_BLOCK_GROUP).items() if g in SLOW_GROUPS})
+        if hit:
+            counts.update(hit)
+            per.setdefault(str(p), [p, f[3], f[4], Counter()])[3].update(hit)
+
+
 @router.get("/api/search")
-def search(q: str, tid: str = "", limit: int = 80, kinds: str = "", me: Who = Depends(who)):
-    """找文字。给了会话编号就在那个会话里精确找到第几条；不给就扫一遍全部会话，看哪些里面有。
+def search(q: str, tid: str = "", limit: int = 80, kinds: str = "", days: float = 0, me: Who = Depends(who)):
+    """找文字。给了会话编号就在那个会话里精确找到第几条；不给就在全部会话里找，看哪些里面有。
     kinds 是要看的分类（逗号隔开，见 SEARCH_GROUPS），不给就是全部；counts 是每一类各命中多少，不受筛选影响。
+    全部会话时：正文两类读回忆的正文索引，思考、工具、其他勾了才读会话记录原文（见 FAST_GROUPS）；searched 是这次真的找过的分类，
+    没找的前端不写数字（不能当成 0）；days 只找最近这么多天说的话（0 是不限），这之前就没再改过的会话整个跳过；
+    note 是没找全的原因（空的是找全了），took 是用了几秒。
 
     大小写敏感：中文用不上转换，英文精确匹配也更符合找代码、找路径的直觉。
     """
@@ -537,29 +718,34 @@ def search(q: str, tid: str = "", limit: int = 80, kinds: str = "", me: Who = De
         shown = sum(counts[g] for g in want)
         return {"hits": hits, "more": shown > len(hits), "counts": counts, "total": len(tab.session.items)}
 
-    needle = q.encode()
-    found, counts = [], Counter()
-    for d in project_dirs(me):
-        if not d.is_dir() or d.name == PROBE_PROJECT:
-            continue
-        for p in children(d, "*.jsonl"):
-            if workflows.is_run(p.stem):
-                continue
-            if not users.can_see(me, p.stem) or users.is_archived(p.stem):   # 看不到的、归档的会话，里面的话也搜不出来
-                continue
-            try:
-                data = p.read_bytes()
-                if needle not in data:
-                    continue
-                st = p.stat()
-            except OSError:
-                continue
-            per = file_hits(data, needle, q)
-            counts.update(per)
-            if n := sum(per[g] for g in want):
-                found.append({**card_of(p, st.st_mtime, st.st_size), "hits": n})
-    found.sort(key=lambda s: (-s["hits"], -s["mtime"]))
-    return {"sessions": found[:limit], "counts": counts}
+    if not 0 <= days <= SEARCH_DAYS_MAX:
+        raise HTTPException(400, f"时间范围须在 0 到 {SEARCH_DAYS_MAX} 天之间（0 是不限）")
+    t0 = time.monotonic()
+    lo = time.time() - days * 86400 if days else None
+    # 索引和会话记录里的时刻都是 ISO 8601 UTC 串，截到秒以后按字符串比就是按时间比（同 sessions._iso）
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(lo)) if lo else ""
+    files = search_files(me, lo)
+    per: dict[str, list] = {}   # 会话文件 → [路径, 大小, 修改时间, 各类命中几处]
+    counts = Counter()
+    note = index_hits(files, q, since, counts, per)
+    searched = list(FAST_GROUPS)
+    if want & set(SLOW_GROUPS):
+        raw_hits(files, q, since, counts, per)
+        searched += SLOW_GROUPS
+    # 先按命中数、修改时间排好，只给要显示的前 limit 个做卡片：卡片要算总消耗，常见的词一命中就是上千个会话，
+    # 以前每个都做、做完只留前 limit 个；做卡片时钉住同一份统一汇总（同 /api/overview），不用每张各核一遍全局依据。found 是命中的会话一共几个
+    ranked = []
+    for p, size, mtime, hit in per.values():
+        if n := sum(hit[g] for g in want):
+            ranked.append((n, mtime, p, size))
+    ranked.sort(key=lambda r: (-r[0], -r[1]))
+    # 卡片照全部会话的做法带上清点（recent_snapshot）：算总消耗时子代理文件从清点里找，不带的话每张卡片要经小助手查好几回，
+    # 避免几十张卡片逐个跨进程查询文件状态拖慢响应
+    snap = recent_snapshot(me) if ranked else None
+    with agg.pinned():
+        found = [{**card_of(p, mtime, size, snap), "hits": n} for n, mtime, p, size in ranked[:limit]]
+    return {"sessions": found, "found": len(ranked), "counts": counts, "searched": searched, "days": days, "note": note,
+            "took": round(time.monotonic() - t0, 2)}
 
 
 @router.get("/api/tabs/{tid}/image/{key}")
@@ -691,18 +877,22 @@ def browse(path: str = "", environment: str = "shared", me: Who = Depends(who)):
 
 
 @router.get("/api/overview")
-def overview(mins: float | None = None, mine: int = 0, me: Who = Depends(who)):
+def overview(mins: float | None = None, mine: int = 0, days: float = 0, me: Who = Depends(who)):
     """家目录 .claude/projects 下的所有会话（这个人看得到的），按工作区分组，组内和组间都是最近更新的在前。
     给了 mins 时，每张卡片再带上最近这么多分钟的用量（recent，格式同 spent / spentPaid），按它怎么排、怎么分组由前端做。
     归档的会话不进分组，另外放在 archived 里（看得到的人都给：看得到就能取消归档），最近归档的在前；
     旧页面认的是 deleted，同一份也放在那里。
     mine=1 只列自己名下的（简洁模式侧边栏的「最近」只列自己的）：卡片上的总消耗每张都要算，
-    查看器账号看得到全组几百个会话，以前算完了前端再扔掉别人的。游客没有名下的会话，照旧全列"""
+    查看器账号看得到全组几百个会话，以前算完了前端再扔掉别人的。游客没有名下的会话，照旧全列。
+    days 只列最近这么多天更新过的（0 是不限，避免每次打开总览都把全部历史会话做成卡片、算总消耗）；
+    更早的只数个数放在 older 里，不做卡片，前端写「还有 N 个」，点了放宽一档再要"""
     since = recent_since(mins)
+    if not 0 <= days <= SEARCH_DAYS_MAX:
+        raise HTTPException(400, f"时间范围须在 0 到 {SEARCH_DAYS_MAX} 天之间（0 是不限）")
     # 一次请求里所有卡片用同一份统一汇总（agg.pinned）：几千张卡片不用各自再核一遍全局依据。
     # 几千张卡片过 jsonable_encoder 要上百毫秒、还在事件循环里，所以直接编好交回（Json）
     with agg.pinned():
-        return Json(_overview(since, mine, me))
+        return Json(_overview(since, mine, me, time.time() - days * 86400 if days else None))
 
 
 @router.get("/api/side")
@@ -835,6 +1025,50 @@ async def side_status(me: Who = Depends(who)):
     heat 是顺带给的最近动过的会话的冷热（side_heat_map），号用完、冷热变了侧边栏几秒内跟上；旧前端不认，不碍事"""
     # 有人名下几千个没看过的会话，这张表不小：直接编好交回（Json），不在事件循环里过 jsonable_encoder
     return Json({"states": await asyncio.to_thread(side_states, me), "heat": side_heat_map(me)})
+
+
+# 完工提醒（core/notify.py）：网页推送的订阅和前后台、安卓壳的长轮询。完工事件本身由 after_turn 记、经推送连接推 {"done": …}
+class NotifySub(BaseModel):
+    sub: dict
+    test: bool = False   # 刚打开开关：给这台设备发一条测试通知；每次打开页面核对订阅时不发
+
+
+class NotifyEp(BaseModel):
+    endpoint: str
+
+
+class NotifyFront(BaseModel):
+    endpoint: str
+    fg: bool
+
+
+@router.post("/api/notify/sub")
+async def notify_sub(body: NotifySub, request: Request, me: Who = Depends(who)):
+    """登记这台设备的网页推送订阅（PushSubscription.toJSON()）。test 时当场发一条测试通知，testError 是没发到推送服务的原因"""
+    if not me.name:
+        raise HTTPException(403, "登录以后才能打开后台完工通知")
+    ep = notify.add(me.name, body.sub, request.headers.get("user-agent", ""))
+    return {"ok": True, "testError": await notify.test(me.name, ep) if body.test else None}
+
+
+@router.post("/api/notify/unsub")
+def notify_unsub(body: NotifyEp, me: Who = Depends(who)):
+    return {"ok": True, "dropped": bool(me.name) and notify.drop(me.name, body.endpoint)}
+
+
+@router.post("/api/notify/presence")
+def notify_presence(body: NotifyFront, me: Who = Depends(who)):
+    """订阅了的页面切前台、后台时报上来（在前台时每分钟再报一次）：在前台的设备不发网页推送。
+    known 是服务器认不认这个订阅（服务器那边没有了，页面就重新登记）"""
+    return {"known": bool(me.name) and notify.set_presence(me.name, body.endpoint, body.fg)}
+
+
+@router.get("/api/notify/wait")
+async def notify_wait(after: int = 0, me: Who = Depends(who)):
+    """安卓壳的长轮询：编号比 after 新的完工事件，没有就最多等 notify.HOLD 秒。after 为 0 是刚连上，只交回此刻的编号"""
+    if not me.name:
+        raise HTTPException(403, "登录以后才有完工提醒")
+    return await notify.wait(me.name, after)
 
 
 @router.post("/api/side/seen")

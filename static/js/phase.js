@@ -10,9 +10,10 @@ export const SRC_TIPS = {
   get 网络() { return `浏览器和${who.host}上的查看器之间`; },
   get 查看器() { return `${who.host}上的网页查看器自己在做的事`; },
   get 'Claude Code'() { return `${who.host}上的 Claude Code 进程`; },
+  get Antigravity() { return `${who.host}上的 Antigravity（agy）进程`; },
   get 工具() { return `Claude Code 在${who.host}上执行的工具`; },
   get 出网() { return `${who.host}连到目标网站的这一段（配了代理就经代理）`; },
-  上游: 'Claude、ChatGPT 或 DeepSeek 的服务器',
+  上游: 'Claude、ChatGPT、DeepSeek 或 Antigravity 的服务器',
 };
 // 标签配色：网络红、出网黄、上游主题色，其余灰
 export const SRC_CLASS = { 网络: 'net', 出网: 'out', 上游: 'up' };
@@ -27,7 +28,7 @@ export const STEPS = ['送到查看器', '查看器准备', '启动 Claude Code'
 // 拦下、代理不通、节点连不上都是请求发出去以后重试时才报的，和重试一样停在「等第一个字」
 const AT = { checking: 1, blocked: 7, starting: 2, preparing: 6,
              waiting: 7, retry: 7, proxy_down: 7, dial_failed: 7,
-             replying: 8, thinking: 8, writing: 8, tool_input: 8, compacting: 8, tool: 9 };
+             replying: 8, thinking: 8, writing: 8, tool_input: 8, compacting: 8, tool: 9, split: 7 };
 const NET = { proxy: 3, dial: 4, hello: 5 };
 const WARN = new Set(['blocked', 'proxy_down', 'dial_failed', 'retry']);
 
@@ -65,7 +66,7 @@ export function phaseLine(p, name = '') {
   // 写法：言简意赅、礼貌正式，段名标签已经说了是哪一段，文字里不再重复；不用「了」「已经」这类口语
   switch (p.kind) {
     // 发话后交给 Claude Code 之前：先核对额度（必要时换号），核过了再记账、交话（step，旧后端不给，照旧写核对额度）
-    case 'checking': return line('查看器', p.step === 'handing' ? '正在提交至 Claude Code' : '正在核对额度');
+    case 'checking': return line('查看器', p.step === 'handing' ? '正在准备发送' : '正在核对额度');
     case 'hook': return line('查看器', '正在核对额度');
     // 被流量按人限量拦下的（拦下说明以「本期网络流量有限，」开头，见 ledger/traffic_quota.py 的 HEAD）不是额度问题，换一句；旧后端不给 why，照旧
     case 'blocked': return line('查看器', (p.why || '').startsWith('本期网络流量有限，') ? '今天的网络流量已用完，已暂停发送请求' : '额度预测未通过，已暂停发送请求', true);
@@ -104,8 +105,33 @@ export function phaseLine(p, name = '') {
     case 'writing': return line('上游', `${who} 正在撰写回复`);
     case 'tool_input': return line('上游', `${who} 正在撰写工具调用${p.tool ? `：${p.tool}` : ''}`);
     case 'compacting': return line('上游', '正在压缩上下文');
+    // 拆分发送（上游单条消息有大小上限的号，本机代理把一次请求拆成几条依次发，chat.Driver 从进度里认出第几段）：
+    // 后面的秒数是这一段发出以后等了多久；不写思考 token 数（那是进度文字估出来的），主语也不写 Claude
+    // 整段重写（rewrite：quickproxy 接不上原来的上游会话、带着历史整段新开，写明原因）用提醒色；n 是 0 时还没开始分段
+    case 'split': {
+      const rw = p.rewrite ? `整段重写（${p.rewrite.replace(/ · 约 (\d+) KB$/, '，数据约 $1 KB')}）` : '';   // 「· 约 N KB」是数据量，写明
+      if (!p.n) return line('上游', `${rw || '整段重写'}，等待 ${server} 回复`, true);
+      return line('上游', `${rw ? rw + '，' : ''}分段发送 ${p.i ?? '?'}/${p.n}，等待 ${server} 回复`, !!rw);
+    }
     case 'retry':
       return line('上游', `${server} 返回${p.status ? ` ${p.status}` : '错误'}，正在重试（${p.attempt ?? '?'}/${p.max ?? '?'}）`, true);
     default: return line('Claude Code', p.kind);
+  }
+}
+
+// 反重力会话（agy 驱动，convo/agy_print.py 的 PrintDriver.status）的阶段：starting、waiting、responding、tool、compacting。
+// 以前照 Claude 会话的 phaseLine 写：responding 认不出、原样显示成「Claude Code · responding」，启动、等待也写成 Claude
+// （shaojy 的会话写长文件时就这样停了十来分钟，看着像卡住）。段名写 Antigravity（本机的 agy 进程）；name 是挂的人设卡名，没挂是 Antigravity（chat.js 的 aiName）
+export function agyPhaseLine(p, name = '') {
+  if (!p) return SENDING;
+  const ai = name || 'Antigravity';
+  const line = (src, text, warn = false) => ({ src, text, warn });
+  switch (p.kind) {
+    case 'starting': return line('Antigravity', '正在启动');
+    case 'waiting': return line('上游', `请求已发送，等待 ${ai} 响应`);
+    case 'responding': return line('上游', `${ai} 正在撰写回复或工具调用`);
+    case 'tool': return line('工具', '正在执行工具');
+    case 'stopping': return line('Antigravity', p.force ? '仍未停止，可再按一次强制中断' : '已请求中断，等待停止', p.force);
+    default: return phaseLine(p, name);   // 核对额度、拦下、压缩上下文这些和 Claude 会话同一套写法
   }
 }

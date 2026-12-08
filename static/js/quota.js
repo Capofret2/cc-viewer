@@ -2,8 +2,8 @@
 // 这里只管取回来、画到看板的账号标签上（后面一根当前号的 5 小时血条），以及账号面板、新会话标签页里每个号的额度。
 // 界面上一律写剩下多少（0% 是用满了），服务器给的是用了多少，在这里倒过来。血条都是直的
 const { reactive, computed, watch } = Vue;
-import { api, ago } from './util.js';
-import { promoTag as accountPromoTag, promoFactor } from './points.js';
+import { api, ago, clock } from './util.js';
+import { promoTag as accountPromoTag, promoFactor, promoKey } from './points.js';
 
 // 5 小时额度的血条：总长是 100%，左边绿的是还能用的（固定绿色；百分比按剩多少分绿、黄、红三档），
 // 接着淡红、和绿的一样高、呼吸闪烁的是最近 30 分钟用掉的（不会回来，不是还能用的血），再往右空着（更早用掉的）。本周额度快用完时，这个 5 小时窗口剩得再多也用不满，
@@ -26,7 +26,7 @@ export const QuotaSegs = {
   props: { f: Object },
   template: `<i v-for="s in (f.view || f).bars" :key="s.key" class="q-seg" :class="[s.cls, { end: s.end }]" :style="{ width: s.w + '%' }"></i><i
     v-if="((f.view || f).recent || 0) > 0.05" class="q-recent" :style="{ width: (f.view || f).recent + '%' }"></i><i
-    v-for="t in (f.view || f).ticks || []" :key="'t' + t" class="q-tick" :style="{ left: t + '%' }"></i>`,
+    v-for="t in (f.view || f).ticks || []" :key="'t' + t" class="q-tick" :style="{ '--tick-at': t + '%' }"></i>`,
 };
 export const QuotaBar = {
   props: { q: Object },
@@ -57,6 +57,16 @@ export const QuotaCell = {
   </div>`,
 };
 
+// 选号只在同一类型里比较额度；不同家的排序键含义不同，不能混排。
+export const ACCOUNT_TYPES = ['cc', 'agy', 'gpt', 'ds', 'glm', 'aws', 'relay'];
+export const ACCOUNT_TITLES = { cc: 'Claude', agy: '反重力', gpt: 'GPT', ds: 'DeepSeek', glm: '智谱', aws: 'AWS', relay: '中转' };
+export function accountType(a) {
+  const family = a.family || (a.gpt ? 'gpt' : 'claude');
+  if (a.engine === 'acp' || family === 'antigravity') return 'agy';
+  return ({ gpt: 'gpt', deepseek: 'ds', glm: 'glm', awsquick: 'aws' })[family] || (family === 'claude' && !a.api ? 'cc' : 'relay');
+}
+export const agyPoolOf = model => /^(gemini)-/i.test(model || '') ? 'gemini' : /^(claude|gpt)-/i.test(model || '') ? 'other' : '';
+
 // fallback：新会话标签页没指定账号时，按设置此刻会用哪个号（在 app.js 里接上）
 export function useQuota({ current, readonly, fallback, accounts }) {
   // busy：正在手动刷新；errors：上次刷新时各号的出错原因；loadError：后台取最新额度失败的原因
@@ -68,8 +78,10 @@ export function useQuota({ current, readonly, fallback, accounts }) {
   // peak：这些号此刻按高峰还是空闲价算、到几点换（号 → {peak, until}）。旧后端不给就是空的
   // route：新建会话时各号的先后（server.route_rows 按推荐规则排的，号 → 排序键），账号表照它排（rankKey）；旧后端不给就是空的
   // configVersion：服务器热重读配置（加号、下号）认下过改动就变，app.js 看到变了重新要号表；旧后端不给就一直是 null，什么都不做
-  const quota = reactive({ accounts: {}, fiveInWeek: null, fiveInWeekOf: {}, displayScaleOf: {}, weekOnly: [], expires: {}, balances: {}, peak: {},
-                           route: {}, roundUsage: false, busy: false, errors: {}, loadError: '', configVersion: null });
+  // promoVersion：号主改过几次自己号的折扣（服务器 reserve.owner_promo_version），app.js 看到变了重新要 /api/me 挂特惠标签；旧后端不给就是 null
+  // agy：反重力号的额度（服务器的 agyQuota，号名 → {gemini_week, other_week, other_five, ts}）；旧后端不给就是空的
+  const quota = reactive({ accounts: {}, agy: {}, fiveInWeek: null, fiveInWeekOf: {}, displayScaleOf: {}, weekOnly: [], expires: {}, balances: {}, peak: {},
+                           route: {}, roundUsage: false, busy: false, errors: {}, loadError: '', configVersion: null, promoVersion: null, hot: {} });
   let at = 0;
   // 读的是服务器上的小文件，很便宜；悬停面板时 10 秒内重复悬停不再取
   async function loadQuota(force = false) {
@@ -79,7 +91,9 @@ export function useQuota({ current, readonly, fallback, accounts }) {
       const r = await api('/api/quota?limit=0');
       Object.assign(quota, { roundUsage: r.roundUsage === true, accounts: r.accounts || {}, fiveInWeek: r.fiveInWeek ?? null, fiveInWeekOf: r.fiveInWeekOf || {},
                              weekOnly: r.weekOnly || [], expires: r.expires || {}, balances: r.balances || {}, peak: r.peak || {},
-                             displayScaleOf: r.displayScaleOf || {}, route: r.route || {}, configVersion: r.configVersion ?? null });
+                             displayScaleOf: r.displayScaleOf || {}, route: r.route || {}, agy: r.agyQuota || {}, configVersion: r.configVersion ?? null,
+                             promoVersion: r.promoVersion ?? null });
+      quota.hot = r.hotSlots || {};   // 热会话名额（服务器 hot_slots.quota_extra）；旧后端不给就是空的，账号表不画那行字
       quota.loadError = '';
     } catch (e) {
       at = 0;
@@ -95,9 +109,12 @@ export function useQuota({ current, readonly, fallback, accounts }) {
       const r = await api('/api/quota/refresh', { method: 'POST' });
       Object.assign(quota, { roundUsage: r.roundUsage === true, accounts: r.accounts || {}, fiveInWeek: r.fiveInWeek ?? null, fiveInWeekOf: r.fiveInWeekOf || {},
                              weekOnly: r.weekOnly || [], expires: r.expires || {}, balances: r.balances || {}, peak: r.peak || {},
-                             displayScaleOf: r.displayScaleOf || {}, errors: r.errors || {}, configVersion: r.configVersion ?? null });
+                             displayScaleOf: r.displayScaleOf || {}, route: r.route || {}, errors: r.errors || {}, agy: r.agyQuota || {}, configVersion: r.configVersion ?? null,
+                             promoVersion: r.promoVersion ?? null });
       at = Date.now();
+      quota.loadError = '';
     } catch (e) {
+      quota.loadError = e.message;
       quota.errors = { 刷新: e.message };
     }
     quota.busy = false;
@@ -145,7 +162,23 @@ export function useQuota({ current, readonly, fallback, accounts }) {
     return { ...slice(n - 1), more: n > 1, lines };
   }
   // 这个人在这个号上手里还有没有预定的蓝（余额透支时，有蓝的限量号照样能用，见 users.paid_why）
-  const hasBlue = name => { const m = quota.accounts[name]?.mine; return !!m && m.ff + m.fb + m.wf + m.wb > 0.05; };
+  function hasBlue(name, model = '', cell = null) {
+    if (quota.agy[name] || isAgy(name)) {
+      const p = (cell || agyCells(name)).agy.find(p => p.key === agyPoolOf(model));
+      return !!p?.five && !!p.week && p.five.rest > 0 && p.week.rest > 0 &&
+        (blueIn(p.five, ['ff', 'fb']) + blueIn(p.week, ['wf', 'wb']) > 0.05);
+    }
+    const m = quota.accounts[name]?.mine;
+    return !!m && m.ff + m.fb + m.wf + m.wb > 0.05;
+  }
+  const blueIn = (cell, keys) => (cell?.bars || []).filter(b => keys.includes(b.key)).reduce((s, b) => s + b.w, 0);
+  function accountExpired(account) {
+    const name = (typeof account === 'string' ? account : account.name).replace(/#(gemini|other)$/, '');
+    const a = typeof account === 'string' ? accounts?.value?.find(a => a.name === name) : account;
+    const end = quota.expires[name];
+    return (end != null && Number.isFinite(Number(end)) && Number(end) <= Date.now() / 1000) ||
+      !!(a?.banned && /^(订阅)?已到期$/.test(a.note || ''));
+  }
   const pct = w => `${Math.round(restOf(w))}%`;
 
   // 看板上账号标签显示的号：会话下次发话用的号（冷了的会话服务器已经挑好要换的那个，nextAccount，所见即所得），
@@ -156,15 +189,25 @@ export function useQuota({ current, readonly, fallback, accounts }) {
   // 本周额度用完了，5 小时剩多少没意义，只写一句灰字。
   // warn 是号名字的提醒色，按标签上写的那个百分比分档：不到 40% 黄、不到 30% 橙、不到 20% 红、
   // 不到 10%（含本周用完了）红色还呼吸；没有读数的不上色
-  const acctChip = computed(() => {
-    const q = quotaCells(acctName.value);
+  const chipLast = new Map();
+  const makeChip = q => {
     const pk = q.peak ? ` · ${q.peak.label}` : '';
-    if (q.balance) return { text: q.balance.text + pk, bar: null, warn: q.balance.low ? 'warn-r' : '' };
+    if (q.balance) return { text: (q.balance.bar ? q.balance.bar.value : q.balance.chip || q.balance.text) + pk, bar: q.balance.bar || null,
+                            warn: q.balance.low ? 'warn-r' : '' };
     if (q.weekOut) return { weekOut: true, warn: 'warn-r warn-pulse' };
     if (!q.five || q.five.passed) return { text: '–' + pk, bar: null, warn: '' };
-    const r = Math.round(q.five.rest);
-    return { text: q.five.value + pk, bar: q.five,
+    const cell = q.display?.five || q.five;
+    const r = Number.parseInt(cell.value, 10);
+    return { text: cell.value + pk, bar: cell,
              warn: r < 10 ? 'warn-r warn-pulse' : r < 20 ? 'warn-r' : r < 30 ? 'warn-o' : r < 40 ? 'warn-y' : '' };
+  };
+  const acctChip = computed(() => {
+    const name = acctName.value, q = quotaCells(name);
+    const why = quota.loadError || quota.errors[name] || quota.balances[name]?.error || '';
+    if (!why) chipLast.set(name, { ...makeChip(q), checkedAt: q.tsAt || 0 });
+    const last = chipLast.get(name) || { ...makeChip(q), checkedAt: q.tsAt || 0 };
+    return { ...last, stale: !!why, why, warn: why ? '' : last.warn,
+      checked: last.checkedAt ? clock(last.checkedAt * 1000) : '查询时间未知' };
   });
 
   // 剩余额度按颜色分档：一半以上绿、剩两成以上黄、再少就红（血条还能用的那段和百分比都用它）
@@ -200,7 +243,70 @@ export function useQuota({ current, readonly, fallback, accounts }) {
     const w = { used_percentage: used, resets_at: at || 0, ts: b.ts };
     return at && at * 1000 < Date.now() ? { ...w, reset: true } : w;
   }
+  // 反重力号（agy -p /quota 的读数，服务器的 agyQuota）：两家各管各的额度，账号表那一行画两组：
+  // Gemini 与 Claude、GPT 两组分别按账号实际返回的 5 小时和本周读数显示。剩余是官方原样的整数百分比，不按本周折算、没有近 30 分钟用量。
+  // 预定（服务器给了 reserve: true 才有，见 reserve.py、accounts/agy_pool.py）：两组各是一个能单独预定的池。别人在这个池订下、还没用掉的
+  // （各栏的 hold，单位同这一栏的读数）算成已经用掉、从剩余里扣，和 Claude 号一样不画红色；自己的预定（agyQuota 的 mine[池]）画蓝条：
+  // 5 小时那格画当前窗口的 5 小时预定（浅蓝），百分比后面跟「订x」；本周那格照 Claude 号本周细血条的顺序排（左边保底、中间绿、右边先用），只写自己一共占着的「订x%」
+  // 重置时刻 1970（服务器记成 null）是这个窗口还没开始计，写「未开始」：剩满 100% 的那一格只写「未开始」（手机上「100% 未开始」挤不下），
+  // 没剩满的照旧写百分比、右边写「未开始」；过了重置时刻还没新读数写「已重置」，同别的号。某个窗口没有返回读数时，那一格画「–」
+  // 还没查过、旧后端不给 agyQuota：各格写「–」。号是不是反重力的看号表里的 engine（acp）
+  // sc：比 Pro 大的池（服务器 agyQuota 的 scale，accounts/agy_pool.py 的 scale()，比如 Ultra 的 Gemini 池按套餐写的 5 倍）：
+  // 照 Claude 大号（Max 5x）那样写总百分比、按格子画，一格是一个 Pro 号的满额（layer）。只改展示：用完没有、排序、预定、本轮额度
+  // 照旧按这个池自己的百分比（rest、green、cls 都不乘），同 GPT 号的 gptDisplay。旧后端不给 scale 就是 1，照原样
+  function agyCell(w, mine = null, kind = 'five', sc = 1) {
+    if (!w || w.remaining == null) return null;
+    const k = sc > 1 ? sc : 1;
+    const raw = Math.max(0, Math.min(100, w.remaining)), passed = !!w.resets_at && w.resets_at * 1000 < Date.now();
+    const hold = passed ? 0 : Math.max(0, Math.min(raw, w.hold || 0));   // 过了重置时刻，别人订的那个窗口、那一周也过去了
+    const rest = passed ? 100 : raw - hold;
+    const idle = !w.resets_at && raw >= 100 && !hold;   // 窗口没开始、剩满、也没人订
+    let bars = [{ key: 'g', cls: 'q-rest', w: rest, end: true }], own = '', mineShort = '', parts = null;
+    // 自己订的不会超过这一栏剩的，万一读数先后对不上就按比例缩进血条里（同 Claude 号的本周那格）
+    if (mine && !passed && kind === 'five' && mine.ff + mine.fb > 0.05) {
+      const s5 = mine.ff + mine.fb, sc = s5 > rest ? rest / s5 : 1;
+      parts = [['fb', 'q-blue-5', mine.fb * sc], ['g', 'q-rest', Math.max(0, rest - s5)], ['ff', 'q-blue-5', mine.ff * sc]];
+      mineShort = `订${(s5 * k).toFixed(1)}`;
+    } else if (mine && !passed && kind === 'week' && mine.lock > 0.05) {
+      const lock5 = Math.max(0, mine.lock - mine.wf - mine.wb), s5 = mine.ff + mine.fb, ffW = s5 > 0 ? lock5 * mine.ff / s5 : 0;
+      const sc = mine.lock > rest ? rest / mine.lock : 1;
+      parts = [['wb', 'q-blue-w', mine.wb * sc], ['fb', 'q-blue-5', (lock5 - ffW) * sc], ['g', 'q-rest', Math.max(0, rest - mine.lock)],
+               ['wf', 'q-blue-w', mine.wf * sc], ['ff', 'q-blue-5', ffW * sc]];
+      own = `订${(mine.lock * k).toFixed(1)}%`;
+    }
+    if (parts) {
+      bars = parts.filter(b => b[2] > 0.05).map(([key, cls, len]) => ({ key, cls, w: len }));
+      if (bars.length) bars[bars.length - 1].end = true;
+    }
+    const shown = k > 1 ? bars.map(b => ({ ...b, w: b.w * k })) : bars;
+    return { rest, green: rest, cls: tier(rest), own, mineShort,
+             value: passed ? '已重置' : idle ? '未开始' : `${Math.round(rest * k)}%`,
+             isReset: passed, passed, recent: 0, clipped: 0, auth: !hold, at: w.resets_at || 0, capText: '',
+             reset: w.resets_at && !passed ? when(w.resets_at) : '', inText: idle || passed ? '' : !w.resets_at ? '未开始' : short(w.resets_at), inTip: '',
+             bars: shown, view: layer(shown, 0, 0, 100 * k) };
+  }
+  const isAgy = name => !!accounts?.value?.some(a => a.name === name && a.engine === 'acp');
+  function agyCells(name) {
+    const a = quota.agy[name] || {}, m = a.mine || {};
+    const s = a.scale || {};
+    const agy = [{ key: 'gemini', label: 'Gemini', five: agyCell(a.gemini_five, m.gemini, 'five', s.gemini?.five),
+                   week: agyCell(a.gemini_week, m.gemini, 'week', s.gemini?.week) },
+                 { key: 'other', label: 'Claude、GPT', five: agyCell(a.other_five, m.other, 'five', s.other?.five),
+                   week: agyCell(a.other_week, m.other, 'week', s.other?.week) }];
+    // 本周可用量已扣掉别人的预定；为零时，同池五小时直接显示0，不另加原因提示。
+    // 只改显示格子，不改官方快照；自己的预定不在hold里，不会被误清零。缺失的窗口仍显示「–」。
+    for (const p of agy) {
+      if (p.five && p.week?.rest === 0) {
+        const bars = [], scale = Math.max(1, s[p.key]?.five || 1);
+        p.five = { ...p.five, rest: 0, green: 0, cls: tier(0), value: '0%', own: '', mineShort: '',
+                   isReset: false, auth: false, bars, view: layer(bars, 0, 0, 100 * scale) };
+      }
+    }
+    return { five: null, week: null, agy, agyError: a.error || '', peak: null, ts: a.ts ? ago(a.ts) : '', tsAt: a.ts || 0,
+             out: false, weekOut: false, fableOut: false, fableNone: false };
+  }
   function quotaCells(name) {
+    if (quota.agy[name] || isAgy(name)) return agyCells(name);
     const b = quota.balances[name], pk = quota.peak[name], sub = !!b && b.five != null;
     // 按高峰还是空闲价算，挂在号名右上角，只写一个字，不写到几点
     const peak = pk ? { label: pk.peak ? '峰' : '谷', off: !pk.peak } : null;
@@ -232,8 +338,12 @@ export function useQuota({ current, readonly, fallback, accounts }) {
     // 那一栏剩的 × share × 本周满额就是 Fable 还能用多少本周百分点。血条左端是 0、从右往左消耗，紫段从左端画起（有自己保底的蓝时接在蓝的右边），
     // 长度取 Fable 还剩的和整条还剩的里小的那个，从绿的里划出来：紫的 Fable 和 Opus 都能用，右边剩下的绿只有 Opus 能用。
     // fableOut：那一栏用满了、没过重置时刻，号名旁标「Fable 用完」（号照常能给别的模型用）
+    // fableNone：这个号的 /usage 上根本没有 Fable 那一栏（服务器的 lanesGone，旧后端没有这一项就不标），不给 Fable 额度：
+    // 服务器已经去掉了 lanes.fable，紫段不画，号名旁标「无 Fable」。只标套餐比 Pro 大的号（本周满额 capOf 超过 100，Max 号原本有这一栏）：
+    // Pro 套餐本来就不含 Fable 栏，无需额外标注；不派 Fable、发话前拦照旧由服务器的 lanesGone 管
     const fl = quota.accounts[name]?.lanes?.fable;
-    let fableOut = false;
+    const fableNone = !!quota.accounts[name]?.lanesGone?.includes('fable') && capOf(week) > 100;
+    let fableOut = fableNone;
     if (wk && fl && fl.used_percentage != null && fl.share) {
       const passed = !!fl.resets_at && fl.resets_at * 1000 < Date.now();
       fableOut = !passed && fl.used_percentage >= 100;
@@ -280,8 +390,35 @@ export function useQuota({ current, readonly, fallback, accounts }) {
     }
     // API 号（DeepSeek）：没有额度窗口，账号表里那几格换成一格余额（index.html 的 acct-balance），后面灰字写「峰到 18:00」；
     // 平台说没钱了（available 为假）也照样能选，发话时上游自己会拒
-    const balance = sub || (!b && !pk) ? null : {
+    // Amazon Quick 的号（服务器 aws_quota 存在余额那处，kind 是 awsquick）：本月额度和滚动的会话额度，不是 5 小时、本周，
+    // 所以不画血条、不借 5 小时那格，余额那一格写「本月剩 84% · 会话剩 99%」，灰字写本月几时重置。旧后端不给这一份，照旧写「未接入余额查询」。
+    // 没给的项写「–」，查不到不当成满额；本月过了重置时刻还没有新读数写「本月待更新」。会话额度用满时 resume_min 是查询那一刻起还要等几分钟，
+    // 按查询时刻换成「约几点恢复」，过了那个钟点还没新读数写「会话待更新」，不编固定的重置时间。
+    // low（字标红、看板小标签标红）：额度状态不是 ALLOWED、本月用完、会话在等恢复、最近一次查询失败。wrap：手机上字长，允许折行
+    const awsCell = b => {
+      const m = b.month, s = b.session, now = Date.now() / 1000, has = v => v != null;
+      const rest = u => (has(u) ? `${Math.max(0, Math.round(100 - u))}%` : '–');
+      const passed = !!m?.resets_at && m.resets_at <= now;
+      const month = !m ? '本月 –' : passed ? '本月待更新' : `本月剩 ${rest(m.used)}`;
+      const wait = s?.resume_min > 0 ? (b.ts || now) + s.resume_min * 60 : 0;
+      const sess = !s ? '会话 –' : wait > now ? `会话额度约 ${when(wait)} 恢复` : wait ? '会话待更新' : `会话剩 ${rest(s.used)}`;
+      const odd = !!b.entitlement && b.entitlement !== 'ALLOWED';
+      if (!m && !s) return { text: b.error ? '额度查询失败' : '额度未知', chip: b.error ? '额度查询失败' : '额度未知', low: !!b.error, until: '', wrap: true };
+      const used = !passed && ((has(m?.used) && m.used >= 100) || (has(m?.available) && m.available <= 0));
+      // 输入框下面那一格和别的号一样画血条：本月剩多少就是血条（一整段绿，没有近 30 分钟用量）；
+      // 额度状态异常、会话在等恢复、本月没读数时不画，照旧写文字提醒
+      const mr = !passed && has(m?.used) ? Math.max(0, 100 - m.used) : null;
+      const bar = mr == null || odd || wait > now ? null : { rest: mr, green: mr, cls: tier(mr), value: `${Math.round(mr)}%`, recent: 0, clipped: 0,
+        bars: [{ key: 'g', cls: 'q-rest', w: mr, end: true }], view: layer([{ key: 'g', cls: 'q-rest', w: mr, end: true }], 0, 0, 100) };
+      return { text: odd ? `额度状态 ${b.entitlement}` : `${month} · ${sess}`,
+               chip: odd ? '额度状态异常' : wait > now ? '会话额度等待恢复' : month,
+               low: odd || used || wait > now || !!b.error, wrap: true, bar,
+               until: [m?.resets_at && !passed ? `${when(m.resets_at)} 重置` : '', b.error ? '最近一次查询失败' : ''].filter(Boolean).join(' · ') };
+    };
+    const balance = sub || (!b && !pk) ? null : b?.kind === 'awsquick' ? awsCell(b) : {
       text: b?.unavailable || (b && b.total != null ? `余额 ${b.total.toFixed(2)} 元` : '无法查询余额'), low: !!b && b.available === false,
+      // yuan：按元算余额的号（不是 AWS 那种本月、会话百分比）；amount：拆出来的金额，账号卡片里「余额」靠左、数字连「元」靠右，各行小数点对齐
+      yuan: true, amount: !b?.unavailable && b?.total != null ? b.total.toFixed(2) : null,
       until: peak && pk.until ? `${peak.label}到 ${when(pk.until)}` : '' };
     const ts = Math.max(five?.ts || 0, week?.ts || 0, b?.ts || 0);
     if (balance) return { five: null, week: null, balance, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: false, weekOut: false };
@@ -291,7 +428,7 @@ export function useQuota({ current, readonly, fallback, accounts }) {
       const tip = `该账号已于 ${when(exp)} 到期，订阅已停止，不能使用`;
       const dead = { value: '已到期', cls: 'q-low', rest: 0, green: 0, bars: [], recent: 0, clipped: 0, reset: '', inText: '', inTip: tip,
                      capText: tip, auth: true, passed: false, isReset: false, expired: true, at: 0, view: layer([], 0, 0, 100) };
-      return { five: dead, week: { ...dead }, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: true, weekOut: false, fableOut: false };
+      return { five: dead, week: { ...dead }, peak, ts: ts ? ago(ts) : '', tsAt: ts, out: true, weekOut: false, fableOut: false, fableNone: false };
     }
     // 按界面上写的那个整数百分比判断，不按原始小数：别人的预定常把一个号吃到只剩 0.004% 这种零头，
     // 写出来是 0%，按小数判断却算还有余量，就留在能用的号里了。本周剩 1% 以内（写出来是 0% 或 1%）就算订完
@@ -299,12 +436,12 @@ export function useQuota({ current, readonly, fallback, accounts }) {
     const spent = (c, n) => !!c && !c.isReset && Math.round(c.rest) <= n;
     const weekOut = spent(wk, 1);
     return { five: f, week: wk, display: gptDisplay(name, f, wk, mine), peak, ts: ts ? ago(ts) : '', tsAt: ts,
-             out: spent(f, 0) || weekOut, weekOut, fableOut };
+             out: spent(f, 0) || weekOut, weekOut, fableOut, fableNone };
   }
   // fiveInWeekOf 是既有额度换算单位，历史暂定比例不能证明当前套餐倍率。
   // 号配置写了 display_scale 的（后端 /api/quota 的 displayScaleOf）按它展示（比如写 10 就按 10× 展示）；
   // 它的旧比例和计费配置不动。这是配置里写明的展示覆盖，不是从编号猜套餐；没写的号和旧后端照原公式。
-  // 这里只给选号卡片做展示副本，额度判断、排序、预定和其他界面仍拿原始的百分比。
+  // 这里只给选号卡片和输入框账号标签做展示副本，额度判断、排序、预定和其他界面仍拿原始的百分比。
   function gptDisplay(name, five, week, mine) {
     if (!quota.weekOnly.includes(name) || !accounts?.value?.some(a => a.name === name && a.gpt)) return null;
     const k = quota.fiveInWeekOf[name], cap = capOf(windowOf(name, 'seven_day'));
@@ -335,51 +472,100 @@ export function useQuota({ current, readonly, fallback, accounts }) {
   }
 
   // 本周的重置时间：当天的只写钟点，不是当天的带上月/日
+  // 钟点格式器只建一次：避免每次调用 toLocaleTimeString 带选项时重复构造 Intl 格式器
+  const HM = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
   function when(s) {
     const d = new Date(s * 1000), now = new Date();
-    const hm = d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    const hm = HM.format(d);
     return d.toDateString() === now.toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
   }
 
   // 账号表的基础排法（和自动挑号对齐）：服务器给了 route（server.route_rows 按推荐规则排好的键，要知道号上有哪些会话，前端算不了）
   // 就照它排，前后两组（自己的预定、付不起）照旧在这里分；API 号和旧后端照下面这套按血条排。
-  // 显示本周订完的号由 app.js 的 sortedAccounts 单独置后、按重置时间排，不走这套基础排法。
+  // 显示本周订完的号由下面的 sortedAccounts 在本类型内置后、按重置时间排，不走这套基础排法。
   // 自己有先用的预定、血条右边此刻画着蓝条的整组在前；此刻付不起的限量号（cant）整组在后；
   // 组里只看预测绿条：血条上 5 小时剩的（本周不够时已经砍短了）减掉一半红的（最近 30 分钟用掉的）。
   // 它超过 ROOMY 的都算足够充裕、不再比多少，其中本周最快重置的在前，然后是不够充裕的、它多的在前，没读数的最后；一样时保持账号表的顺序（sort 是稳定的）。返回能逐项比大小的数组
   // API 号（api 为真）不进服务器的自动挑号，只在账号表里照这套规矩排（它们也该一起往前排，至少排在用不了的号前面）：
   // 智谱这类订阅制的（余额那处存着 5 小时读数）照血条排，本周重置按它自己的 week_reset；
-  // DeepSeek、中转站这类按 token 付费、没有额度窗口的不会用满，算作充裕、排在充裕的号里最后（它没有到期作废的额度，先用快重置的订阅号）；
+  // DeepSeek、中转站这类按 token 付费、没有额度窗口的，在各自类型里保持登记顺序；
   // 平台说没钱了的（balance.low）算作用光
   const ROOMY = 50;
-  function rankKey(name, cant, api = false) {
-    const bal = quota.balances[name], q = quotaCells(name), f = q.five;
-    const blue = f ? f.bars.filter(b => b.key === 'ff' || b.key === 'wf').reduce((s, b) => s + b.w, 0) : 0;
+  function rankKey(name, cant, api = false, model = '', cell = null) {
+    const bal = quota.balances[name], q = cell || quotaCells(name), f = q.five;
+    if (q.agy) {
+      // 按已选模型所在池排；另一个池用完不影响这个池，也不把它的预定借过来。缺读数不当满额。
+      const p = q.agy.find(p => p.key === agyPoolOf(model));
+      const known = !!p?.five && !!p.week, rest = known ? Math.min(p.five.rest, p.week.rest) : 0;
+      // agyError 跟随最新快照；上次手动刷新的 errors 不代表后来自动查询仍失败。
+      const bad = !!q.agyError;
+      const front = !bad && rest > 0 && blueIn(p?.five, ['ff']) + blueIn(p?.week, ['wf']) > 0.05;
+      return [bad ? 3 : !known ? 2 : rest <= 0 ? 1 : 0, cant ? 1 : 0, front ? 0 : 1, -rest, -(p?.week?.rest || 0)];
+    }
+    const route = !api && quota.route[name];
+    // 后端把坏号、最近查询失败和无读数的号归到 3；不能再用蓝条把它提回前面。
+    const bad = (route && route[0] >= 3) || !!bal?.error;
+    const blue = bad ? 0 : blueIn(f, ['ff', 'wf']);
     const green = f ? f.rest - (f.recent || 0) / 2 : 0;
     let key;
-    if (f?.expired) key = [2, 0];   // 已到期的排最后（服务器 route_rows 不挑它，没有 route）
-    else if (!api && quota.route[name]) key = quota.route[name];
+    if (f?.expired) key = [2, 0];
+    else if (route) key = route;
     else if (!f) key = !api || (bal && 'five' in bal) ? [2, 0] : q.balance?.low ? [1, 0] : [0, Infinity];
     else if (green > ROOMY) {
-      // 已经过了的重置时刻（新的一周还没读到）按 7 天一轮往后推；不知道的排在充裕的里面最后
-      // 订阅在那之前就到期的按到期时刻排，已经到期的照旧（同 instance.week_end）
+      // 已经过了的重置时刻按下一周算；订阅更早到期的优先消耗，实际到期后由选号过滤掉。
       const now = Date.now() / 1000, exp = quota.expires[name];
       let at = (bal ? bal.week_reset : quota.accounts[name]?.seven_day?.resets_at) || Infinity;
       while (at <= now) at += 7 * 86400;
       if (exp > now && exp < at) at = exp;
       key = [0, at];
     } else key = [1, -green];
-    return [blue > 0.05 ? 0 : 1, cant ? 1 : 0, ...key];
+    return [bad ? 1 : 0, blue > 0.05 ? 0 : 1, cant ? 1 : 0, ...key];
+  }
+  // AWS 的各处选号共用原先折叠行内的规则，不再只有展开「全部」才排好。
+  function awsRankKey(name, cant, cell = null) {
+    const b = quota.balances[name], c = (cell || quotaCells(name)).balance, now = Date.now() / 1000;
+    const rest = u => u == null ? null : Math.max(0, 100 - u);
+    const month = b?.month && !(b.month.resets_at && b.month.resets_at <= now) ? rest(b.month.used) : null;
+    const sess = b?.session && !(b.session.resume_min > 0) ? rest(b.session.used) : null;
+    const known = [month, sess].filter(v => v != null);
+    return [cant ? 1 : 0, !c || c.low ? 1 : 0, known.length ? 0 : 1, -Math.min(...known, 100), -(month ?? 0)];
+  }
+  function sortedAccounts(rows, cant = () => false, model = '') {
+    const visible = rows.filter(a => !a.hidden && !accountExpired(a));
+    const keys = new Map(visible.map(a => {
+      const q = quotaCells(a.name), type = accountType(a), blocked = !!cant(a, hasBlue(a.name, model, q));
+      const rank = type === 'aws' ? awsRankKey(a.name, blocked, q) : rankKey(a.name, blocked, !!a.api, model, q);
+      return [a.name, [ACCOUNT_TYPES.indexOf(type), ...(q.weekOut ? [1, q.week?.at || Infinity] : [0, ...rank])]];
+    }));
+    return visible.sort((a, b) => byRank(keys.get(a.name), keys.get(b.name)));
   }
   const byRank = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; return 0; };
 
   // 半价要有公共绿条才有意义：已订完或绿条不足 1% 就不挂标签，自己的蓝条不算；没读数时不当成已经用完。
+  // 反重力号拆开的那一颗（「号#池」）按自己那个池的折扣和格子看：有 5 小时看 5 小时，没有看本周
   function promoTag(name) {
     const tag = accountPromoTag(name);
-    if (!tag || promoFactor(name, Date.now() / 1000) !== 0.5) return tag;
-    const q = quotaCells(name);
-    return q.weekOut || (q.five && q.five.green < 1) ? null : tag;
+    if (!tag || promoFactor(promoKey(name), Date.now() / 1000) !== 0.5) return tag;
+    const [acc, pool] = name.split('#'), q = quotaCells(acc), g = pool && q.agy?.find(x => x.key === pool);
+    const c = pool ? g?.five || g?.week : q.five;
+    return q.weekOut || (c && c.green < 1) ? null : tag;
   }
 
-  return { quota, loadQuota, refreshQuota, acctName, acctChip, quotaCells, hasBlue, promoTag, rankKey, byRank };
+  // 热会话名额（服务器 accounts/hot_slots.py 的 quota_extra）：限额的号底下一行「热名额：公共 x/5 · 我的 y/1」，自己再开一个会被拦时标红；
+  // 点开列出占着名额的会话和还热多久（自己的；查看器账号看到全部，后面写是谁的）。分钟数每分钟随额度一起取一次时重算
+  const hotOpen = reactive(new Set());
+  function hotLine(name) {
+    const h = quota.hot[name];
+    if (!h) return null;
+    const now = Date.now() / 1000;
+    const rows = (h.sessions || []).map(s => ({ ...s,
+      left: s.running ? '正在回复' : s.until ? `还热 ${Math.max(1, Math.ceil((s.until - now) / 60))} 分钟` : '' }));
+    // 管理员合用的另加名额（服务器 admin、adminUsed，只给管理员）：多写一段「管理员 x/y」
+    const adm = h.admin ? ` · 管理员 ${h.adminUsed}/${h.admin}` : '';
+    return { text: `热名额：公共 ${h.publicUsed}/${h.public}${adm} · 我的 ${h.ownUsed}/${h.own}`, full: !!h.full, rows, open: hotOpen.has(name) };
+  }
+  const toggleHot = name => { hotOpen.has(name) ? hotOpen.delete(name) : hotOpen.add(name); };
+
+  return { quota, loadQuota, refreshQuota, acctName, acctChip, quotaCells, hasBlue, promoTag, rankKey, byRank, hotLine, toggleHot,
+           accountExpired, accountType, sortedAccounts, awsRankKey };
 }

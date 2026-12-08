@@ -1,0 +1,54 @@
+/* 自助加号的窗口（js/selfadd.js）：外框、进度、结果框沿用设备页（09-remote-devices.css、10-convo-personas.css 里的 dev-*），这里只补它自己的几样 */
+.sa-body { gap: 12px; }
+/* 主按钮：48-widgets-material.css 把 dev-add 改成了浅底药丸，10-convo-personas.css 里的白字还留着，叠在一起几乎看不见；这里用复制按钮那种深绿字 */
+.selfadd .dev-add { color: var(--me-strong); }
+.sa-reg { margin: 0; font-size: 13px; color: var(--muted); }
+.sa-reg a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.sa-rows { display: flex; flex-direction: column; font-size: 13px; }
+.sa-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sa-row span:first-child { color: var(--muted); flex: none; }
+.sa-row > :last-child { text-align: right; }
+/* 注意事项：等待色（和 dev-result.wait 同一种黄）的浅底，最要紧的一句加粗上色 */
+.sa-warn { padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.6;
+  border: 1px solid color-mix(in srgb, var(--wait) 40%, transparent); background: color-mix(in srgb, var(--wait) 9%, transparent); }
+.sa-warn > b, .sa-warn li b { color: var(--wait); }
+.sa-warn ul { margin: 4px 0 0; padding-left: 1.2em; }
+.sa-warn-line { font-size: 12px; color: var(--wait); }
+.sa-mine-box { display: flex; flex-direction: column; gap: 6px; }
+.sa-mine { display: flex; flex-direction: column; gap: 6px; }
+.sa-acct { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.sa-acct-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sa-acct-main small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-acct button { flex: none; }
+.sa-paste { display: flex; flex-direction: column; gap: 8px; }
+.sa-open { display: flex; flex-wrap: wrap; gap: 8px; }
+.sa-form { display: flex; gap: 8px; }
+.sa-form input { flex: 1; min-width: 0; padding: 7px 10px; font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--code); color: var(--text); }
+.sa-form button { flex: none; }
+.sa-empty { padding: 0; }
+/* 原生号：一行两层（名字邮箱 / 状态），按钮靠右成组，窄屏整组换到下一行 */
+.sa-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.sa-state { font-size: 12px; margin: 0; }
+.sa-acct-main .sa-state { white-space: normal; }
+.sa-state.ok { color: var(--ok); }
+.sa-state.wait { color: var(--wait); }
+.sa-state.bad { color: var(--err); }
+/* 待授权的号：主题色浅底，比列表显眼，「继续登录」是主按钮 */
+.sa-pending { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.sa-pending > b { color: var(--accent); }
+.sa-pending > p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.sa-pending .sa-acct { background: var(--panel); }
+/* 新登记：放最后，和上面的号隔一道线 */
+.sa-new { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sa-new p { margin: 0; font-size: 12.5px; color: var(--muted); }
+.sa-new button { flex: none; }
+/* 登录页上写清这次是哪个号 */
+.sa-target { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sa-target span, .sa-target small { color: var(--muted); }
+.sa-target b { font-size: 15px; }
+.sa-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.side-owned .side-plans-head .side-devs-add { margin-left: 4px; }
+@media (max-width: 520px) { .sa-form { flex-direction: column; } .sa-new { flex-direction: column; align-items: stretch; } .sa-acts { margin-left: 0; }
+  .sa-acct-main { flex-basis: 100%; } }

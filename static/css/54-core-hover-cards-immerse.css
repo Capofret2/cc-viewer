@@ -21,10 +21,15 @@
    淡掉的点不到（子元素也不接，顶上那排的按钮自己写了 pointer-events: auto）。
    回到顶部 / 底部在手机上是实心的页面底色圆底（电脑上照旧半透明，见 .to-jump 那段） */
 @media (max-width: 760px) { .to-jump { background: var(--bg); } }
-.log > form.composer { transition: padding-bottom 0.18s ease, opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.log > form.composer { transition: padding-bottom 0.18s ease, opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), z-index 0s linear 0.25s; }
 .log > p.composer-off, .tools-slot, .tools-fade, .logwrap::before, .mm { transition: opacity 0.22s ease; }
 .log > p.composer-off { transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }   /* 跟着标签页栏降下去（html.tab-tuck） */
 .tools-slot > .bar-tools { transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* 卡片收起时层级晚 0.25 秒再降回去（小标签卡片的收起动画最长 0.24 秒，39 册 .bar-tools .dd-panel）：以前鼠标一移开、一点掉，
+   这一排（39 册 :hover、.dd.on 时抬到 9）和输入框（46 册「＋」菜单开着时抬到 31）马上掉回原来的层级，还在淡出的卡片
+   会先掉到输入框、标签页栏后面再收起。抬高时不等：带 :hover、.on 的两条把延迟清零 */
+.tools-slot { transition: opacity 0.22s ease, z-index 0s linear 0.25s; }
+.tools-slot:is(:hover, :focus-within, :has(.dd.on)), .log > form.composer:has(.plus-dd.on) { transition-delay: 0s; }
 .tabbar { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), background-color 0.4s linear, opacity 0.22s ease; }
 .bar-head { transition: left 0.26s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.22s ease; }
 /* 收起时正文连位置也让出来（不然淡掉以后上下还空着界面那么高）：顶上给圆按钮留的 64px 收成和底下一样的 16px，
@@ -64,12 +69,14 @@ html.bar-over.log-away-top .immerse-btn { box-shadow: inset 0 0 0 var(--hair-w) 
 }
 
 /* 上下文、花费各一颗小标签（原来花费在上下文那颗的卡片里切换）。底下那排放不下时 app.js 的 fitTools 按先后让地方：
-   先把 Remotes 缩成图标加台数（fit-dev），还不够再把花费并回上下文那颗（fit-merge：花费那颗藏起来，上下文的卡片带回切换），再挤才轮到权限、模型截省略号。
+   先把 Remotes 缩成图标加台数（fit-dev），还不够再不写模型后面的思考强度（fit-effort），再挤先截模型名（最窄留到「Opu…」，权限不截）；
+   花费并回上下文那颗（fit-merge：花费那颗藏起来，上下文的卡片带回切换）排在模型截到最窄之后，窄屏与宽屏顺序一致。
    图标是 Lucide 的 monitor（ISC 许可）；花费那颗的数字和别的小标签一个颜色，不用花费平时的主题色 */
 .bar-tools .work-short { display: none; align-items: center; gap: 4px; }
 .bar-tools .work-short svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .bar-tools.fit-dev .work-full { display: none; }
 .bar-tools.fit-dev .work-short { display: inline-flex; }
+.bar-tools.fit-effort .effort-part { display: none; }
 .bar-tools.fit-merge .spend-dd { display: none; }
 .bar-tools .spend-chip .pts { color: inherit; margin-right: 0; }
 

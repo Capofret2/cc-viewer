@@ -17,9 +17,9 @@ from convo import personas, naming
 from family import subsessions, groupchat
 from tools import workflows
 from ledger import users, reserve, platform_costs
-from core.instance import web_account, DATA, GPT, GPT_MODELS, API, RELAY, account_family, api_models, model_family, DEFAULT_MODE, DEFAULT_EFFORT, DEFAULT_MODEL
+from core.instance import web_account, DATA, GPT, GPT_MODELS, API, RELAY, account_family, api_models, model_family, DEFAULT_MODE, DEFAULT_EFFORT, DEFAULT_MODEL, relay_model
 from datetime import datetime
-from core.files import _cwd_found, private_call, read_cwd, settings_effort, side_touched, tab_id, tab_path
+from core.files import _cwd_found, default_model, resolve_model, supported_model, concrete_model, private_call, read_cwd, settings_effort, side_touched, tab_id, tab_path
 from core.runtime import EFFORTS, GPT_AUTO_MODE, config, hooks
 
 
@@ -44,21 +44,22 @@ def launch_effort(chosen: str | None, account: str, env, model: str | None) -> s
     return None if settings_level(s, launch_model(account, env, model) or s.get("model")) else DEFAULT_EFFORT
 
 
-def launch_model(account: str, env, model: str | None) -> str | None:
-    """这个号上会话实际用哪个模型：拉起 CLI 照它带 --model（新建、续接都是），快照的 runModel 也是它，前端照着显示、不自己推。
-    选的模型这个号能用（run_model）就是它；没选或用不了，就是这个号的默认模型：GPT 号是 GPT_MODELS 的第一个（同启动脚本的 ANTHROPIC_MODEL），
-    API 号是 api_models 的第一个，Claude 号是 CLI 读的那份 Claude Code 设置（独立环境是那个环境自己的，见 settings_effort）里写的，
-    设置里也没写才用实例的默认模型（DEFAULT_MODEL）。默认模型不是用户的选择，不记到标签页上。
-    一定要明确带上：不带 --model 续接时，CLI 照会话记录里最近一条模型记录（type 为 model 的 attachment）恢复上次的模型、不看设置，
-    从 GPT 号、智谱号换到 Claude 号后照旧请求 gpt-6-astra、glm-5.3[1m]，一发话就报模型不存在。"""
-    if picked := run_model(account, model):
-        return picked
-    if account in GPT:
-        return GPT_MODELS[0]
-    if account in API:
-        return api_models(account)[0]
-    return settings_effort(account, env).get("model") or DEFAULT_MODEL or None
+def launch_model(account: str, env, model: str | None) -> str:
+    """兼容旧调用名；初始化与换号的实际模型只由 core.files.resolve_model 决定。"""
+    return resolve_model(account, model, env)
 
+
+def tab_model(tab) -> str:
+    """当前执行身份优先，旧存档中不兼容的偏好不能覆盖正在运行的模型。
+    未运行时用会话选择；老会话还没存选择时先认已有记录，最后才初始化默认。
+    """
+    d = getattr(tab, 'driver', None)
+    if d and getattr(d, 'alive', False) and getattr(d, 'entry_account', d.account) == tab.account and d.model:
+        return concrete_model(d.model)
+    observed = (getattr(tab.session, 'info', None) or {}).get('model')
+    if observed and observed.startswith('<'):   # CLI 合成提示不是执行过的模型
+        observed = None
+    return resolve_model(tab.account, tab.model, isolation.for_sid(tab.sid), observed=observed)
 
 # API 号（DeepSeek）照 GPT 号的做法：auto 要拿 Claude 模型审核，这家的号上同样按 dontAsk 跑；模型分成三家，号只能用自家的
 
@@ -69,12 +70,8 @@ def run_mode(account: str | None, mode: str) -> str:
 
 
 def run_model(account: str | None, model: str | None) -> str | None:
-    """这个号上 CLI 实际传哪个 --model：选的模型和号是同一家才传，不是就按这个号的默认（None）。"""
-    if account in RELAY:   # 中转站一个号接好几家的模型，看号的配置里接了哪几个，不按模型名分家
-        # 没接的同样按这个号的默认（launch_model）：以前这里报错，从别的号换过来时前端显示着默认模型、发话却被拦
-        return model if model in api_models(account) else None
-    return model if model and model_family(model) == account_family(account) else None
-
+    """兼容旧调用名，只核对能否执行；要实际模型必须用 launch_model/tab_model。"""
+    return supported_model(account, model)
 
 def stamp(ts) -> float | None:
     """记录里的时间（ISO 字符串）换成秒数，好和 time.time() 比先后；没有或认不出是 None。"""
@@ -108,6 +105,8 @@ class Tab:
         # 推送编号：publish 每真推一次加一，推送和快照（brief）里都带着（v）。心跳里给最新的编号，前端收到的比它旧就是漏了，
         # 自己补拉（对账）；整段拉取的回复比已经收到的推送旧，前端就不拿它覆盖（见 README「推送和增量」）
         self.push_n = 0
+        from convo.live import LiveState
+        self.live = LiveState()
         self.driver: runtime.Driver | None = None   # 网页驱动这个会话的 SDK 任务，没人在网页里说话就是 None
         # 网页对话的权限模式：用户选过就用记下的，没选过用默认（终端里的模式在 session.info 里，互不相干）
         self.mode = modes.get(self.id, DEFAULT_MODE)
@@ -159,6 +158,7 @@ class Tab:
 
     def chat_state(self):
         """网页对话那一侧的状态，brief 和 state 都从这里取，不用各写一遍。"""
+        from convo import timers
         d, p = self.driver, self.prep
         return {"running": bool(d and d.running) or bool(p), "chatError": d.error if d else "",
                 # 一轮的结果消息收到过几条：打断后 CLI 马上开新的一轮（排着的插话），前端靠它变了撤掉「已请求打断」
@@ -173,6 +173,7 @@ class Tab:
                 "bg": d.background() if d else [],     # 这一轮结束后还挂着的后台任务（结束时 Claude 会自己接着说）
                 # Claude 约好什么时候自己接着干（ScheduleWakeup、定时任务，time.time）：在那之前 CLI 不会被空闲回收
                 "wake": d.next_wake() if d and d.alive and not d.turn else None,
+                "timer": timers.view(self.sid),  # 查看器计时，不依赖 CLI 活着，也不随分身继承
                 "autoGo": auto_go_state(self),         # 额度恢复后自动继续：开没开、是不是因为额度停着、打算几点发
                 "webMode": self.mode, "webModel": d.model if d else None, "account": self.account,
                 # 下次发话会换成的号（next_pick），前端输入框上显示它、选号表里勾着它；旧前端不认这个键，照旧显示 account
@@ -180,7 +181,7 @@ class Tab:
                 # 这个号上实际按哪个权限模式跑（GPT 号上选的 auto 按 dontAsk 跑，见 run_mode），和 webMode 一样就是没换
                 "runMode": run_mode(self.account, self.mode),
                 # 这个号上实际用哪个模型（launch_model：选的这个号能用就是它，不然是号的默认）：前端照它显示，不自己推
-                "runModel": launch_model(self.account, isolation.for_sid(self.sid), self.model),
+                "runModel": tab_model(self),
                 # 定下的强度还没有请求用上过：CLI 还没按它跑（Claude 正在回复时换的，/effort 排到这一轮结束才执行；
                 # 没连着的，要等下次发话才起），或者最近一条回复记的实际强度还是别的档。面板上灰着，说明什么时候生效
                 "effort": self.effort,
@@ -192,7 +193,8 @@ class Tab:
         s, env = self.session, isolation.for_sid(self.sid)
         accs = self.call_accounts()   # 底层号：below 的 covered/free 和 prediction 都用它
         out = {"id": self.id, "path": str(s.path), "cwd": self.cwd(), "gen": s.gen, "total": len(s.items), "v": self.push_n,
-               **s.info, **self.chat_state(), "modes": runtime.MODES, "ctx": self.ctx(), "tags": tags.get(self.id, []),
+               "metaStamp": {"epoch": self.live.epoch, "revision": time.monotonic_ns() // 1000},
+               **s.info, **self.chat_state(), "live": self.live.read(self), "modes": runtime.MODES, "ctx": self.ctx(), "tags": tags.get(self.id, []),
                "staged": staged.get(self.id, []),
                "environment": "private" if env else "shared",
                # 独立环境里 CLI 没选过强度时按那个环境自己的设置跑，不是号的（见 settings_effort）；共用环境的前端照旧用 /api/config 里号的
@@ -201,8 +203,12 @@ class Tab:
                "persona": (card := personas.of_session(self.sid)) and card["name"],
                # 跑过自动审稿 review.py 的工作区（session.py 认出来的，最近的在最后）。总是带上这个键：前端靠它知道后端有审稿看板
                "reviewWs": s.info.get("reviewWs") or [],
-               # 能不能插话分身（handoff）：前端只在后端给了这个键、为真时才在 Claude 干活时出那个按钮，旧后端没有这个接口
-               "handoff": not env and runtime.sub_loop is not None and not subsessions.broken,
+               # 能不能插话分身（handoff）：前端只在后端给了这个键、为真时才在 Claude 干活时出那个按钮，旧后端没有这个接口。
+               # Amazon Quick 的号不能分身（family.routes.child_check），不出按钮
+               "handoff": not env and runtime.sub_loop is not None and not subsessions.broken and account_family(self.account) != "awsquick",
+               # aws 会话等用户确认的整段重写（chat.Driver.rewrite_ask）：网页弹确认框（chat.js 的 rewriteAsk 那个 watch），旧前端不认就当没有。
+               # 会话归属的用户关了「整段重写前先确认」的（标了 auto）不给，由 convo.routes.rewrite_tick 替他确认；替他确认没成的清掉 auto、带上 autoFail，照旧弹框
+               "rewriteAsk": a if (a := getattr(self.driver, "rewrite_ask", None)) and not a.get("auto") else None,
                # 能不能强制打断（interrupt 的 force）：前端见到这个键才把按钮变成「强制中断」，旧后端没有，再按只是再打断一次
                "forceStop": True,
                # 群聊会话（groupchat.py）：开放名单上的账号才有这个键（on 开没开、me 这个会话几号、v 版本、top 是不是顶层），前端照它出开关、取群里的气泡
@@ -316,7 +322,7 @@ class Tab:
                 (self.prep or {}).get("kind"), (self.prep or {}).get("step"),   # 查看器在核对额度 / 在交话
                 (self.rejected or {}).get("n"),   # 有话被退回
                 (self.switched or {}).get("n"),   # 自动切了号
-                (d.ctx or {}).get("total") if d else None, self.account, self.next_account, self.effort,
+                (d.ctx or {}).get("total") if d else None, self.account, self.next_account, self.effort, self.model,
                 # 请求大小按上限的二十分之一分档：跨过一档才推，不然每过一批数据都要推一次
                 (lambda r: r and int(r["bytes"] * 20 / r["limit"]))(c["reqSize"]),
                 tuple(x["id"] for x in staged.get(self.id, [])),   # 待发的话变了也推给其他设备
@@ -355,9 +361,9 @@ class Tab:
         if not cwd or not tab_path(self, cwd).is_dir():
             raise HTTPException(400, f"找不到该会话的工作目录：{cwd or '会话记录中未记载'}")
         env = isolation.for_sid(self.sid)
-        self.sync_model()   # 解析好的记录里还有没跟上的 /model（没人看着的会话后台循环不跟），先跟上再定 --model
+        self.sync_model()   # 跟上记录并保存实际模型；默认偏好只初始化一次
         self.driver = new_driver(path.stem, cwd, resume=True, account=self.account, mode=run_mode(self.account, self.mode),
-                                 model=launch_model(self.account, env, self.model),
+                                 model=tab_model(self),
                                  effort=launch_effort(self.effort, self.account, env, self.model))
         self.driver.wakes_from = path   # 续接时从这份记录接回约好的叫醒（chat.Driver.restore_wakes）
         if carried := getattr(self, "carried_wakes", None):   # 切号时从旧驱动带过来的（drop_driver(keep_wakes=True)）
@@ -443,6 +449,7 @@ class Tab:
                 continue
             new = {"model": name, "t": t}
         if new == rec:
+            self.ensure_model()
             return
         if d and d.alive:   # 连着的 CLI 已经换过去了：照实记到驱动上（chat.Driver.model_to），它自己续接、预测拦截都按它
             d.model_to(launch_model(d.account, isolation.for_sid(self.sid), new["model"]))
@@ -454,6 +461,18 @@ class Tab:
                 print(f"会话 {s.path.stem} 模型保存失败：{e}", flush=True)
 
         remember_model(self, new).add_done_callback(done)
+
+    def ensure_model(self):
+        """老会话第一次解析后补齐实际选择；已有会话不再跟着默认偏好变化。"""
+        model = tab_model(self)
+        rec = chosen_models.get(self.id) or {}
+        if rec.get('model') == model and rec.get('account') == self.account:
+            self.model = model
+            return
+        if config.readonly:
+            self.model = model
+            return
+        remember_model(self, {'model': model, 't': time.time()})
 
     async def live_driver(self) -> runtime.Driver:
         """拿一个确实能对话的驱动：等它连上并探活，进程已经没了就换一个新的重来。"""
@@ -531,13 +550,15 @@ try:
 except (OSError, ValueError):
     efforts = {}
 
-# 标签编号（tab.id，同上面两张表）→ 这个会话最后一次换到的模型 {model 哪个（None 是换回号的默认）, t 什么时候换的}（见 Tab.sync_model）。
-# 和思考强度一样是用户的选择，存下来，释放、重启后照原样恢复；没换过模型的会话不在里面，照旧按号的默认模型（launch_model）
+# 标签编号 → 明确的会话选择 {account, model, t}。账号与模型同一文件恢复，不保留另一家隐藏的模型偏好。
+# 老数据没有 account 或模型为空时，首次解析结合运行事实与记录初始化一次；以后默认配置变化不影响它。
 MODELS_FILE = DATA / "session_models.json"
 try:
     chosen_models: dict[str, dict] = json.loads(MODELS_FILE.read_text())
 except (OSError, ValueError):
     chosen_models = {}
+# 新格式把账号和模型作为一个选择持久化，崩溃时不拼接两个文件的不同代次。
+accounts.update({tid: r['account'] for tid, r in chosen_models.items() if r.get('account')})
 
 # 全局设置：所有设备共用一份（网页设置里的「全局设置」那组），改了推给所有打开着的页面。
 # defaultAccount：新会话、以及没选过号的会话用哪个号——某个别名，或 auto（额度最宽裕的）；没设就用启动参数 --account
@@ -720,9 +741,11 @@ def sub_interim(sid: str) -> str:
 
 def remember_account(tab: Tab, account: str):
     private_call(isolation.check_account, isolation.for_sid(tab.sid), account)
+    model = resolve_model(account, tab_model(tab), isolation.for_sid(tab.sid))
     tab.account = accounts[tab.id] = account
+    fut = remember_model(tab, {'model': model, 't': time.time()})
     diskq.rewrite(ACCOUNTS_FILE, json.dumps(accounts))
-
+    return fut
 
 async def saved(fut, what: str):
     """等写盘线程把用户的选择写进文件（diskq.rewrite_wait）：存不下来要说出来，否则释放或重启后会悄悄变回去；
@@ -750,12 +773,18 @@ def remember_effort(tab: Tab, rec: dict | None):
 
 
 def remember_model(tab: Tab, rec: dict):
-    """rec 是 {model 哪个（None 是换回号的默认）, t 什么时候换的}（见 Tab.sync_model）。内存里当场改好；返回写盘的 Future，
-    异步的地方交给 saved 等它，存不下来就报出来，不然续接时会悄悄退回号的默认模型。"""
-    tab.model = rec["model"]
+    """保存明确的会话选择，不保存等待换回另一家后恢复的隐藏偏好。"""
+    rec = {**rec, 'model': resolve_model(tab.account, rec['model'], isolation.for_sid(tab.sid)), 'account': tab.account}
+    tab.model = rec['model']
     chosen_models[tab.id] = rec
-    return diskq.rewrite_wait(MODELS_FILE, json.dumps(chosen_models))
-
+    fut = diskq.rewrite_wait(MODELS_FILE, json.dumps(chosen_models))
+    def done(f):
+        if e := f.exception():
+            if tab.driver:
+                tab.driver.error = f'模型保存失败：{e}'
+            print(f'会话 {tab.sid} 模型保存失败：{e}', flush=True)
+    fut.add_done_callback(done)
+    return fut
 
 def _add_sp(a, b):
     return b if a is None else users.add_spending(a, b)

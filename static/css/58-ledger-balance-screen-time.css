@@ -3,4 +3,9 @@
 .board-fade-enter-active, .board-fade-leave-active { transition: opacity 0.15s ease; }
 .board-fade-enter-from, .board-fade-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .board-fade-enter-active, .board-fade-leave-active { transition: none; } }
+/* 名字和「透支停用」角标排成一行：每行的 .label 是纵向的弹性盒，角标直接放进去会自成一项、被横向拉满成整行长框。
+   包一层横排的，角标只包住字；名字太长先省略，手机上放不下就把角标折到下一行（同用户管理的 .adm-name） */
+.board-name { display: flex; flex-wrap: wrap; align-items: center; row-gap: 2px; min-width: 0; }
+.board-name > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-name > .paid-mark { flex: none; }
 

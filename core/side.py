@@ -20,9 +20,9 @@ from core.instance import base_account, DATA
 from ledger.users import Who
 from core.files import children, mtime_size, project_roots, read_cwd, side_touched, tab_id
 from core.push import WatchRound, WatchState, send, watch_step
-from core.quota import cooling_until, estimate_tables, lane_of, lane_out, room_for
+from core.quota import cooling_until, estimate_tables, lane_gone, lane_of, lane_out, room_for
 from core.runtime import HERE, PROBE_PROJECT, config
-from core.tabs import Tab, accounts, limit_stop, spend_fields, spend_raw, spend_view, sub_interim, tabs, tags, tid_sid, titles
+from core.tabs import Tab, accounts, chosen_models, tab_model, launch_model, limit_stop, spend_fields, spend_raw, spend_view, sub_interim, tabs, tags, tid_sid, titles
 
 
 # 侧边栏随推送下发（见 side_feed_tick）：前端带 side=1 连推送，状态点（连同冷热）、「分身药丸要重取」「侧边栏列表要重取」
@@ -70,7 +70,7 @@ def family_of(sid: str) -> list[str]:
         if s in out:
             continue
         out.append(s)
-        todo += [k for k, _ in subsessions.children_of(s)]
+        todo += subsessions.child_ids(s)
     return out
 
 
@@ -102,8 +102,10 @@ def heat_last(path: Path, pre: tuple | None = None) -> dict | None:
     ed = ctxedit.edit_after(Path(path).stem, end)
     if ed:
         ed["base"] = base
+    # 之后保温、摘要的分叉碰过缓存（reserve.last_touch）：不在文件里，照旧每次现查
+    touch = reserve.last_touch(Path(path).stem, end)
     return {"end": end, "use": c.get("use") or {}, "model": c.get("model") or "", "account": was and base_account(was),
-            **({"compact": list(cp)} if cp else {}), **({"edit": ed} if ed else {})}
+            **({"compact": list(cp)} if cp else {}), **({"edit": ed} if ed else {}), **({"touch": touch} if touch else {})}
 
 
 def warm_heat(items):
@@ -124,16 +126,19 @@ def warm_heat(items):
 calls.REST_HOOKS.append(warm_heat)
 
 
-def heat_short(payer: str | None, account: str, model: str | None, path: Path, now: float, memo: dict | None = None) -> str:
+def heat_short(payer: str | None, account: str, model: str | None, path: Path, now: float, memo: dict | None = None, last=None) -> str:
     """号够不够接着说一句「收到」（预测拦截那一套：此刻能用的，和下一次请求按缓存命中估的花费比）。
     不够返回说明（接着用得换号，换号就是整段重写），够、不知道额度（没查到过读数的号不拦，这里也不算冷）是空字符串。
     memo 是 heat_scan 一趟里共用的「号 → 调用表」（estimate_tables），见那里"""
     if account in runtime.BANNED:
         return f"号 {account} 已经不能用了，接着用得换号"
-    if cooling_until(account) > now:
+    if cooling_until(account, now) > now:
         return f"号 {account} 刚被上游报了额度用完，接着用得换号"
     if lane_out(account, model, now)[0]:   # 只是这个模型单独的那份用完了：用别的模型的会话不受影响
-        return f"号 {account} 的 {lane_of(model).title()} 本周额度用完了，接着用这个模型得换号"
+        lane = lane_of(model)
+        if lane_gone(account, lane):   # 这个号根本没有这个模型的额度（Pro 号和 Fable）
+            return f"号 {account} 没有 {lane.title()} 的额度，接着用这个模型得换号"
+        return f"号 {account} 的 {lane.title()} 本周额度用完了，接着用这个模型得换号"
     tables = None
     if memo is not None:   # estimate_tables 按 base_account 读、只看号和时刻：同一趟里同一个号读一次就够
         key = base_account(account)
@@ -143,31 +148,65 @@ def heat_short(payer: str | None, account: str, model: str | None, path: Path, n
     sp, _ = room_for(payer, account, now, tables=tables)
     if sp is None:
         return ""
-    cost, _ = reserve.next_cost(path, account, model, heat.SAY_TOKENS * reserve.BYTES_PER_TOKEN)
+    cost, _ = reserve.next_cost(path, account, model, heat.SAY_TOKENS * reserve.BYTES_PER_TOKEN, last=last)
     if cost <= sp["total"]:
         return ""
     return f"号 {account} 的{'本周' if sp['weekBound'] else ' 5 小时'}额度不够了，接着用得换号"
 
 
 def heat_of(path: Path, account: str | None, payer: str | None, now: float | None = None,
-            table: dict | None = None, model: str | None = None, pre: tuple | None = None, memo: dict | None = None) -> dict:
+            table: dict | None = None, model: str | None = None, pre: tuple | None = None, memo: dict | None = None, live=None) -> dict:
     """现在给这个会话说一句「收到」要花多少、冷还是热（heat.judge），在线程里调。account、model 是它现在选的号和模型（不知道是 None），
     payer 是会话归属的用户（号够不够按他能用的算，和发话时的拦截是同一个数；None 是不问）。缓存接得上才问号够不够（已经冷了就不用问）。
     pre 见 heat_last，memo 见 heat_scan"""
     now = time.time() if now is None else now
     last = heat_last(path, pre)
+    # 运行中的新调用先于记录落盘，使用驱动已收到的用量证据，不能一直按切换前那次判冷。
+    fresh = (getattr(live, 'last_use', None) or {}).get(None) if live and getattr(live, 'alive', False) else None
+    # 压缩/隐藏若晚于流式证据，保留文件侧事实，不能用旧请求把它抹掉。
+    cp, ed = (last or {}).get('compact'), (last or {}).get('edit') or {}
+    newer_than = max((last or {}).get('end', 0), cp[0] if cp else 0, ed.get('t', 0))
+    live_last = None
+    if fresh and fresh.get('end', 0) > newer_than and not ed.get('pending'):
+        last = live_last = {**fresh, 'use': dict(fresh['use']), 'account': base_account(live.account)}
+    if account:
+        selected = model or (chosen_models.get(tab_id(path)) or {}).get('model')
+        model = reserve.model_for(account, selected, (last or {}).get('model'), (last or {}).get('account'))
     acc = account and base_account(account)
     short = ""
     if last and payer and (on := acc or last["account"]) \
             and not reserve.cache_miss(last["end"], last["model"], last["account"], acc, model, now):
-        short = heat_short(payer, on, model, path, now, memo)
+        short = heat_short(payer, on, model, path, now, memo, last=live_last)
     return heat.judge(last, acc, now, short, table, model)
 
 
-def tab_heat(tab) -> dict:
-    """一个开着的标签页的冷热：按它现在选的号和模型（和发话时预测拦截看的是同一个号、同一个模型），会话归属的用户付钱。"""
-    return heat_of(tab.session.path, tab.account, users.owner_of(tab.sid), model=tab.model)
+def heat_choice(tab):
+    """快照的选择代次含最新调用编号；换模型、换号、新调用都会令旧结果失效。"""
+    d = getattr(tab, 'driver', None)
+    last = (getattr(d, 'last_use', None) or {}).get(None) or {}
+    return [tab.account, tab_model(tab), (chosen_models.get(tab.id) or {}).get('t'), last.get('mid')]
 
+
+def tab_heat(tab) -> dict:
+    """列表、输入框、传话共用执行身份；计算期间换了选择就重取，不返回旧身份的结果。"""
+    for _ in range(2):
+        key = heat_choice(tab)
+        h = heat_of(tab.session.path, key[0], users.owner_of(tab.sid), model=key[1], live=getattr(tab, 'driver', None))
+        if key == heat_choice(tab):
+            return {**h, 'selection': key, 'checkedAt': time.time()}
+    raise ValueError('会话模型正在切换，缓存状态待确认')
+
+
+def cached_heat(sid, now=None, opened=None):
+    """后台计算不是事实本身；只复用同一选择、同一调用且未过期的结果。"""
+    now = time.time() if now is None else now
+    h = heat_now.get(sid)
+    if not h or now - h.get('checkedAt', 0) > heat.STALE:
+        return None
+    tab = opened.get(sid) if opened is not None else next((t for t in list(tabs.values()) if t.sid == sid), None)
+    if tab and h.get('selection') != heat_choice(tab):
+        return None
+    return heat.aged(h, now)
 
 HEAT_GAP = 30   # 后台每隔这么多秒把最近一小时动过的会话的冷热算一遍（heat_tick）
 heat_now: dict[str, dict] = {}   # 会话编号 → heat_of 的结果加 account：侧边栏、状态点那一问直接拿，不在请求里算号够不够
@@ -185,20 +224,27 @@ def heat_scan() -> dict[str, dict]:
     table = rates.load(price=True)
     roots = list(project_roots())
     snap = calls.snapshot(roots)
-    chosen = {t.sid: (t.account, t.model) for t in list(tabs.values())}
+    opened = {t.sid: t for t in list(tabs.values())}
     out: dict[str, dict] = {}
     memo: dict = {}
+    # 被保温、摘要分叉续着缓存的会话，记录文件很久没动，缓存却还热着：也要算（不然一过一小时就从这里掉出去，侧边栏、热会话名额都当它冷了）
+    touched = reserve.touched_since(now - heat.RECENT - HEAT_GAP)
     for root in roots:
         base = str(root).rstrip("/") + "/"
         for sid, rel in (snap.mains.get(str(root)) or {}).items():
             st = snap.stats.get(base + rel)
-            if not st or st[1] < now - heat.RECENT - HEAT_GAP or workflows.is_run(sid) or isolation.for_sid(sid) or users.is_archived(sid):
+            if not st or (st[1] < now - heat.RECENT - HEAT_GAP and sid not in touched) \
+                    or workflows.is_run(sid) or isolation.for_sid(sid) or users.is_archived(sid):
                 continue   # 最后一次调用结束不会晚于文件最后修改的时候
             path = root / rel
-            account, model = chosen.get(sid) or (accounts.get(tab_id(path)), None)
             try:
-                out[sid] = {**heat_of(path, account, users.owner_of(sid), now, table, model, memo=memo),
-                            "account": account and base_account(account)}
+                tab = opened.get(sid)
+                key = heat_choice(tab) if tab else None
+                account, model = key[:2] if key else (accounts.get(tab_id(path)), (chosen_models.get(tab_id(path)) or {}).get('model'))
+                h = heat_of(path, account, users.owner_of(sid), now, table, model, memo=memo, live=tab.driver if tab else None)
+                if tab and key != heat_choice(tab):
+                    continue
+                out[sid] = {**h, 'selection': key, 'checkedAt': now, "account": account and base_account(account)}
             except Exception as e:
                 out[sid] = {"err": f"{type(e).__name__}: {e}"}
     return out
@@ -218,10 +264,10 @@ async def heat_tick():
     heat_err = ""
     heat_now = got
     if not config.readonly:
-        diskq.rewrite(DATA / heat.FILE, json.dumps({"ts": time.time(), "sessions": got}))
+        diskq.rewrite(DATA / heat.FILE, json.dumps({"schema": 2, "ts": time.time(), "sessions": got}))
 
 
-HEAT_SIDE = ("warm", "kind", "until", "yuan", "cold", "ctx")   # 给侧边栏的几项（前端 sessions.js 的 sideCold、heatNote）
+HEAT_SIDE = ("warm", "kind", "until", "yuan", "cold", "ctx", "selection", "checkedAt")   # 给侧边栏的几项（前端 sessions.js 的 sideCold、heatNote）
 
 
 def side_heat_pre(rows) -> dict:
@@ -244,7 +290,7 @@ def side_heat(path: Path, mtime: float, table: dict, now: float, pre: dict | Non
     API 会话、刚动过后台还没算到、算不出来的都不给（前端照常显示，不当成冷）。pre 是 side_heat_pre 一次查好的，有这一张的就交给 heat_last"""
     if str(path).startswith("api-session/"):
         return {}
-    if h := heat_now.get(users.sid_of(path)):
+    if h := cached_heat(users.sid_of(path), now):
         if "err" in h:
             return {}
         h = heat.aged(h, now)
@@ -269,8 +315,10 @@ def side_heat_many(whos: dict) -> dict:
     """好几个人的 side_heat_map 一起算：人名 → 冷热表，每人的结果和单独调 side_heat_map 一样。
     冷热表只过一遍、每个会话只查一次归属的用户，推送那一趟（side_feed_msgs）连着好几个人也不每人各过一遍（见 side_states_many）"""
     now, out = time.time(), {name: {} for name in whos}
-    for sid, h in list(heat_now.items()):
-        if "err" in h or h.get("ago") is None:
+    opened = {t.sid: t for t in list(tabs.values())}
+    for sid in list(heat_now):
+        h = cached_heat(sid, now, opened)
+        if not h or "err" in h or h.get("ago") is None:
             continue
         if (o := users.owner_of(sid)) not in out or not users.can_see(whos[o], sid):
             continue
@@ -429,9 +477,12 @@ def _shared_listing(roots) -> calls.Snapshot:
         return slot[1]
 
 
-def _overview(since: float | None, mine: int, me: Who):
+def _overview(since: float | None, mine: int, me: Who, lo: float | None = None):
+    """全部会话（/api/overview）。lo：只列这之后更新过的，更早的只数个数（older），不做卡片、不算总消耗；
+    归档的会话归档时刻或修改时间有一个在这之后就列"""
     only = me.name if mine and me.name else None
     groups, trash = [], []
+    older = 0
     # 几百个会话连同子代理的文件大小和修改时间一趟清点好，下面各处都从这里拿（配了 run_as 时每查一个文件都要经小助手跑一个来回）。
     # 统一汇总那份够新就用它（recent_snapshot，同余额看板、用户表）：清点本身占这个接口一半的时间、几十个跨用户的来回，
     # 会话涨十倍要两三秒；卡片的花费也就直接是汇总里那一条，不用逐条核对。代价是卡片最多晚 OV_SNAP_FRESH 秒加一趟刷新的工夫，
@@ -452,7 +503,12 @@ def _overview(since: float | None, mine: int, me: Who):
                 continue
             if users.is_archived(p.stem):
                 rec = users.archived.get(p.stem, {})
+                if lo is not None and mtime < lo and rec.get("ts", 0) < lo:   # 时间范围外归档的、之后也没再动过的，不列
+                    continue
                 trash.append({**card_of(p, mtime, size, snap), "archived": rec, "deleted": rec})
+                continue
+            if lo is not None and mtime < lo:   # 时间范围外的：只数个数
+                older += 1
                 continue
             card = card_of(p, mtime, size, snap)
             if since is not None:
@@ -466,6 +522,9 @@ def _overview(since: float | None, mine: int, me: Who):
         # test：这一组是测试工作区里的会话（一个目录就是一个工作目录，按组标就够了），前端默认藏起来
         groups.append({"name": cwd or d.name, "sessions": sessions, "test": is_test_cwd(cwd)})
     external = api_gateway.listed_cards(only or (None if me.admin else me.name)) if me.name else []
+    if lo is not None:
+        older += sum(c["mtime"] < lo for c in external)
+        external = [c for c in external if c["mtime"] >= lo]
     for c in external:
         c.update(spend_fields(Path(c["path"])))
         if since is not None:
@@ -475,7 +534,7 @@ def _overview(since: float | None, mine: int, me: Who):
     groups.sort(key=lambda g: -g["sessions"][0]["mtime"])
     trash.sort(key=lambda s: -s["archived"].get("ts", 0))
     # testWorkspace：前端见到它才出「显示测试会话」开关（旧后端不给组上的 test，开关开关都一样，就不出）
-    return {"groups": groups, "archived": trash, "deleted": trash, "testWorkspace": TEST_WORKSPACES[0]}
+    return {"groups": groups, "archived": trash, "deleted": trash, "testWorkspace": TEST_WORKSPACES[0], "older": older}
 
 
 SIDE_PAGE_MAX = 200   # 侧边栏一页最多要多少行
@@ -522,9 +581,54 @@ def _mine(me: Who, sid: str) -> bool:
     return not workflows.is_run(sid) and users.can_see(me, sid) and users.owner_of(sid) == me.name
 
 
+_side_owner_lock = threading.Lock()
+
+
+def owner_dir_index(snap: calls.Snapshot, rs: str, owner) -> list[tuple[str, list[str]]]:
+    """同一份清点按所属用户分一次，侧栏不再为每个人各筛一遍全站。
+    只分候选文件名，保留同一会话的所有路径；权限、工作流和归档仍由请求现查。
+    归属改变后重分，文件增删改随清点换代；索引随清点对象回收，不累积旧代。
+    """
+    stamp, owners = users.side_owner_snapshot()
+    _, _, terminal, multi, default = stamp
+    memo = snap.__dict__.setdefault("_side_owner_dirs", {})
+    hit = memo.get(rs)
+    if hit is None or hit[0] != stamp:
+        with _side_owner_lock:
+            hit = memo.get(rs)
+            if hit is None or hit[0] != stamp:
+                grouped, dynamic = {}, []
+                for dn, files in dir_index(snap, rs):
+                    by_owner, extra = {}, []
+                    for fn in files:
+                        sid = fn[:-len(".jsonl")]
+                        # api- 会话的归属在另一份账里，不能拿会话登记的版本缓存；这类文件照旧现筛。
+                        if sid.startswith("api-"):
+                            extra.append(fn)
+                            continue
+                        if sid in owners:
+                            name = owners[sid]
+                        else:
+                            name = terminal if terminal and users.SID_RE.fullmatch(sid) else (None if multi else default)
+                        by_owner.setdefault(name, []).append(fn)
+                    for name, names in by_owner.items():
+                        grouped.setdefault(name, []).append((dn, names))
+                    if extra:
+                        dynamic.append((dn, extra))
+                hit = memo[rs] = (stamp, grouped, dynamic)
+    listed = hit[1].get(owner, [])
+    if not hit[2]:
+        return listed
+    # 极少见的 api- 文件仍按旧目录和文件顺序混回候选，不能因索引把它漏掉。
+    merged = dict(listed)
+    for dn, names in hit[2]:
+        merged[dn] = sorted(merged.get(dn, []) + names)
+    return sorted(merged.items())
+
+
 def _side_dirs(me: Who, snap: calls.Snapshot):
     """侧边栏要看的工作区和里面属于这个人的主会话文件：[(目录, [会话文件…])]。
-    清点成了的根目录从清点里拿（dir_index），先按文件名里的会话编号筛掉别人的，只给自己的造路径对象：
+    清点成了的根目录用 owner_dir_index 直接取自己的候选，再现查权限，只给自己的造路径对象：
     以前每个请求都对 846 个工作区各经小助手问两次（是不是目录、修改时间），ccrun 那个一万多个文件的工作区每建一个任务修改时间就变、整个重列一遍。
     清点以后查看器新开的会话（where.recent，驱动拉起 CLI 时登记的）也补进来，新建的会话不用等下一趟清点就列得出来。
     没清点成的根目录照旧一个个列"""
@@ -540,7 +644,7 @@ def _side_dirs(me: Who, snap: calls.Snapshot):
                     yield d, [p for p in children(d, "*.jsonl") if _mine(me, p.stem)]
             continue
         ra = getattr(root, "run_as", None)
-        listed = dir_index(snap, rs)
+        listed = owner_dir_index(snap, rs, me.name)
         names = {dn for dn, _ in listed}
         for dn, fns in listed + [(dn, []) for (r, dn) in fresh if r == rs and dn not in names]:
             got = [fn for fn in fns if _mine(me, fn[:-len(".jsonl")])] + fresh.get((rs, dn), [])
@@ -611,13 +715,15 @@ seen_at: dict[str, dict[str, float]] = _seen.get("seen", {})
 
 SEEN_DELAY = 2.0   # 已读记录攒多久合并写一次
 _seen_due: asyncio.TimerHandle | None = None   # 排着的那次合并写；None 是没排着
+_seen_ver = 0      # turn_done / seen_at 改过几次：线上所有写点都紧跟 save_seen，未读索引按它增量更新
 
 
 def save_seen():
     # 页面每看一下、每干完一轮都要存，都在事件循环里：交给写盘线程（卡顿记录里最多的几处之一）。
     # 全文要在事件循环里当场序列化（表随时在改），会话多时这张表有几 MB，工作流一批批跑的时候每轮干完都整份编码一次，
     # 所以攒 SEEN_DELAY 秒合并成一次。丢了最多是重启后少几颗未读点；关服务时 flush_seen 先交出去
-    global _seen_due
+    global _seen_due, _seen_ver
+    _seen_ver += 1
     if _seen_due is not None:
         return
     try:
@@ -703,10 +809,114 @@ def side_states(me: Who, scan: dict[str, str] | None = None) -> dict[str, str]:
     return side_states_many({me.name: me}, scan)[me.name]
 
 
+_unread_lock = threading.Lock()
+_unread_state: dict | None = None
+
+
+def _unread_lists() -> dict[str, tuple[str, ...]]:
+    """各人名下满足 turn_done[sid] > seen_at[o][sid] 的会话编号（按 turn_done 的先后排好，元组只读）。
+    线上改 turn_done、seen_at 都紧跟 save_seen（_seen_ver 递增）：平时没变动直接复用；有人刚看过会话（turn_done 没变）
+    只滤已有的未读项；有会话刚干完一轮只对新增或时刻变了的那几条查归属，不再每 2 秒把几万条历史记录逐个查一遍归属。"""
+    global _unread_state
+    okey = (id(users.owners), users._owners_ver, len(users.owners), users.MULTI, users.TERMINAL_OWNER, users.CALL,
+            id(users.api_usage.owner_of))
+    sver = _seen_ver
+    td_id, td_len, sa_id = id(turn_done), len(turn_done), id(seen_at)
+    sa_cur = {u: (id(d), len(d)) for u, d in list(seen_at.items()) if isinstance(d, dict)}
+    st = _unread_state
+    if (st is not None and st["okey"] == okey and st["sver"] == sver and st["td_id"] == td_id
+            and st["td_len"] == td_len and st["sa_id"] == sa_id and st["sa_ids"] == sa_cur):
+        return st["ordered"]
+    with _unread_lock:
+        okey = (id(users.owners), users._owners_ver, len(users.owners), users.MULTI, users.TERMINAL_OWNER, users.CALL,
+                id(users.api_usage.owner_of))
+        sver = _seen_ver
+        td_id, td_len, sa_id = id(turn_done), len(turn_done), id(seen_at)
+        sa_raw = [(u, d) for u, d in list(seen_at.items()) if isinstance(d, dict)]
+        sa_cur = {u: (id(d), len(d)) for u, d in sa_raw}
+        st = _unread_state
+        if (st is not None and st["okey"] == okey and st["sver"] == sver and st["td_id"] == td_id
+                and st["td_len"] == td_len and st["sa_id"] == sa_id and st["sa_ids"] == sa_cur):
+            return st["ordered"]
+        owner_of = users.owner_of
+        td_now = dict(turn_done)
+        sa_now = {u: dict(d) for u, d in sa_raw}
+        sa_meta = {u: (id(d), len(sa_now[u])) for u, d in sa_raw}
+        if (st is not None and st["okey"] == okey and st["td_id"] == td_id and st["sa_id"] == sa_id
+                and len(td_now) >= len(st["td_prev"])
+                and all(u in sa_meta and sa_meta[u][0] == oid and sa_meta[u][1] >= olen
+                        for u, (oid, olen) in st["sa_ids"].items())):
+            td_prev, td_pos, next_pos = st["td_prev"], st["td_pos"], st["next_pos"]
+            by_owner = st["by_owner"]
+            dirty: set[str] = set()
+            ok = True
+            if td_now != td_prev:
+                added = 0
+                changed: list[tuple[str, float]] = []
+                for sid, at in td_now.items():
+                    prev_at = td_prev.get(sid)
+                    if prev_at is None:
+                        added += 1
+                        changed.append((sid, at))
+                    elif at != prev_at:
+                        if at < prev_at:
+                            ok = False
+                            break
+                        changed.append((sid, at))
+                if ok and len(td_prev) + added != len(td_now):
+                    ok = False
+                if ok:
+                    for sid, at in changed:
+                        if sid not in td_pos:
+                            td_pos[sid] = next_pos
+                            next_pos += 1
+                        if o := owner_of(sid):
+                            s = by_owner.setdefault(o, set())
+                            if at > sa_now.get(o, {}).get(sid, 0):
+                                if sid not in s:
+                                    s.add(sid)
+                                    dirty.add(o)
+                            elif sid in s:
+                                s.discard(sid)
+                                dirty.add(o)
+            if ok:
+                for o, s in list(by_owner.items()):
+                    if not s:
+                        continue
+                    mine = sa_now.get(o)
+                    if not mine:
+                        continue
+                    gone = [sid for sid in s if td_now[sid] <= mine.get(sid, 0)]
+                    if gone:
+                        s.difference_update(gone)
+                        dirty.add(o)
+                ordered = dict(st["ordered"])
+                for o in dirty:
+                    s = by_owner.get(o)
+                    if s:
+                        ordered[o] = tuple(sorted(s, key=td_pos.__getitem__))
+                    else:
+                        ordered.pop(o, None)
+                        by_owner.pop(o, None)
+                _unread_state = {"okey": okey, "sver": sver, "td_id": td_id, "td_len": len(td_now),
+                                 "sa_id": sa_id, "sa_ids": sa_meta, "td_prev": td_now, "td_pos": td_pos,
+                                 "next_pos": next_pos, "by_owner": by_owner, "ordered": ordered}
+                return ordered
+        td_pos, by_owner = {}, {}
+        for idx, (sid, at) in enumerate(td_now.items()):
+            td_pos[sid] = idx
+            if (o := owner_of(sid)) and at > sa_now.get(o, {}).get(sid, 0):
+                by_owner.setdefault(o, set()).add(sid)
+        ordered = {o: tuple(sorted(s, key=td_pos.__getitem__)) for o, s in by_owner.items() if s}
+        _unread_state = {"okey": okey, "sver": sver, "td_id": td_id, "td_len": len(td_now),
+                         "sa_id": sa_id, "sa_ids": sa_meta, "td_prev": td_now, "td_pos": td_pos,
+                         "next_pos": len(td_now), "by_owner": by_owner, "ordered": ordered}
+        return ordered
+
+
 def side_states_many(whos: dict, scan: dict[str, str] | None = None) -> dict:
     """好几个人的 side_states 一起算：人名 → 状态表，每人的结果和单独调 side_states 一样，连顺序也一样（推送靠原文比有没有变）。
-    扫好的状态点和干完过的会话（turn_done，所有人的，越攒越多）都只过一遍、每个会话只查一次归属的用户，再分给各人。
-    以前推送那一趟每个连着的人各把 turn_done 整个过一遍、每个会话各查一次归属的用户和可见范围，曾是剩下的消耗里最大的一块。
+    扫好的状态点只过一遍，未读走按人维护的增量索引（_unread_lists），不再每趟把几万条 turn_done 逐个查归属。
     whos 的键就是各人的名字，所以查到的主人 o 在 whos 里时 whos[o] 就是主人自己，可见范围用 users.sees_own 的快路（结果同 can_see）"""
     owner_of, sees_own, archived = users.owner_of, users.sees_own, users.archived
     out = {name: api_gateway.listed_states(name) for name in whos}
@@ -716,12 +926,15 @@ def side_states_many(whos: dict, scan: dict[str, str] | None = None) -> dict:
         if SIDE_RANK[st] > SIDE_RANK.get(out[o].get(sid), 0):
             out[o][sid] = st
     # 闲着的里面有没看过的内容：unread。游客不记看过没有，也就不给
-    seen = {name: seen_at.get(name, {}) for name in whos if name}
-    for sid, at in list(turn_done.items()) if seen else ():
-        if (mine := seen.get(o := owner_of(sid))) is None or sid in out[o] or at <= mine.get(sid, 0):
-            continue
-        if sees_own(whos[o], sid) and sid not in archived:
-            out[o][sid] = "unread"
+    if any(whos):
+        unreads = _unread_lists()
+        for name in whos:
+            if not name:
+                continue
+            me, mine_out = whos[name], out[name]
+            for sid in unreads.get(name, ()):
+                if sid not in mine_out and sees_own(me, sid) and sid not in archived:
+                    mine_out[sid] = "unread"
     return out
 
 

@@ -1,5 +1,6 @@
 // 渲染层：Markdown、公式、代码上色、示意图、引用的服务器图片。对外只给一个 v-md 指令
 import { copyText, say, fail, fileSize } from './util.js';
+import { reflow } from './flow.js';
 
 //
 // 公式：在 Markdown 解析阶段就认出来交给 KaTeX，免得 _ 和 * 先被当成斜体加粗
@@ -102,6 +103,8 @@ marked.use({
 // 示意图：语言后面跟着「示意图」的代码块（```svg 示意图）画成图放在原处，右上角能切去看源码。
 // 不带标记的照旧是代码：用户要的是代码时 Claude 不加它，旧会话里的代码块也不会突然变成图（提示词在 chat.py）
 const VIZ_MARK = '示意图';
+// 代码块的原文以闭合的围栏结尾：没有的是还没写完（边写边出），marked 把到末尾的部分都当成这一块
+const CLOSED = /\n {0,3}(?:`{3,}|~{3,})[ \t]*\n*$/;
 const VIZ_HL = { svg: 'xml', html: 'xml', mermaid: 'plaintext' };   // 切到源码时按什么语言上色
 // 能引用的服务器图片，和后端 /api/tabs/{id}/file 认的格式一致
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -118,11 +121,12 @@ const ASK_CARD = text => `<div class="ask-card"><div class="ask-text">${marked.p
   + '</div></div></div>';
 marked.use({
   renderer: {
-    code({ text, lang }) {
+    code({ text, lang, raw }) {
       const [kind, mark] = (lang || '').trim().split(/\s+/);
       if (kind === ASK_LANG && !mark) return ASK_CARD(text);
       if (mark !== VIZ_MARK || !VIZ_HL[kind]) return false;
-      return `<div class="viz" data-viz="${kind}"><pre><code class="language-${VIZ_HL[kind]}">${esc(text)}</code></pre></div>`;
+      // 围栏还没闭合的记在 data-open 上：草稿里先不画，写完再画（prepareDrawings）
+      return `<div class="viz" data-viz="${kind}"${CLOSED.test(raw || '') ? '' : ' data-open="1"'}><pre><code class="language-${VIZ_HL[kind]}">${esc(text)}</code></pre></div>`;
     },
     // 浏览器拿不到服务器上的文件：这里只记下路径，滚到跟前再换成取图的地址（见 drawWatcher）
     image({ href, text }) {
@@ -178,6 +182,69 @@ const hlWatcher = new IntersectionObserver(entries => {
   }
 }, { rootMargin: '300px' });
 
+// 正文换成新的渲染结果：只换掉变了的那几块，头尾没变的块原样留着。边写边出时每来一段字都要重画，整段重写的话
+// 画好的示意图、小框跟着拆掉重建，先缩成空的再画出来，一收一放地跳。按块的 HTML 原文比（el._parts），
+// 留着的块里加过的复制按钮、画好的图、切到源码的状态都还在；换进来的新块由调用方照常加工。外面动过子节点个数的就整段重写
+function patch(el, html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const fresh = [...tpl.content.childNodes];
+  const keys = fresh.map(n => n.nodeType === 1 ? n.outerHTML : `#${n.nodeType}${n.textContent}`);
+  const old = el._parts, kids = [...el.childNodes];
+  el._parts = keys;
+  if (!old || old.length !== kids.length) return el.replaceChildren(...fresh);
+  let a = 0, b = 0;
+  while (a < old.length && a < keys.length && old[a] === keys[a]) a++;
+  while (b < old.length - a && b < keys.length - a && old[old.length - 1 - b] === keys[keys.length - 1 - b]) b++;
+  const anchor = kids[old.length - b] || null, gone = kids.slice(a, old.length - b);
+  // 换掉的块里有「示意图正在生成…」：换进来的那行接着显示，不再淡入一遍（prepareDrawings）
+  el._waited = gone.some(n => n.nodeType === 1 && n.querySelector('.viz-wait'));
+  for (const n of gone) n.remove();
+  for (const n of fresh.slice(a, keys.length - b)) el.insertBefore(n, anchor);
+}
+
+// 选项卡片：aws 号（Amazon Quick 的模型）问用户要做什么时，爱写成 <decision question="问题"><option description="说明">选项</option>…</decision>，
+// 这是它在 Amazon Quick 网页里的选择题格式；消毒时保留 decision 标签与 question、description 纯文本属性以渲染成可读的选项卡片。
+// 原文里有 <option> 时消毒多放行 decision 标签和 question、description 两个纯文本属性（只拿来读字、转义后再写，不进链接、不执行），
+// 消毒以后：decision 拆开，问题画成一行灰字，后面跟着各个选项（包在 <select> 里的也拆出来）；每个 <option> 换成一行小卡片，
+// 选项的字照常能选、能复制，说明是下面一行小字，右边两颗圆按钮（item-row.js 的 onAsk）：下箭头把选项的字接在输入框已经写了的后面、不发出去（chat.refill），
+// 上箭头（同输入框的发送按钮）直接把选项的字当一句话发出去（chat.answer）。两个都只用选项的字，不带说明。
+// 拆开以后每张卡片各是一块、不包成一组，边写边出时画好的卡片原样留着（patch 按块比）；卡片用 span 搭，<option> 夹在段落里时也不会把段落拆坏
+const OPT_RE = /<option[\s>]/i;
+const OPT_PURIFY = { ADD_TAGS: ['decision'], ADD_ATTR: ['question', 'description'] };
+// 两支箭头照输入框发送按钮的那支画（index.html 的 .send），下箭头是它倒过来，不带托盘（带托盘像下载）
+const optSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const OPT_BTNS = '<span class="md-opt-btns">'
+  + `<button type="button" class="md-opt-btn md-opt-put" aria-label="放入输入框">${optSvg('M8 3v10M3.5 8.5 8 13l4.5-4.5')}</button>`
+  + `<button type="button" class="md-opt-btn md-opt-send" aria-label="发送">${optSvg('M8 13V3M3.5 7.5 8 3l4.5 4.5')}</button></span>`;
+const sanitize = html => OPT_RE.test(html) ? optionCards(DOMPurify.sanitize(html, OPT_PURIFY)) : DOMPurify.sanitize(html);
+function optionCards(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  for (const sel of tpl.content.querySelectorAll('select')) sel.replaceWith(...sel.querySelectorAll('option'));
+  for (const d of tpl.content.querySelectorAll('decision')) {
+    const q = (d.getAttribute('question') || '').trim(), head = [];
+    if (q) {
+      const s = document.createElement('span');
+      s.className = 'md-opt-q';
+      s.textContent = q;
+      head.push(s);
+    }
+    d.replaceWith(...head, ...d.childNodes);
+  }
+  for (const o of tpl.content.querySelectorAll('option')) {
+    const text = (o.textContent.trim() || o.getAttribute('value') || '').trim();
+    if (!text) { o.remove(); continue; }
+    const desc = (o.getAttribute('description') || '').trim();
+    const card = document.createElement('span');
+    card.className = 'md-opt';
+    card.innerHTML = `<span class="md-opt-text"><span class="md-opt-label">${esc(text)}</span>${desc && desc !== text ? `<span class="md-opt-desc">${esc(desc)}</span>` : ''}</span>`
+      + OPT_BTNS;
+    o.replaceWith(card);
+  }
+  return tpl.innerHTML;
+}
+
 // 渲染结果：条目对象当键存在弱引用表里，条目被丢弃时自动释放；
 // 直接传字符串的地方（比如工具的 prompt）用一张小表兜底
 const mdByItem = new WeakMap();
@@ -192,14 +259,14 @@ const renderMd = (el, { value }) => {
   el._md = text;
   let html = obj ? mdByItem.get(value) : mdByText.get(text);
   if (html === undefined) {
-    html = DOMPurify.sanitize(marked.parse(text));
+    html = sanitize(marked.parse(text));
     if (obj) mdByItem.set(value, html);
     else {
       if (mdByText.size > 500) mdByText.delete(mdByText.keys().next().value);
       mdByText.set(text, html);
     }
   }
-  el.innerHTML = html;
+  patch(el, html);
   // 外部链接一律在新标签页打开，点了不把查看器本身换掉（DOMPurify 会删掉 target，所以放到消毒之后再加）；
   // 页内锚点和服务器文件的下载链接不动
   for (const a of el.querySelectorAll('a[href]:not(.file-dl)')) {
@@ -258,13 +325,34 @@ const drawWatcher = new IntersectionObserver(entries => {
 }, { rootMargin: '300px' });
 
 // 示意图：上面是图，源码（连同复制按钮）先藏着，右上角一个按钮来回切
+// 没换掉的块（patch）早就准备过，跳过。草稿里还没写完的示意图先不画，写一行字占着，写完换成新块再画：
+// 半截的源码每来一段字都不一样，画出来是半截的图或者报错，一会儿一个样。正式的回复里没闭合的照旧画（Claude 忘了写结尾）。
+// 同一张图画过的按上次的高度先占好位（vizH）：草稿落进正式气泡、整块重新挂上时，不先缩成 48px 再撑开
 function prepareDrawings(el) {
   for (const box of el.querySelectorAll('.viz')) {
-    box.prepend(Object.assign(document.createElement('div'), { className: 'viz-view' }));
+    if (box.querySelector(':scope > .viz-view')) continue;
+    if (box.dataset.open && el.closest('.drafting')) {
+      box.prepend(Object.assign(document.createElement('div'), { className: `viz-view viz-wait${el._waited ? '' : ' viz-in'}`, textContent: '示意图正在生成…' }));
+      continue;
+    }
+    const view = Object.assign(document.createElement('div'), { className: 'viz-view' });
+    const h = vizH.get(vizKey(box));
+    if (h) view.style.minHeight = `${h}px`;
+    box.prepend(view);
     box.append(Object.assign(document.createElement('button'), { type: 'button', className: 'viz-flip', textContent: '源码' }));
     drawWatcher.observe(box);
   }
-  el.querySelectorAll('img[data-path]').forEach(img => drawWatcher.observe(img));
+  el.querySelectorAll('img[data-path]:not([src])').forEach(img => drawWatcher.observe(img));
+}
+// 画好的示意图多高：按种类和源码记，最多记 300 张
+const vizH = new Map();
+const vizKey = box => `${box.dataset.viz}\n${box.querySelector('pre code')?.textContent}`;
+function remember(view) {
+  const h = view.getBoundingClientRect().height, k = vizKey(view.parentElement);
+  if (!(h > 0)) return;
+  vizH.delete(k);
+  vizH.set(k, h);
+  if (vizH.size > 300) vizH.delete(vizH.keys().next().value);
 }
 
 const fileUrl = (tid, path) => `/api/tabs/${tid}/file?path=${encodeURIComponent(path)}`;
@@ -289,20 +377,31 @@ function brokenImage(img, why) {
     { className: 'img-err', textContent: `图片无法显示：${img.dataset.path}（${why}）` }));
 }
 
+// 画好的东西放进去那一下前后量高度，变了的从原高弹过去（flow.js 的 reflow），不一下跳开
 async function drawViz(box, tid) {
   const view = box.querySelector('.viz-view');
+  let node;
   try {
-    await DRAW[box.dataset.viz](view, box.querySelector('pre code').textContent, tid);
+    node = await DRAW[box.dataset.viz](box.querySelector('pre code').textContent, tid);
   } catch (e) {
-    box.classList.add('bad');   // 画不出来就写明原因，源码直接露出来
-    view.textContent = `示意图渲染失败：${e.message || e}`;
+    return reflow(box, () => {
+      box.classList.add('bad');   // 画不出来就写明原因，源码直接露出来
+      view.style.minHeight = '';
+      view.textContent = `示意图渲染失败：${e.message || e}`;
+    });
   }
+  reflow(box, () => {
+    view.replaceChildren(node);
+    if (box.dataset.viz === 'html') return;   // 小框的高度等它报上来再定（下面的 message）
+    view.style.minHeight = '';
+    remember(view);
+  });
 }
 
 let vizSeq = 0;
 const DRAW = {
   // 当成图片显示：SVG 自带的样式和脚本都关在图片里，漏不到页面上
-  async svg(view, src, tid) {
+  async svg(src, tid) {
     const svg = withNamespaces(await inlineImages(src, tid));
     const img = new Image();
     img.alt = '示意图';
@@ -313,17 +412,19 @@ const DRAW = {
       img.onerror = () => no(new Error('SVG 解析失败（可能有未闭合的标签或不支持的字符实体）'));
       img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     });
-    view.replaceChildren(img);
+    return img;
   },
-  async mermaid(view, src) {
-    view.innerHTML = (await (await loadMermaid()).render(`viz-${++vizSeq}`, src)).svg;
+  async mermaid(src) {
+    const t = document.createElement('template');
+    t.innerHTML = (await (await loadMermaid()).render(`viz-${++vizSeq}`, src)).svg;
+    return t.content;
   },
   // 放进只许跑脚本的小框：Claude 写的整页样式和全局变量不会把查看器搞乱
-  async html(view, src, tid) {
+  async html(src, tid) {
     const frame = Object.assign(document.createElement('iframe'), { className: 'viz-frame' });
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.srcdoc = await inlineImages(src, tid) + REPORT_HEIGHT;
-    view.replaceChildren(frame);
+    return frame;
   },
 };
 
@@ -391,7 +492,15 @@ addEventListener('message', e => {
   const h = e.data?.vizHeight;
   if (typeof h !== 'number') return;
   const frame = [...document.querySelectorAll('.viz-frame')].find(f => f.contentWindow === e.source);
-  if (frame) frame.style.height = `${Math.min(Math.ceil(h), Math.round(innerHeight * 0.85))}px`;
+  if (!frame) return;
+  // 高度变了从原高弹过去；第一次报上来时拿掉按上次画好的高度占的位，记下这次的高度
+  reflow(frame, () => {
+    frame.style.height = `${Math.min(Math.ceil(h), Math.round(innerHeight * 0.85))}px`;
+    const view = frame.parentElement;
+    if (!view?.classList.contains('viz-view')) return;
+    view.style.minHeight = '';
+    remember(view);
+  });
 });
 
 // 示意图右上角的按钮：在图和源码之间来回切

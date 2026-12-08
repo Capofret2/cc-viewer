@@ -3,6 +3,9 @@
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted);
           cursor: pointer; user-select: none; }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+/* 模型和设备菜单：名称、状态从左排，开关统一贴右；保留 input + i 的选中和键盘焦点样式。 */
+.model-dd .modes > .switch, .work-panel > .switch { display: flex; width: 100%; box-sizing: border-box; justify-content: flex-start; text-align: left; }
+.model-dd .modes > .switch > i, .work-panel > .switch > i { order: 1; margin-left: auto; }
 .switch i { position: relative; flex: none; width: 36px; height: 20px; border-radius: 999px;
             background: color-mix(in srgb, var(--text) 20%, transparent); transition: background-color 0.2s; }
 .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px;
@@ -11,3 +14,15 @@
 .switch input:checked + i::after { transform: translateX(16px); }
 .switch input:focus-visible + i { outline: 2px solid var(--me-strong); outline-offset: 2px; }
 
+
+/* 保存仍显示已确认的位置；灰色呼吸只说明请求在途，不先画成已开启。 */
+.switch.saving { cursor: wait; }
+.switch.saving i, .switch.saving input:checked + i { background: color-mix(in srgb, var(--text) 20%, transparent); animation: switch-saving 1s ease-in-out infinite alternate; }
+@keyframes switch-saving { to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .switch.saving i { animation: none; opacity: .55; } }
+
+.todo-row { transition: opacity .2s ease, filter .2s ease; }
+.todo-row.saving { opacity: .55; filter: grayscale(1); pointer-events: none; }
+
+.quota-stale, .quota-stale-mark { color: var(--muted); }
+.quota-stale { filter: grayscale(1); transition: filter .2s ease; }

@@ -1,11 +1,12 @@
 // 找会话、开会话：文件选择器、全部会话看板、最近会话菜单、新建会话，以及给会话打标签
 const { ref, reactive, computed, watch, nextTick } = Vue;
-import { api, fileName, touch, store, say, fail, who, me, persistRef, persistReactive, shortSpan, canBuzz, setBuzz } from './util.js';
+import { api, fileName, touch, store, say, fail, who, me, dn, persistRef, persistReactive, shortSpan, canBuzz, setBuzz } from './util.js';
 import { setXxlb } from './xxlb.js';
 import { setTagColors, tagColors } from './tag-color.js';
 import { setRates, spentPoints, yuan } from './points.js';
 import { noteSites } from './acct-tag.js';
 import { withTab } from './tabs.js';
+import { diagnosticBirth } from './diagnostics.js';
 
 export function useSessions({ tabs, current, select, openTab, readonly, newFresh, promote, personaOf, rememberPersona, confirmPersona, shownModel }) {
   // 添加会话 / 浏览文件夹
@@ -76,6 +77,8 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   const defaultEffort = ref(null);
   // Claude 号没选过模型、设置里也没写默认模型时，服务器拉起 CLI 带的那个（server.launch_model）；旧后端不给是 null
   const defaultModel = ref(null);
+  // API 号（智谱、DeepSeek）各家能选的模型（服务器 instance.API_MODELS，第一个是默认）；旧后端不给是 null
+  const apiModels = ref(null);
   // 服务器的配置：浏览的起点，以及是不是只读模式启动的（只读就没有输入框、不连 Claude）。
   // 没取到时不能当成只读：说清楚，看板上挂着「点这里重试」，「只读」标签也不显示
   const configError = ref('');
@@ -119,6 +122,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       effortList.value = c.efforts || [];
       defaultEffort.value = c.defaultEffort || null;
       defaultModel.value = c.defaultModel || null;
+      apiModels.value = c.apiModels || null;
       publicShare.value = !!c.publicShare;
       sidePages.value = !!c.sidePages;
       sideStatus.value = !!c.sideStatus;
@@ -127,6 +131,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       sideGroups.value = !!c.sideGroups;
       archiveApi.value = !!c.archive;
       familyApi.value = !!c.family;
+      notifyKey.value = c.notify || '';
       ctxEditApi.value = c.ctxEdit === true;
       pwaCookie.value = c.pwaCookie || '';
       readPwa();
@@ -212,8 +217,39 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // allTags 是全部标签（打得多的在前），新建会话和编辑标签时拿来挑
   // 颜色也一起取：页面一打开就要用到（看板标题后面的标签）
   const allTags = ref([]);
-  const loadTags = () => api('/api/tags').then(r => { allTags.value = r.tags; setTagColors(r.colors); },
-                                              e => fail('加载标签', e));
+  const tagLoad = reactive({ loading: false, loaded: false, error: '' });
+  let tagFlight = null, tagTimer = 0, tagFailures = 0, tagAgain = false;
+  const TAG_RETRY = [1000, 3000, 8000];
+  function loadTags(force = false) {
+    if (force === true) { tagFailures = 0; clearTimeout(tagTimer); }
+    if (tagFlight) { if (force === true) tagAgain = true; return tagFlight; }
+    clearTimeout(tagTimer);
+    tagLoad.loading = true;
+    tagFlight = api('/api/tags').then(r => {
+      if (!Array.isArray(r.tags)) throw new Error('标签列表格式不正确');
+      allTags.value = r.tags;
+      setTagColors(r.colors);
+      tagLoad.loaded = true; tagLoad.error = ''; tagFailures = 0;
+      return true;
+    }).catch(e => {
+      // 后台预取失败只记在标签功能内；旧列表保留，不能当成“没有标签”。
+      tagLoad.error = e.message || '标签暂时无法加载';
+      const retryable = !e.status || e.status >= 500 || e.status === 408 || e.status === 429;
+      if (retryable && !document.hidden && tagFailures < TAG_RETRY.length) {
+        const delay = TAG_RETRY[tagFailures++] * (0.9 + Math.random() * 0.2);
+        tagTimer = setTimeout(() => loadTags(), delay);
+      }
+      return false;
+    }).finally(() => {
+      tagFlight = null; tagLoad.loading = false;
+      if (tagAgain) { tagAgain = false; loadTags(); }
+    });
+    return tagFlight;
+  }
+  const retryTags = () => loadTags(true);
+  const restoreTags = () => { if (!document.hidden && tagLoad.error && !tagLoad.loading) retryTags(); };
+  window.addEventListener('online', restoreTags);
+  document.addEventListener('visibilitychange', restoreTags);
   loadTags();
   // 给标签挑颜色，color 为 null 就回到按名字自动配色
   async function setTagColor(tag, color) {
@@ -226,7 +262,9 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // 服务器给的 groups 总是按工作区分好的；换别的分组方式、按用量排都在这里重排，不用重新请求
   // archived 是归档的会话（服务器给看得到它的人；旧后端叫 deleted，只给会话所属用户和查看器账号），排在卡片墙最下面
   // testWorkspace：服务器给了才出「显示测试会话」开关（旧后端不在组上标 test，开不开都一样）
-  const overview = reactive({ open: false, loading: false, error: '', more: false, groups: [], archived: [], tag: '', recentOf: 0, testWorkspace: '' });
+  // older：时间范围外没列出的会话个数（旧后端不给，是 null）；daysOf：这批卡片是最近几天的（0 是没限）
+  const overview = reactive({ open: false, loading: false, error: '', more: false, groups: [], archived: [], tag: '', recentOf: 0, testWorkspace: '',
+                             older: null, daysOf: 0 });
   // 测试会话：工作目录在测试工作区里的（服务器在组上标 test），全部会话和最近会话里默认不显示，开关打开才显示。
   // 登录了存在服务器上、各设备共用（一选就存，同默认账号），游客、单用户实例和取不到设置时记在这个浏览器里
   // 开关用 v-model 绑它：存失败时值没变，正在存那一下的重画会把勾选框拨回去，不会显示成已经打开
@@ -266,9 +304,12 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // adminSort 是用户管理的排序：注册先后 join，或最近用量 recent；boardSort 是余额看板的：余额 balance、join、recent、屏幕时间 screen。
   // 一开始全部会话不分组，三处都按最近 300 分钟的用量排。v 是这套默认值的版本：
   // 以前存下的看法是旧默认值时期的，整份作废一次，让每个人都从新的初始状态开始
+  // days 是只列最近几天更新过的（OV_DAYS，0 是不限；旧本地存档里没有该字段时取默认的 7 天）
   const ovView = persistReactive('overviewView',
-    { v: 3, group: 'none', sort: 'recent', mins: 300, adminSort: 'recent', boardSort: 'recent' },
+    { v: 3, group: 'none', sort: 'recent', mins: 300, adminSort: 'recent', boardSort: 'recent', days: 7 },
     saved => (saved.v === 3 ? saved : {}));
+  const OV_DAYS = [7, 14, 30, 90, 0];
+  const ovDayOptions = OV_DAYS.map(d => ({ value: d, label: d ? `最近 ${d} 天` : '全部时间' }));
   // 实际生效的：按所属用户分组只在多用户实例里有（单用户实例的会话都是同一个人的）
   const ovGroup = computed(() => (ovView.group === 'owner' && !me.multi ? 'dir' : ovView.group));
   const byRecent = computed(() => ovView.sort === 'recent');
@@ -281,9 +322,18 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       Object.assign(overview, { loading: false, error: '分钟数须大于 0 且不超过 43200' });
       return;
     }
+    if (!OV_DAYS.includes(ovView.days)) {
+      Object.assign(overview, { loading: false, error: '时间范围无效，请在右上角重新选择' });
+      return;
+    }
     try {
-      const { groups, archived, deleted, testWorkspace } = await api(recent ? `/api/overview?mins=${ovView.mins}` : '/api/overview');
+      const span = ovView.days;
+      const qs = [recent && `mins=${ovView.mins}`, span && `days=${span}`].filter(Boolean).join('&');
+      const { groups, archived, deleted, testWorkspace, older } = await api(`/api/overview${qs ? `?${qs}` : ''}`);
       overview.groups = groups;
+      // 服务器给了 older 才是按时间范围列的；旧后端不认 days、照旧全列，不能写成「只列了最近几天」
+      overview.older = typeof older === 'number' ? older : null;
+      overview.daysOf = typeof older === 'number' ? span : 0;
       // 卡片上谁、什么时候归档的：新后端在 archived，旧后端在 deleted
       overview.archived = (archived || deleted || []).map(s => ({ ...s, archived: s.archived || s.deleted || {} }));
       overview.testWorkspace = testWorkspace || '';
@@ -291,9 +341,17 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       // 旧版服务器不认 mins、卡片上不带 recent：那是取不到，不能写成「没有用量」
       const stale = recent && groups.some(g => g.sessions.some(s => !s.recent));
       overview.recentOf = recent && !stale ? ovView.mins : 0;
-      if (stale) overview.error = '服务器版本过旧，暂不支持最近用量，已按最近更新排序';
+      // 旧后端不认的两样照实写出来：最近用量、时间范围（不给 older 就是照旧全列了）
+      const old = [stale && '服务器版本过旧，暂不支持最近用量，已按最近更新排序',
+                   typeof older !== 'number' && span && '服务器版本较旧，暂不支持按时间范围列，列出的是全部会话'].filter(Boolean);
+      if (old.length) overview.error = old.join('；');
     } catch (e) { overview.error = e.message; }
     overview.loading = false;
+  }
+  // 「显示更早的」：时间范围放宽一档再列（7 → 14 → 30 → 90 天 → 全部），一档档来，不一下子全扫
+  function widenOverview() {
+    ovView.days = OV_DAYS[OV_DAYS.indexOf(ovView.days) + 1] ?? 0;
+    openOverview();
   }
   // 卡片上这段时间的用量合计成点数（免费加限量），没用过、或者模型没有单价就是 0
   const recentPts = s => spentPoints(s.recent?.spent) || 0;
@@ -333,7 +391,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
           addModels(use.spent, s.recent?.spent); addModels(use.paid, s.recent?.spentPaid); addModels(use.blue, s.recent?.spentBlue);
         }
       }
-      return { key: `${ovGroup.value}:${key}`, name: ovGroup.value === 'dir' ? key : ovGroup.value === 'owner' ? (key || '无主') : '全部会话',
+      return { key: `${ovGroup.value}:${key}`, name: ovGroup.value === 'dir' ? key : ovGroup.value === 'owner' ? (key ? dn(key) : '无主') : '全部会话',
                dir: ovGroup.value === 'dir', sessions, newest: Math.max(...sessions.map(s => s.mtime)),
                use, recent: recent ? spentPoints(use.spent) || 0 : 0 };
     });
@@ -816,7 +874,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   const sidOf = path => path.split('/').pop().replace(/\.jsonl$/, '');
   function sideDot(s) {
     const t = tabs.value.find(x => x.id === s.id);
-    if (t?.fresh) return t.busy || t.running ? 'run' : 'idle';
+    if (t?.fresh) return t.running ? 'run' : 'idle';
     if (t) {
       const st = t.running ? 'run' : t.missing ? 'error' : t.autoGo?.stop ? 'limit' : t.chatError ? 'error' : '';
       if (st) return st;
@@ -831,7 +889,13 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // 热的照常；不加点、不加标签。卡片带 heat（/api/side），最近动过的再由状态点那一问（/api/side/status 的 heat）几秒一更新，
   // 号用完了侧边栏跟着变；热的到了 until 自己变冷（sideNow 每 30 秒走一格）。旧后端不给 heat，就都照常显示
   const sideHeat = ref({});
-  const heatOf = s => sideHeat.value[sidOf(s.path)] || s.heat || null;
+  const heatOf = s => {
+    const h = sideHeat.value[sidOf(s.path)] || s.heat || null;
+    const t = tabs.value.find(t => t.path === s.path);
+    // 开着的会话已换选择时，旧侧栏快照不能盖回去；旧后端无 selection 的保持原协议。
+    if (h?.selection && t && (h.selection[0] !== t.account || (t.runModel && h.selection[1] !== t.runModel))) return null;
+    return h;
+  };
   const heatWarm = h => h.warm && (!h.until || Date.now() / 1000 <= h.until);
   function sideCold(s) {
     sideNow.value;
@@ -959,6 +1023,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // 侧边栏一页页取、还会筛，不一定取到了这几个会话，所以单独问。换会话、切回页面、点开卡片时马上问，页面在前台时每 10 秒问一次
   // （新开的分身、状态点跟上）；问过的按会话记着，换回来先画记着的。没问到不清空、不当成没有：卡片开着就把原因写在卡片顶上
   const familyApi = ref(false);
+  const notifyKey = ref('');   // 完工提醒（notify.js）：网页推送订阅用的服务器公钥（/api/config 的 notify）；旧后端不给、只读实例给 null，不出开关
   const ctxEditApi = ref(false);   // 后端认得上下文管理（/api/config 的 ctxEdit）：旧后端不给，上下文卡片里不出「管理…」
   // open：开着哪颗药丸的卡片（kids、grand）；sid：这个会话自己的编号（新后端才给），认推送里的 famDirty 用
   const family = reactive({ id: '', sid: '', parent: null, kids: [], grandkids: [], err: '', open: '' });
@@ -1056,24 +1121,25 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // default.why 是服务器为什么这么挑，只给开发者看，界面上不写
   // fresh：上次在新会话标签页上发话时选的运行环境、工作区、标签（登录了才有，见 openFresh）
   // showTests：「显示测试会话」存在服务器上的那份，登录了才是 true / false，否则是 null（用浏览器里记的）
-  // autoSwitch：当前的号被预测拦截拦下时自动切号（users.auto_switch），登录了才是 true / false，游客和旧后端是 null（不出这个开关）
   // features：新会话页上人设卡（persona）、共用环境（shared）开没开，服务器给了才有，否则是 null（全都显示）；
   // 旧后端还会多给一个 tags，不再理它（新会话页上的标签现在对所有人一直有）
   // voice / voiceServices：讯飞语音输入的配置和能选的识别服务（voice.js、服务器 voice.py）
   const globalSettings = reactive({ settings: {}, mine: null, canGlobal: false, default: { account: '', why: '' }, private: '',
-                                    fresh: null, showTests: null, features: null, autoSwitch: null, vibrate: null,
-                                    voice: null, voiceServices: [], fallback: '', busy: false, error: '' });
+                                    fresh: null, showTests: null, features: null, awsRewriteAsk: null, vibrate: null,
+                                    voice: null, voiceServices: [], fallback: '', loaded: false, busy: false, error: '' });
   function applySettings(r) {
     Object.assign(globalSettings, { settings: r.settings || {}, mine: r.mine || null,
                                     canGlobal: !!r.canGlobal, default: r.default || {},
                                     private: r.private || '', fresh: r.fresh || null,
                                     showTests: typeof r.showTests === 'boolean' ? r.showTests : null,
                                     features: r.features || null,
-                                    autoSwitch: typeof r.autoSwitch === 'boolean' ? r.autoSwitch : null,
+                                    // awsRewriteAsk：aws 会话整段重写前先确认（users.aws_rewrite_ask），游客和旧后端是 null（不出这个开关）
+                                    awsRewriteAsk: typeof r.awsRewriteAsk === 'boolean' ? r.awsRewriteAsk : null,
                                     vibrate: typeof r.vibrate === 'boolean' ? r.vibrate : null,
                                     // voice：讯飞语音输入的配置（voice.js），{} 是没配、null 是游客或旧后端（不出这项设置和语音按钮）
                                     voice: r.voice && typeof r.voice === 'object' ? r.voice : null, voiceServices: r.voiceServices || [],
-                                    fallback: r.fallback || '' });
+                                    // loaded：取到过设置。默认号是空的时要分清「还没取到」和「一个都挑不出来」，后一种新会话页上写「选择账号」
+                                    fallback: r.fallback || '', loaded: true });
   }
   async function loadSettings() {
     if (readonly.value) return;
@@ -1103,19 +1169,19 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
     }
     featureBusy.value = '';
   }
-  // 自动切号的开关，一选就存
-  const switchBusy = ref(false);
-  async function setAutoSwitch(el) {
+  // aws 会话整段重写前先确认（users.aws_rewrite_ask，账号级，默认开），一选就存；关了就不弹框，服务器替自己点确定接着发
+  const rewriteBusy = ref(false);
+  async function setAwsRewrite(el) {
     const on = el.checked;
-    if (switchBusy.value) return void (el.checked = !on);
-    switchBusy.value = true;
+    if (rewriteBusy.value) return void (el.checked = !on);
+    rewriteBusy.value = true;
     try {
-      globalSettings.autoSwitch = (await api('/api/settings/auto-switch', { method: 'POST', body: { on } })).autoSwitch;
+      globalSettings.awsRewriteAsk = (await api('/api/settings/aws-rewrite', { method: 'POST', body: { on } })).awsRewriteAsk;
     } catch (e) {
-      fail(on ? '开启自动切换账号' : '关闭自动切换账号', e);
-      el.checked = !on;   // 没存上：勾选框弹回存着的样子（存着的值没变，Vue 不会替它重画）
+      fail(on ? '开启整段重写前先确认' : '关闭整段重写前先确认', e);
+      el.checked = !on;   // 没存上：勾选框弹回存着的样子
     }
-    switchBusy.value = false;
+    rewriteBusy.value = false;
   }
   // 振动反馈（users.vibrate，账号级，默认开）：util.js 的 buzz 看它；游客、旧后端（null）照样振，不出开关。
   // 开关只在有振动接口的浏览器上出（canBuzz），iPhone 上的浏览器没有，出了也白开
@@ -1137,6 +1203,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // 固定使用垂直标签栏（设备级，默认关，以前叫「垂直标签页」）：标签页不再排在页面底下，
   // 改成竖着列在侧边栏「最近」上面（index.html 的 .side-tabs）
   const vertTabs = persistRef('vertTabs', false);
+  const sideBalance = persistRef('sideBalance', false);
   const sideTabs = computed(() => !!vertTabs.value);
   // 没固定时，宽窗口（比 760px 宽，和 app.js 的 narrow 同一条线）侧边栏里也常驻这一列，底部标签页栏照旧在：
   // 侧边栏打开时栏向下移出窗口（index.html 的 .tabbar.tuck），收起时移回来，两处不同时露着。窄窗口（手机和窄的电脑窗口，不适用）照旧只有底下那一栏
@@ -1230,6 +1297,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
   // side 是状态点和冷热，同 /api/side/status 的回答；famDirty 是哪些会话的分身、子会话变了，正看着其中一个就重取药丸；
   // sideDirty 是列表变了（别的会话说了话、改了名、置顶、分组），侧边栏开着、页面在前台才重取第一页，同一份 5 秒内不重取（loadRecent）
   function onSide(msg) {
+    if (msg.sideError) sideStatesErr.value = msg.sideError;
     if (msg.side) {
       const { states, heat } = msg.side;
       if (JSON.stringify(states) !== JSON.stringify(sideStates.value)) sideStates.value = states;
@@ -1413,7 +1481,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       const personaConsent = await confirmPersona(persona);
       const r = await api('/api/sessions', { method: 'POST',
         // 没点过号就用界面上选中的那个（服务器挑好的），不让服务器再挑一次换成别的
-        body: { cwd: tab.cwd, text, ...(images.length ? { images: images.map(im => ({ media_type: im.media_type, data: im.data })) } : {}),
+        body: { cwd: tab.cwd, text, nonce: tab.pending?.[0]?.nonce || null, ...(images.length ? { images: images.map(im => ({ media_type: im.media_type, data: im.data })) } : {}),
                 account: tab.account || pickedAccount(tab.environment) || null, tags,
                 // 没亲手选过模型就交界面上显示的那个（app.js 的 modelOf），所见即所得：不交 null 让服务器自己推；
                 // 什么都没显示才交 null。显示的模型在这个号上没有单价、没接入，由服务器照常拦下并说明，这里不换
@@ -1431,7 +1499,8 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       else store.set('freshTab', fresh);
       rememberPersona(persona);
       const born = new Promise((resolve, reject) => (tab.birthWait = { resolve, reject }));
-      Object.assign(tab, { birth: r.id, running: true, phase: r.phase, phaseAt: Date.now() });
+      Object.assign(tab, { birth: r.id, running: !!r.running, phase: r.phase, phaseAt: Date.now() });
+      diagnosticBirth(tab, r.id);
       await born;
       // 建成了才清：没建成话退回输入框，说明卡片还挂着，再发一次照样算从这几条待办开出
       Object.assign(tab, { todoIds: null, todoNote: null });
@@ -1465,7 +1534,7 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
       for (const g of overview.groups) for (const s of g.sessions) if (s.id === id) s.tags = tags;
       if (rowMap.has(id)) rowMap.get(id).tags = tags;
       tagEdit.open = false;
-      loadTags();
+      retryTags();
     } catch (e) { tagEdit.error = e.message; }
     tagEdit.busy = false;
   }
@@ -1475,16 +1544,16 @@ export function useSessions({ tabs, current, select, openTab, readonly, newFresh
 
   return {
     environments, loadEnvironments, createEnvironment, changeEnvironment, pickEnvironment, homeOf,
-    picker, loadRoot, reloadAccounts, arrived, configError, shareLink, revokeShare, browse, globalSettings, loadSettings, saveSetting, applySettings, pickedAccount, effortList, defaultEffort, defaultModel, openPicker, addTab, submitPath, accounts, defaultAccount,
-    feature, featureBusy, setFeature, switchBusy, setAutoSwitch, canBuzz, buzzBusy, setVibrate, vertTabs, sideTabs, sideTabList, tabbarTuck,pwaCookie, pwaFull, setPwaFull, freshPersona, onlyPrivate, sideOpen, sideView, sideWide, openSide, openMe, sideDone,
-    overview, ovView, ovGroup, byRecent, openedIds, openOverview, pickCard, tagCounts, shownGroups, hoverTag,
+    picker, loadRoot, reloadAccounts, arrived, configError, shareLink, revokeShare, browse, globalSettings, loadSettings, saveSetting, applySettings, pickedAccount, effortList, defaultEffort, defaultModel, apiModels, openPicker, addTab, submitPath, accounts, defaultAccount,
+    feature, featureBusy, setFeature, rewriteBusy, setAwsRewrite, canBuzz, buzzBusy, setVibrate, sideBalance, vertTabs, sideTabs, sideTabList, tabbarTuck,pwaCookie, pwaFull, setPwaFull, freshPersona, onlyPrivate, sideOpen, sideView, sideWide, openSide, openMe, sideDone,
+    overview, ovView, ovGroup, byRecent, openedIds, openOverview, ovDayOptions, widenOverview, pickCard, tagCounts, shownGroups, hoverTag,
     showTests, testsBusy, visibleGroups, othersGroup, othersOpen, archOpen, archCards, tagRowsRef, ovOwn,
     groupsRef, foldAt, cardsOf, openGroups, toggleGroup, archGroup, setArchived, forget, unarchive, cardIn, pinLeave,
-    openDd, toggleDd, recent, recentTabs, loadRecent, openRecent, recentState, sidePins, togglePin, subsOpen, toggleSubs, subsDot, inRow, subsShow, subsOpenRow, subsShown, toggleSubsCold, subsGrow, subsRowsChanged, subsShrink, familyApi, ctxEditApi, family, famDot, famGroups, openFamily, famPin, famSubN,
+    openDd, toggleDd, recent, recentTabs, loadRecent, openRecent, recentState, sidePins, togglePin, subsOpen, toggleSubs, subsDot, inRow, subsShow, subsOpenRow, subsShown, toggleSubsCold, subsGrow, subsRowsChanged, subsShrink, familyApi, ctxEditApi, family, famDot, famGroups, openFamily, famPin, famSubN, notifyKey, sideStates,
     sideMoreRef, sideHasMore, sideMoreState, retryMore, prefillSide, sideDot, sideStatesErr, sideCold, heatNote, sideColdShut, toggleSideCold, famShown,
     sideScrolled, sideMoreBelow, onSideScroll, shortAgo, agoEn, sideFilter, sideFilterLabel, loadSideTags, sideFeed, onSide, recentAge,
     newChat, openNewChat, createChat, openFresh, createFromTab,
-    allTags, tagEdit, openTagEdit, saveTags, tagColors, setTagColor, renamed,
+    allTags, tagLoad, loadTags, retryTags, tagEdit, openTagEdit, saveTags, tagColors, setTagColor, renamed,
     sideGroups, groupsAll, groupsErr, groupsOn, sideSections, sideGroupOpen, toggleSideGroup, moveToGroup, sideFiltering,
     grpEdit, openGroupEdit, saveGroupEdit,
   };

@@ -19,7 +19,14 @@
                     white-space: nowrap; pointer-events: none; }
 .price-num:last-child::after { left: auto; right: 4px; }
 .price-table tr + tr > td { border-top: 1px solid var(--line); }
-.price-name { display: flex; align-items: center; gap: 6px; }
+.price-name-in { display: flex; align-items: center; gap: 6px; }
+/* 第一列（模型）钉在左边：手机上表比屏幕宽、往右滑时模型名不跟着滑走。底色是半透明的 --fill，钉住的格子要垫一层不透明的 --panel，
+   表头那格比别的格多一层 --fill（表头深一层）；右边一道细线分开滑过去的数字 */
+.price-table :is(th, td):first-child { position: sticky; left: 0; z-index: 2; box-shadow: inset -1px 0 0 var(--line);
+                                       background: linear-gradient(var(--fill), var(--fill)), var(--panel); }
+.price-table th:first-child { background: linear-gradient(var(--fill), var(--fill)), linear-gradient(var(--fill), var(--fill)), var(--panel); }
+/* 只画图标的号（acct-tag.js 的 bare）：后面没有编号，图标右边不留空 */
+.acct-tag.bare svg { margin-right: 0; }
 .price-now { font-size: 11px; font-weight: 600; color: var(--me-strong); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; line-height: 1.5; }
 .price-note { display: flex; flex-direction: column; gap: 2px; color: var(--muted); line-height: 1.6; }
 /* 标题里换号的下拉：和标题同一行、同样粗的字 */

@@ -1,6 +1,7 @@
 // 正文里的图片点开看大图（点击查看、能缩放、能保存，按钮只用图标）。
 // 认这几种图：Claude 回复里引用的服务器图片（.md img）、用户气泡里贴的图、工具结果里点开的图（.shot img）、
-// 示意图（svg 本来就画成图片；mermaid 是内联的 svg，序列化成图片再看）。导入时自己挂到整页上，app.js 把 imgView 登记进返回键的层。
+// 示意图（svg 本来就画成图片；mermaid 是内联的 svg，序列化成图片再看），以及输入框里粘贴、拖进来还没发出去的预览图。
+// 导入时自己挂到整页上，app.js 把 imgView 登记进返回键的层。
 // 打开：图从正文里原来的位置放大飞到窗口正中，底下铺一层页面底色的磨砂，按钮那排从下面浮上来；关掉时飞回原位，
 // 原位已经不在窗口里了（滚走了、换了标签页）就原地缩小淡出。缩放：滚轮、触摸板捏合、双指、双击、按钮；放大以后拖着挪，挪不出边。
 // 缩放改的是图的宽高（只有这一个元素重排），不用 transform: scale：位图被 scale 放大时浏览器按原尺寸栅格化再拉伸，会糊。
@@ -11,7 +12,9 @@ import { downloadPath } from './markdown.js';
 
 export const imgView = reactive({ open: false });
 
-const PICK = '.log :is(.md, .fold-body, .shot, .viz-view) img, .log .row.sending .bubble img, .log .viz-view > svg';
+// 吃什么页（eat.js）的照片也点开看大图：页面上画的是小图，data-big 给大图地址
+// 输入框里还没发出去的图（index.html 的 .attachs）：小图是方形裁切的，点开看整张
+const PICK = '.log :is(.md, .fold-body, .shot, .viz-view) img, .log .row.sending .bubble img, .log .viz-view > svg, .eat-page img.eat-zoom, form.composer .attach img';
 const MS = 260, EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
 const MIN = 0.5, MAX = 12;   // 缩放倍数相对「整张放进窗口」那一档
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -43,7 +46,7 @@ document.addEventListener('click', e => {
 
 // 能看的图的地址；mermaid 的内联 svg 补上宽高和命名空间序列化成图片
 function srcOf(el) {
-  if (el.tagName === 'IMG') return el.complete && el.naturalWidth ? el.currentSrc || el.src : '';
+  if (el.tagName === 'IMG') return el.complete && el.naturalWidth ? el.dataset.big || el.currentSrc || el.src : '';
   const r = contentRect(el);
   if (!r.width) return '';
   const c = el.cloneNode(true);
@@ -148,7 +151,7 @@ function open(el, src) {
   root.style.visibility = 'hidden';   // 解码完再露出来起飞，不然头一帧是空白的框
   document.body.append(root);
   // 原位被页面上下的界面压着一截时，这些界面在磨砂底下淡掉，关掉、图落回原位后才淡回来（style.css 同名那段）；没压着就不动它们
-  if (covered(r)) document.documentElement.classList.add('iv-ui-out');
+  if (covered(r, el)) document.documentElement.classList.add('iv-ui-out');
   imgView.open = true;
   bind();
   const me = st;
@@ -169,7 +172,8 @@ function open(el, src) {
 // 回到顶部 / 底部、刻度盘、沉浸开关，加上对话区顶上 64px 的渐隐（.logwrap::before）。收着界面（ui-hide）时都没有。
 // 看透明度：没露出来的（回到顶部平时藏着、刻度盘放不下时淡掉）不算；所以要在挂 iv-ui-out 之前量，挂上以后它们都是 0
 const COVER = '.log:not(.off) > :is(form.composer, p.composer-off, .tools-slot, .tools-fade), .tabbar, .bar-head :is(.icon-btn, .fam-pill), .to-jump, .mm, .immerse-btn';
-function covered(r) {
+// el 是原位那张图：图本身就在这些界面里面的（输入框里还没发出去的图）不算被它压着，不然一打开整个输入框连图一起淡掉，落回去时落进一块空白
+function covered(r, el) {
   if (!r?.width || document.documentElement.classList.contains('ui-hide')) return false;
   const hit = b => b.width > 0 && b.height > 0 && b.right > r.left && b.left < r.right && b.bottom > r.top && b.top < r.bottom;
   const shown = (el, pseudo) => { const cs = getComputedStyle(el, pseudo); return cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0.05; };
@@ -178,7 +182,7 @@ function covered(r) {
     const w = wrap.getBoundingClientRect();
     if (hit({ left: w.left, right: w.right, top: w.top, bottom: w.top + 64, width: w.width, height: 64 })) return true;
   }
-  return [...document.querySelectorAll(COVER)].some(el => shown(el) && hit(el.getBoundingClientRect()));
+  return [...document.querySelectorAll(COVER)].some(c => !c.contains(el) && shown(c) && hit(c.getBoundingClientRect()));
 }
 
 // 磨砂底淡入淡出，按钮从下面浮上来、往下沉走
@@ -201,7 +205,7 @@ export function close() {
   // 不落回原位（原位不在窗口里）就不用等，界面跟着磨砂一起淡回来；开着时正文变了、原位挪到界面底下了，飞回去之前补着淡掉
   const ui = document.documentElement.classList;
   if (!seen) ui.remove('iv-ui-out');
-  else if (!ui.contains('iv-ui-out') && covered(r)) ui.add('iv-ui-out');
+  else if (!ui.contains('iv-ui-out') && covered(r, el)) ui.add('iv-ui-out');
   let gone = false;
   const done = () => {
     if (gone) return;

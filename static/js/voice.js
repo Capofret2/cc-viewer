@@ -60,9 +60,9 @@ export function useVoice({ current, composerInput, autoGrow, globalSettings }) {
   const rec = reactive({ tab: null, state: '', talking: false, provider: '' });
   let run = null;   // 这一次的内部状态，不放进响应式（每 40ms 改一回，不必让整页重画）
 
-  // 波形按钮跟着音量动：直接改按钮上的 --lv，不经 Vue
+  // 波形按钮跟着音量动：直接改按钮上的 --lv，不经 Vue（吃什么发帖框里那颗也是，eat.js）
   const setLevel = lv => {
-    for (const b of document.querySelectorAll('.composer .voice.on')) b.style.setProperty('--lv', Math.min(1, lv * 6).toFixed(2));
+    for (const b of document.querySelectorAll('.composer .voice.on, .eat-mic.on')) b.style.setProperty('--lv', Math.min(1, lv * 6).toFixed(2));
   };
 
   // 输入框里的字 = 开口时光标前的 + 各条连接认出的 + 光标后的

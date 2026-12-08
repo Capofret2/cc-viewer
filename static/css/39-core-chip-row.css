@@ -2,8 +2,15 @@
 /* 小标签那一排：不在任何容器里，就是几个灰字（账号后面照旧一根 5 小时小血条），分三段：模型和强度靠左，权限和上下文在整行正中，账号靠右（grp-l、grp-r 是页面里的先后，镜像后左右正好反过来）；
    指上去、开着卡片时垫一颗实心的浅灰药丸。放不下时权限、模型的字截成省略号，上下文的数字不截。
    平时压在输入框底下（z-index 6，输入框是 7），输入框的阴影才盖得到它；指着它、开着卡片时抬到输入框上面，卡片要盖住输入框 */
-.tools-slot { position: sticky; bottom: -16px; z-index: 6; height: var(--tools-slot-h); margin-bottom: -16px;
-              padding-bottom: var(--tabbar-h, 0px); display: flex; align-items: center; }
+/* --end-slack：贴底几层的余量。正文是小数高度（边写边出时每帧都在变），滚动位置只能停在整像素上，滚到底差着正负半个像素；
+   自然位置要是正好等于贴底的位置，差的是往上那半边时就吸不住，边写边出时整块上下跳 1px。
+   所以输入框的自然位置往下压这么多（头顶多留），槽和淡出带少这么高、贴底的位置抬这么多：总高、看上去的位置都不变，怎么取整都吸着。
+   槽顶上垫同样多，小标签照旧在 48px 正中；淡出带底下少的那截用同色的影子补上（影子不算进能滚的高度） */
+:root { --end-slack: 2px; }
+.tools-slot { position: sticky; bottom: calc(var(--end-slack) - 16px); z-index: 6; height: calc(var(--tools-slot-h) - var(--end-slack)); margin-bottom: -16px;
+              padding-top: var(--end-slack); padding-bottom: var(--tabbar-h, 0px); display: flex; align-items: center; }
+/* 只读实例没有输入框：头顶多留的那截由槽自己留，总高照旧 */
+.log-body + .tools-slot { margin-top: var(--end-slack); }
 .tools-slot:is(:hover, :focus-within, :has(.dd.on)) { z-index: 9; }
 /* 淡出就在这一排：顶上透明（紧挨着输入框底边的正文还看得见），往下 12px（没开底部标签页时正好是这一排的 25%）已经是八成八的页面底色，再晚变浓，
    滑进来的正文会和小标签的字叠在一起看不清；往下接着加深，贴窗口底边那头是十成底色、正文完全淡没（以前到底是九成五）。
@@ -12,7 +19,8 @@
 /* 淡出单独一层（index.html 里紧跟在槽后面的 .tools-fade），和槽一样高、一样贴底，层级 5，永远在小标签（6）和输入框（7）底下：
    以前它是槽的 ::after，悬停时跟着槽抬到 9、盖住输入框底下那截，只好悬停时用遮罩剪掉一段，剪口下面 20px 的淡出一下子变薄、移开又变回去，看着在跳。
    负的上外边距和槽的 -16px 下外边距合并、取最负的那个，正好叠回槽的位置；下外边距 -16px 和槽一样伸进对话区的内边距，能滚的高度不变 */
-.tools-fade { position: sticky; bottom: -16px; z-index: 5; height: var(--tools-slot-h); margin: calc(-1 * var(--tools-slot-h)) -36px -16px; pointer-events: none;
+.tools-fade { position: sticky; bottom: calc(var(--end-slack) - 16px); z-index: 5; height: calc(var(--tools-slot-h) - var(--end-slack));
+                     margin: calc(var(--end-slack) - var(--tools-slot-h)) -36px -16px; box-shadow: 0 var(--end-slack) 0 var(--bg); pointer-events: none;
                      background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent),
                                                  color-mix(in srgb, var(--bg) 88%, transparent) 12px, var(--bg)); }
 .bar-tools { flex: 1; min-width: 0; height: 100%; padding: 0 6px; gap: 2px; }
@@ -27,9 +35,19 @@
 .bar-tools .grp-l { min-width: max-content; }
 .bar-tools .grp-r { justify-content: flex-end; min-width: 0; }
 .bar-tools .grp-c { flex: 0 1 auto; min-width: 0; }
+/* 状态那几颗另包的一层（grp-cs）：不成框，排在中间那段里与按钮同处一行 */
+.bar-tools .grp-cs { display: contents; }
 /* .dd 也得是 flex：不然里头的小标签不跟着外层一起缩，会溢出来压到旁边；卡片按 --hang-left 相对这一格摆 */
 .bar-tools .chip-grp > .dd { position: relative; min-width: 0; display: flex; }
 .bar-tools .chip-grp > .ctx-dd, .bar-tools .ctx-chip { flex: none; }
+/* 已有会话的工作设备收进右上角「⋯」的「工作设备…」（给底栏腾地方）：小标签不画，这一格还留在页面里给卡片定位，
+   绝对定位不占排版（手机上空地均分时不多出一段空）；新会话页右上角没有「⋯」，照旧画这颗（index.html 的 work-menu） */
+.bar-tools .work-dd.work-menu { position: absolute; width: 0; }
+.bar-tools .work-dd.work-menu > .work-chip { display: none; }
+/* 挤的时候先截模型名，最窄留这么宽；权限不跟着缩（手机上只写「权限」两个字，见下面 760px 那段），再挤就把花费并回上下文（app.js 的 fitTools） */
+.bar-tools .chip-grp > .model-dd { min-width: 60px; }
+.bar-tools .chip-grp > .permission-dd { flex: none; }
+.bar-tools .perm-short { display: none; }
 .bar-tools .chip { min-width: 0; max-width: 100%; height: 32px; min-height: 32px;
   display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border: none; border-radius: 999px; background: none; box-shadow: none;
   font-size: 13px; color: var(--muted); transition: background-color 0.15s, color 0.15s; }
@@ -38,7 +56,13 @@
 /* 指上去的浅灰和左上角那几颗圆按钮悬停时同一个灰度（--hover-fill，用户反馈的；以前是 --code） */
 .bar-tools .chip:hover, .bar-tools .dd.on > .chip { background: var(--hover-fill); color: var(--text); border: none; }
 @media (max-width: 760px) {
-  .bar-tools .chip { padding: 0 9px; font-size: 12.5px; }
+  /* 左右 7px：手机上整排放在一行里，每颗省 4px，少截几个字 */
+  .bar-tools .chip { padding: 0 7px; font-size: 12.5px; }
+  /* 左右 7px 内边距加上「Opu…」大约 38px */
+  .bar-tools .chip-grp > .model-dd { min-width: 52px; }
+  /* 权限在窄屏上只写「权限」两个字（宽屏照旧写模式名） */
+  .bar-tools .perm-full { display: none; }
+  .bar-tools .perm-short { display: inline; }
   /* 账号名本来就短，不截，省下地方给模型和权限 */
   .bar-tools .chip-grp > .dd:has(> .acct-chip), .bar-tools .acct-chip { flex: none; max-width: none; }
   /* 手机上宽度不够，中间那段不居中。三段拆开，每颗小标签直接排在这一行里，剩下的地方平均分在每两颗之间
@@ -46,11 +70,13 @@
   .bar-tools .chip-grp { display: contents; }
   .bar-tools .chips { justify-content: space-between; }
   /* 账号小标签不写剩多少，只有名字和底边里的一根细血条：贴在小标签底边里面、离底 4px，
-     浮着不占排版，名字照样在小标签正中间；左右让开 9px，不压进圆角 */
+     浮着不占排版，名字照样在小标签正中间；左右让开 7px（和内边距一样），不压进圆角 */
   .bar-tools .acct-chip { position: relative; }
-  .bar-tools .acct-chip .chip-bar { --r: 1px; position: absolute; left: 9px; right: 9px; bottom: 4px;
+  .bar-tools .acct-chip .chip-bar { --r: 1px; position: absolute; left: 7px; right: 7px; bottom: 4px;
                                     margin-left: 0; width: auto; height: 2px; }
   .bar-tools .acct-pct { display: none; }
+  /* 手机上也只排一行：状态那几颗（grp-cs）照旧 display: contents，和按钮排在同一行里，槽高 48px。
+     挤不下时照 app.js 的 fitTools 按先后让：Remotes 缩成图标加台数、不写思考强度、花费并回上下文，最后才截省略号 */
 }
 /* 小标签弹出的卡片：单独一张大圆角卡片，浮在小标签上面，左边和小标签对齐、左右不出输入框（app.js 的 place 给 --hang-left）。
    动画：从小标签那里（--hang-origin）由小变大长出来，末尾稍微冲过头一点再收回，快而不拖；收起时干脆地缩回去。
@@ -73,5 +99,11 @@
   .bar-tools .dd:hover > .dd-panel {
     opacity: 1; visibility: visible; transform: none;
     transition: opacity 0.14s ease-out, transform 0.42s cubic-bezier(0.3, 1.45, 0.55, 1), visibility 0s;
+  }
+  /* 只有左右两头的账号、模型悬停即弹；中间那几颗（延迟、花费、上下文、权限、Remotes……）点击才弹出并固定（避免鼠标掠过时频繁误触弹出；
+     卡顿那颗以前就单独这样，现在并到这里）。上面和 05 册的 .dd:hover 是通用的，这里用更高的优先级盖回收起的样子；点开（.on）、键盘焦点照旧展开 */
+  .bar-tools .dd:not(.acct-dd, .model-dd, .on, :has(:focus-visible)):hover > .dd-panel {
+    opacity: 0; visibility: hidden; transform: translateY(8px) scale(0.86);
+    transition: opacity 0.12s ease-in 0.08s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0.08s, visibility 0s 0.24s;
   }
 }

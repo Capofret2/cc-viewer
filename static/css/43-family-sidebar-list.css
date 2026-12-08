@@ -32,6 +32,11 @@
 .side-me { display: flex; align-items: center; gap: 10px; min-width: 0; height: 44px; padding: 0 14px 0 6px; border: none; border-radius: 999px;
            background: none; color: var(--text); font-size: 14px; transition: background-color 0.15s; }
 .side-me:hover { background: var(--hover-fill); }
+.side-me .side-balance { flex: none; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.side-me .side-balance:not(.neg) { color: var(--muted); }
+.side-balance-enter-active, .side-balance-leave-active { transition: opacity .15s ease; }
+.side-balance-enter-from, .side-balance-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .side-balance-enter-active, .side-balance-leave-active { transition: none; } }
 .side-me span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-avatar { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--me-strong);
                color: #fff; font-style: normal; font-size: 14px; font-weight: 600; overflow: hidden; }
@@ -56,6 +61,24 @@
 .side-new { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 14px 0 11px; border: none; border-radius: 999px;
             background: var(--fill); color: var(--text); font-size: 13.5px; font-weight: 600; transition: background-color 0.15s; }
 .side-new:hover { background: var(--fill-hi); }
+/* 开着二次元风格界面时，新会话药丸右边叠一条灰度的看板娘剪影蒙版：素材在 live2d/xxlb/side-strip.png，
+   存为「越暗越实」的透明度蒙版，用正文色填充（浅色模式近黑、深色模式白），不带色相；左边渐隐让开文字，点击仍是原按钮。
+   这一层一直在、平时透明，开关一切淡入淡出；素材不在（开源版不带小小蓝白）时蒙版加载不了，整块透明。
+   图的地址带版本号：换了图就加一，样式表一变开着的页面当场换样式时顺带取新图（图本身不在前端推送的指纹里） */
+.side-kanban { position: relative; overflow: hidden; isolation: isolate; }
+.side-kanban::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 60%; z-index: -1; pointer-events: none;
+                      background: var(--text); opacity: 0; transition: opacity 0.35s ease;
+                      -webkit-mask-position: right center, 0 0; mask-position: right center, 0 0;
+                      -webkit-mask-size: auto 100%, 100% 100%; mask-size: auto 100%, 100% 100%;
+                      -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+                      -webkit-mask-composite: source-in; mask-composite: intersect; }
+.side-kanban.kanban::after { opacity: 0.14; }
+.side-new-main::after { -webkit-mask-image: url(../live2d/xxlb/side-strip.png?v=2), linear-gradient(to right, transparent, #000 45%);
+                        mask-image: url(../live2d/xxlb/side-strip.png?v=2), linear-gradient(to right, transparent, #000 45%);
+                        /* 往右推出去 20px，裁掉边缘外侧多余部分。
+                           只写两段式：mask-position 标准不接受「right -20px center」三段式写法，部分浏览器会整条作废退回左上角 */
+                        -webkit-mask-position: calc(100% + 20px) center, 0 0; mask-position: calc(100% + 20px) center, 0 0; }
+@media (prefers-reduced-motion: reduce) { .side-kanban::after { transition: none; } }
 .side-body { display: flex; flex-direction: column; gap: 8px; padding: 0 14px; }
 .side-body > .dd-title { flex: none; padding: 0 6px; }
 /* 侧边栏的会话一项一颗两行的药丸（.side-sess：先照 Gemini 改成一行，用户看了又让改回两行）：电脑上 48px、手机上 52px 高

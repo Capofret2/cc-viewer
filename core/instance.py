@@ -111,6 +111,8 @@
   "key_file": "/绝对路径"}}。用同一台机器上另一个实例的回环时，每个入口一把只开那个号的密钥，网页端选哪个入口就带哪把钥匙；
   请求直接打那个实例的本机接口，不读那边的登录文件，也不让那边的 API 端自动换号。remote_gpt 写一个 GPT 号列表，
   表示翻译层在本机、直接经闸门连（不靠 .bashrc 别名）。
+- 个人记忆：memory 写 true，共用环境的网页会话不管工作目录在哪，都拼进会话所属用户自己的用户级记忆（查看器保管，相当于他自己的
+  用户级 CLAUDE.md），会话里用 ccmem 读写（convo/memory.py）；原生自动记忆、项目的 CLAUDE.md 照常。独立环境没有这一段。
 - 回忆搜索：recall 写 true，共用环境里查看器账号的网页会话在系统提示词里多一段 sessions.py grep 的用法（chat.VIEWER_RECALL）。
   这个脚本要读查看器的数据目录，默认的写法（本机直接运行 sessions.py）只有 Claude 以跑查看器的这个用户运行时才能用。
   分了 run_as 的实例要另写 recall_cmd：会话里运行的回忆命令（到 sessions.py 为止，后面接 grep 和参数），
@@ -123,6 +125,9 @@
   这几个网页账号的待办不存本实例的数据目录，存进那份共用文件里右边那个名字底下；两个实例写同一个文件、同一个名字，就是同一份（见 todos.py）。
 - 频道：channels 写成 {"file": "/绝对路径/channels.json"}，会话之间的群聊存在这份文件里；两个实例写同一份就互通
   （目录要给两边的系统用户开 ACL，见 channels.py）。不写就不开频道。
+- 吃什么：eat 写成 {"dir": "/绝对路径/目录", "center": {"lat", "lng", "name"}, "amap": {"key", "code"}}，店铺、点评、照片存在这个目录里；
+  两个实例写同一个目录就互通（目录给两边的系统用户开 ACL，见 tools/eat.py）。center 是拿不到定位时按哪儿算距离（高德坐标），
+  amap 是高德开放平台的 Key 和安全密钥（还没有就不写）。不写 eat 就不开。
 只用标准库：状态栏脚本、只读模式下都能放心导入。
 """
 import json
@@ -153,10 +158,44 @@ def _default_data() -> Path:
 DATA = Path(os.environ.get("CC_VIEWER_DATA") or _default_data()).expanduser().resolve()
 
 _file = DATA / "instance.json"
+# 自助加的号（accounts/selfadd.py）：用户在网页上把自己的 Amazon Quick 订阅接进来，登记不进原稿
+# （原稿归管理员，查看器写不了），写在数据目录的 selfadd/accounts.json 里，读配置时并进 accounts、api、owners、paid、banned，
+# 之后和原稿里写的号一模一样地参与号表、计价、号主、下架和热重读。只有配置里写了 self_add 才读这份；原稿里已有同名的号以原稿为准。
+SELF_FILE = DATA / "selfadd" / "accounts.json"
+
+
+def _with_self_added(conf: dict) -> dict:
+    if not (conf.get("self_add") or conf.get("native_self_add")) or not SELF_FILE.exists():
+        return conf
+    saved = json.loads(SELF_FILE.read_text())
+    conf = dict(conf)
+    for name, entry in (saved.get("native_accounts") or {}).items():
+        if name in conf.get("accounts", {}) or name in (conf.get("native_accounts") or {}):
+            continue
+        conf["native_accounts"] = {**(conf.get("native_accounts") or {}), name: entry["config"]}
+        conf["owners"] = {**(conf.get("owners") or {}), name: entry["owner"]}
+    extra = saved.get("accounts") or {}   # 在却读不了就报错停下，和配置文件一样
+    conf = dict(conf)
+    for name, e in extra.items():
+        if name in conf.get("accounts", {}):
+            print(f"自助加的号 {name} 和配置原稿里的同名号撞了，以原稿为准", file=sys.stderr, flush=True)
+            continue
+        conf["accounts"] = {**conf["accounts"], name: e["dir"]}
+        conf["api"] = {**(conf.get("api") or {}), name: e["api"]}
+        conf["owners"] = {**(conf.get("owners") or {}), name: e["owner"]}
+        if isinstance(conf.get("paid"), dict):
+            conf["paid"] = {**conf["paid"], name: None}
+        elif isinstance(conf.get("paid"), list):
+            conf["paid"] = [*conf["paid"], name]
+        if e.get("banned"):
+            conf["banned"] = {**(conf.get("banned") or {}), name: e["banned"]}
+    return conf
+
+
 _conf: dict = {}
 if _file.exists():
     # 文件在却读不了、格式不对，就直接报错停下：不能悄悄当成默认配置，拿错号去用
-    _conf = json.loads(_file.read_text())
+    _conf = _with_self_added(json.loads(_file.read_text()))
     _accounts, BANNED, CALL = _conf["accounts"], _conf.get("banned", {}), _conf.get("call", "用户")
     _paid = _conf.get("paid", [])
     MULTI, ADMINS = bool(_conf.get("users")), set(_conf.get("admins", []))
@@ -193,7 +232,18 @@ DEFAULT_EFFORT: str | None = _conf.get("default_effort")
 # Claude 号的网页对话没选过模型、Claude Code 设置里也没写默认模型时，拉起 CLI 带的 --model（server.launch_model）；
 # 不写就不带，按 CLI 自己的默认。GPT 号的默认模型由启动脚本定（GPT_MODELS 的第一个），不归它管。server.py 启动时核对
 DEFAULT_MODEL: str | None = _conf.get("default_model")
-USER_DIRS: bool = bool(_conf.get("user_dirs"))   # 每人一个工作目录（server.user_dir），见开头
+USER_DIRS: bool = bool(_conf.get("user_dirs"))
+# 自助加号（accounts/selfadd.py）：写成 {"names": {"prefix": "aws", "from": 4, "to": 20}, "ports": [18900, 18999], "proxy_port": 7894,
+#  "quickproxy": 程序路径, "gateway": CLIProxyAPI 路径, "register_url": 注册网址, "rates": {in, out, cr, cw, cw1h},
+#  "judge": {url, key_file, model}（可选，quickproxy 判上游是不是拒绝调工具用的便宜模型，见 accounts/selfadd.py 的 _judge_env）}。
+# names 是管理员预先在 Claude 那边备好号目录、别名、启动脚本名单和代理端口表的号名，查看器只在这里面挑；不写就不开放
+SELF_ADD: dict | None = _conf.get("self_add") or None
+if SELF_ADD:
+    _need = ("names", "ports", "proxy_port", "quickproxy", "gateway", "rates")
+    if _miss := [k for k in _need if k not in SELF_ADD]:
+        raise ValueError(f"instance.json 的 self_add 缺了 {'、'.join(_miss)}")
+    if not all(k in SELF_ADD["rates"] for k in ("in", "out", "cr", "cw")):
+        raise ValueError("instance.json 的 self_add.rates 要写 in、out、cr、cw（元/百万 token）")   # 每人一个工作目录（server.user_dir），见开头
 COOKIE: str | None = _conf.get("cookie")
 # 终端里建的会话归谁（见开头 users 的说明）。只在多用户实例里有意义，写错了地方就报错停下，不能当成那些会话有人管着
 TERMINAL_OWNER: str | None = _conf.get("terminal_owner")
@@ -205,10 +255,12 @@ GW_SOCKET: str | None = _conf.get("gw_socket")
 INSTRUCTIONS: str | None = _conf.get("instructions")       # 共用环境注入的说明（见开头）
 PERSONA_SOCKET: str | None = _conf.get("persona_socket")   # ccpersona 的套接字（见开头）
 RECALL: bool = bool(_conf.get("recall"))                    # 提示词里给不给回忆搜索的用法（见开头）
+MEMORY: bool = bool(_conf.get("memory"))                    # 查看器代管每个用户的用户级记忆（见开头，memory.py）
 RECALL_CMD: str | None = _conf.get("recall_cmd")            # 会话里运行回忆的命令，不写是本机直接运行 sessions.py（见开头）
 RECALL_USERS: bool = bool(_conf.get("recall_users"))        # 普通用户能不能用 ccrecall 回忆自己的会话（见开头）
 TODOS_SHARED: dict | None = _conf.get("todos_shared")       # 待办共用的文件和账号对应（见开头）
 CHANNELS: dict | None = _conf.get("channels")               # 频道存在哪份文件（见开头）
+EAT: dict | None = _conf.get("eat")                         # 吃什么存在哪个目录（见开头）
 # 群聊会话（groupchat.py）开放给哪些网页账号：写 true 是所有人，写成列表只给这几个，
 # 写空列表或 false 就谁都不开，不写也是谁都不开
 _group_users = _conf.get("group_users", [])
@@ -224,6 +276,23 @@ def expand(p: str) -> str:
 
 GUEST_DATA = Path(expand(_conf["guest_data"])) if _conf.get("guest_data") else DATA
 ACCOUNTS: dict[str, str | None] = {a: expand(d) if d else None for a, d in _accounts.items()}
+
+# 原生号不混进Claude启动目录表；收费仍复用PAID/PAID_SINCE和账号专属人民币价。
+NATIVE: dict[str, dict] = _conf.get('native_accounts') or {}
+if not isinstance(NATIVE, dict):raise ValueError('native_accounts 必须是对象')
+for _a, _n in NATIVE.items():
+    if not isinstance(_a,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,59}',_a) or _a in ('native-unassigned','native-history') or _a.startswith('native-unpriced-') or _a in ACCOUNTS:
+        raise ValueError('原生账号名称不合法或与普通账号重复')
+    if not isinstance(_n,dict) or not isinstance(_n.get('rates'),dict) or not _n['rates']:
+        raise ValueError(f'原生号 {_a} 必须配置独立人民币单价')
+    try:
+        _since=datetime.fromisoformat(_n['since'])
+        if _since.tzinfo is None:raise ValueError('缺时区')
+    except (KeyError,TypeError,ValueError):raise ValueError(f'原生号 {_a} 必须明确含时区的定价生效时刻') from None
+    PAID_SINCE[_a]=_since.timestamp()
+    for _m,_r in _n['rates'].items():
+        if not isinstance(_m,str) or '@' in _m or not isinstance(_r,dict) or any(type(_r.get(k)) not in (int,float) or not 0<=_r[k]<1e9 for k in ('in','cw','cr','out')):
+            raise ValueError(f'原生号 {_a} 的单价必须完整且为有限非负数')
 
 # 回环只是同一订阅的另一个入口，不增加号池容量，也不能指向另一个回环。
 API_ENTRIES: dict[str, dict] = _conf.get("api_entries") or {}
@@ -263,7 +332,7 @@ def base_account(account):
 # 查看器账号专属的号（instance.json 的 admins_only，比如查看器账号自己拿来测东西的号）：
 # 只有 admins 里的网页账号看得到、用得了。不按号主做，是因为号主那套（替他订满额度）别人照样看得到这个号
 ADMINS_ONLY: set[str] = set(_conf.get("admins_only") or [])
-if _bad := [a for a in ADMINS_ONLY if a not in ACCOUNTS]:
+if _bad := [a for a in ADMINS_ONLY if a not in ACCOUNTS and a not in NATIVE]:
     raise ValueError(f"instance.json 的 admins_only 里 {'、'.join(_bad)} 不在 accounts 里")
 
 
@@ -304,7 +373,7 @@ def remote_billed(account):
 
 
 # 限量号：没写进 free 的号全是（回环跟着底层的号走）
-PAID: set[str] = set() if FREE is None else {a for a in ACCOUNTS if base_account(a) not in FREE}
+PAID: set[str] = (set() if FREE is None else {a for a in ACCOUNTS if base_account(a) not in FREE}) | set(NATIVE)
 
 # 上游代理（见开头的说明）：写了 proxy_port 就经本机这个 HTTP 代理出网，所有号走同一个。
 # 没写又没亲手打开 allow_direct 时，server 启动就退出（server.py 解析完参数先查），proxy_port() 也抛错：
@@ -331,8 +400,20 @@ NO_PROXY = ("没配上游代理，拒绝启动：在数据目录的 instance.jso
 
 
 def proxy_port(account: str) -> int | None:
-    """这个号的网络通讯走本机哪个代理端口；None 是直连，只有 instance.json 亲手打开了 allow_direct 才会这样，没打开就抛错。"""
-    port = _ports.get(base_account(account), DEFAULT_PROXY_PORT)
+    """这个号的网络通讯走本机哪个代理端口；None 是直连，只有 instance.json 亲手打开了 allow_direct 才会这样，没打开就抛错。
+    原生 Antigravity 号（原生号表里的，以及自助登记还没核对完、照 native_self_add.names 起名的）不在号表里，端口表读不到它们那一行，
+    写了 native_self_add.proxy_port 就走它，没写才退回这一组的默认端口。
+    登录、查额度、开会话都经 convo.antigravity.profile 从这里取，同一个号始终一个端口；每次现读 _conf，热重读改了马上生效。"""
+    a = base_account(account)
+    port = _ports.get(a)
+    if port is None and a not in ACCOUNTS:
+        ns = _conf.get("native_self_add") or {}
+        names = ns.get("names") or {}
+        hit = re.fullmatch(re.escape(names["prefix"]) + r"(\d+)", a) if names.get("prefix") else None
+        if ns.get("proxy_port") and (a in NATIVE or (hit and int(names.get("from", 0)) <= int(hit.group(1)) <= int(names.get("to", 10 ** 9)))):
+            port = int(ns["proxy_port"])
+    if port is None:
+        port = DEFAULT_PROXY_PORT
     if port is None and not ALLOW_DIRECT:
         raise RuntimeError(NO_PROXY)
     return port
@@ -379,9 +460,9 @@ for _a, _g in GPT.items():   # 只管展示的倍数：写错了在启动、热�
     _v = _g.get("display_scale")
     if _v is not None and (isinstance(_v, bool) or not isinstance(_v, (int, float)) or _v <= 0):
         raise ValueError(f"gpt 里 {_a} 的 display_scale 要写正数，现在是 {_v!r}")
-GPT_MODELS = ("gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna",   # 网页上给 GPT 号列的模型；第一个是别名里的默认模型
+GPT_MODELS = ("gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna",   # 网页上给 GPT 号列的模型；第一个是别名里的默认模型
               # 快速档：翻译层认 -fast 后缀，按优先处理发给 ChatGPT，单价见 points_rates.json
-              "gpt-6-astra-fast", "gpt-6-sol-fast", "gpt-6.1-sol-fast", "gpt-6-luna-fast")
+              "gpt-6-astra-fast", "gpt-6-sol-fast", "gpt-6.1-sol-fast", "gpt-6.2-sol-fast", "gpt-6.2-astra-fast", "gpt-6-luna-fast")
 
 # 远端 GPT 号：翻译层是本机服务，直接连它，不靠 .bashrc 里的别名。
 _bad_remote_gpt = [a for a in (_conf.get("remote_gpt") or []) if a not in GPT]
@@ -433,6 +514,10 @@ def week_scale(account: str | None) -> float:
 def five_in_week(account: str | None) -> float:
     """这个号 5 小时窗口的 1% 约合本周额度的百分之几：GPT 号、quota_of 里写了的号各写各的，其余按实例的。
     两头都按 Pro 的 1% 算，倍数约掉了，Max 号不写就和 Pro 一样。"""
+    if account and "#" in account:   # 反重力号的额度池（accounts/agy_pool.py）各有各的换算
+        from accounts import agy_pool
+        if agy_pool.is_pool(account):
+            return agy_pool.five_in_week(account)
     if account in QUOTA_OF and "five_in_week" in QUOTA_OF[account]:
         return QUOTA_OF[account]["five_in_week"]
     return float((GPT.get(account or "") or {}).get("five_in_week") or FIVE_IN_WEEK)
@@ -442,6 +527,10 @@ def pts_per_five(account: str | None) -> float:
     """这个号 5 小时额度的 1% 合多少点。GPT 号按周额度同价：它本周的 1% 和这组 Claude 号本周的 1% 一样多点。
     没有 5 小时限额的 GPT 号（WEEK_ONLY）和别的 GPT 号同一套 token 单价，它的「5 小时 1%」就是 GPT_SCALE 这么多点。
     Claude 号一律是 Pro 的 1%（套餐更大的号读数已经乘过 plan_scale），不再按号乘倍数，免得乘两遍。"""
+    if account and "#" in account:   # 反重力号的额度池（accounts/agy_pool.py）各有各的换算
+        from accounts import agy_pool
+        if agy_pool.is_pool(account):
+            return agy_pool.pts_per_five(account)
     if account in GPT:
         if GPT[account].get("pts_per_five"):
             return float(GPT[account]["pts_per_five"])
@@ -477,8 +566,8 @@ API: dict[str, dict] = {a: {**g, "key_file": str(Path(g["key_file"]).expanduser(
                         for a, g in (_conf.get("api") or {}).items() if a in ACCOUNTS}
 # 各家的号在网页上能选的模型，第一个是默认（启动时 ANTHROPIC_MODEL 设的，api_relay.launch_env）。
 # DeepSeek 只接了 Flash；[1m] 让 Claude Code 按 1M 上下文算（官方接入说明就这样写），记录里回的模型名不带它
-# 智谱只接 GLM-5.3：子代理、后台小模型也用它（不用 Flash），单价表只有一个模型要定
-API_MODELS: dict[str, tuple[str, ...]] = {"deepseek": ("deepseek-flash[1m]",), "glm": ("glm-5.3[1m]",)}
+# 智谱接 GLM-5.4（默认）和 GLM-5.3：子代理、后台小模型用默认的那个（不用 Flash）
+API_MODELS: dict[str, tuple[str, ...]] = {"deepseek": ("deepseek-flash[1m]",), "glm": ("glm-5.4[1m]", "glm-5.3[1m]")}
 # 中转站：Anthropic 兼容接口的转发平台，加一个新站只写配置、不改代码。号的配置里写
 # {"vendor": "<站名，小写字母开头>", "relay": {"name": 界面上的平台名, "host": 主站域名, "prefix": 接口路径前缀（没有就不写）,
 #  "models": [能选的模型，第一个是默认], "labels": {模型: 下拉里的名字}}, "key_file", "rates", 需要时再写 model_overrides、cache_ttl、cost_audit}。
@@ -511,6 +600,12 @@ for _a, _g in API.items():
     # 没有单价的模型不许用（rates.unpriced），加号时漏写单价就在启动时说清楚，不等到发话才拦
     if _missing := [m for m in _r["models"] if m.split("[")[0] not in (_g.get("rates") or {})]:
         raise ValueError(f"{_a} 的 rates 里没有 {'、'.join(_missing)} 的单价")
+    if _v == "awsquick":
+        # Amazon Quick 的模型名（claude-quick-smart）Claude Code 不认识、又是 claude- 开头，按 200K 算，只有带 [1m] 才是 1M
+        # （CLAUDE_CODE_MAX_CONTEXT_TOKENS 对它无效）。照 DeepSeek 的 deepseek-flash[1m]：网页能选的、
+        # 拉起时给的模型名都带 [1m]，计价、标签按去掉后缀的名字查；登记里存的照旧不带，在这里补，不用改各号的登记
+        _r["models"] = [m if "[" in m else f"{m}[1m]" for m in _r["models"]]
+        _r["labels"] = {(m if "[" in m else f"{m}[1m]"): v for m, v in _r["labels"].items()}
     RELAY[_a] = {k: _r[k] for k in ("name", "host", "prefix", "models", "labels", "local_port") if k in _r}
 # 同一站的第二把令牌（比如同一个中转站里不同的分组）：站内分组隔开模型目录，一把钥匙进不了两个组，只能一站两个号。
 # present_as 把并进来的号藏到主号名下（选号列表、账号面板都不列），主号的 model_keys 把某些模型指到拿另一把钥匙的号上，
@@ -529,6 +624,14 @@ for _a, _g in API.items():
 def api_models(account: str) -> tuple[str, ...]:
     """这个 API 号在网页上能选的模型，第一个是默认：中转站按号的配置，DeepSeek、智谱按 API_MODELS。"""
     return tuple(RELAY[account]["models"]) if account in RELAY else API_MODELS[API[account]["vendor"]]
+
+
+def relay_model(account: str, model: str | None) -> str | None:
+    """用户写的模型名（ccmodel set、ccsub --model、网页换模型）换成中转站号上登记的那个：Amazon Quick 号的模型名带 [1m]
+    （见上面读中转站配置那段），写 claude-quick-fast 也认成 claude-quick-fast[1m]，不拒绝。号上没有同名的就原样返回，由调用的地方照常核对。"""
+    if not model or account not in RELAY or model in RELAY[account]["models"]:
+        return model
+    return next((m for m in RELAY[account]["models"] if m.split("[")[0] == model.split("[")[0]), model)
 
 
 def model_family(model: str | None) -> str:
@@ -589,32 +692,37 @@ AUTO_ACCOUNTS: set[str] = {a for a in PAID if a in ACCOUNTS and a not in GPT and
 
 # 按时间生效的调价（instance.json 的 price_steps）：
 # [{"since": "2026-11-01T00:00:00+08:00", "factor": 1.1, "accounts": "cc\\d+", "label": "说明"}]。
-# since 以后在号名开头对得上 accounts（正则，re.match，所以「cc1（API回环）」也算 cc1）的号上发的 Claude 模型调用，
+# since 以后在号名开头对得上 accounts（正则，re.match，所以「cc1（API回环）」也算 cc1）的号上发的、模型名开头对得上 models
+# （正则，re.match；不写就是 claude，所以老配置照旧只管 Claude 模型）的调用，
 # 进账本的那份（users._charge_rows 的 paid、blue，前端 points.js 的 callCharge）乘 factor，几段都对得上就连乘。
-# 账本按全部历史重算，since 以前的照旧按原价，所以调价不追溯。额度本身（预测拦截、预定能订多少、拟合）和预定的价格不受影响。改了要重启
+# models 用于按模型名筛选：同一个账号混用不同模型族时，可只对匹配模型的调用应用调价倍数。
+# 账本按全部历史重算，since 以前的照旧按原价，所以调价不追溯。额度本身（预测拦截、预定能订多少、拟合）不受影响。
+# 预定的价格按下单那一刻已生效的倍数乘（reserve.step_of），记进那一批，下过的单不跟着以后的调价变。改了要重启
 PRICE_STEPS: list[dict] = [{**s, "since": datetime.fromisoformat(s["since"]).timestamp(), "factor": float(s["factor"]),
-                            "accounts": s.get("accounts") or ".*"} for s in (_conf.get("price_steps") or [])]
+                            "accounts": s.get("accounts") or ".*"} for s in (_conf.get("price_steps") or [])]   # models 没写就不给，前端照老样子认
 # 账本每次按全部历史重算、每条调用都要问一次：正则在这里编译一次，号对得上哪几段按号记住（号就几十个），之后每条只剩查表
-_STEP_RES = [(s["since"], s["factor"], re.compile(s["accounts"])) for s in PRICE_STEPS]
-_STEPS_OF: dict[str, tuple] = {}
+# 预编译规则与按号匹配的缓存表
+_STEP_RULES = [(s["since"], s["factor"], re.compile(s["accounts"]), re.compile(s.get("models") or "claude")) for s in PRICE_STEPS]
+_STEP_CACHE: dict[str, tuple] = {}
 
 
 def price_step(account: str | None, model: str | None, t: float | None) -> float:
-    """这次调用进账本的那份按原价的几倍收（PRICE_STEPS）：只管 Claude 模型，号或时刻不知道的按原价"""
-    if not _STEP_RES or not account or t is None or not str(model or "").startswith("claude"):
+    """这次调用进账本的那份按原价的几倍收（PRICE_STEPS）：号和模型名都对得上的那几段连乘（models 不写的段只管 Claude 模型），
+    号或时刻不知道的按原价"""
+    if not _STEP_RULES or not account or t is None:
         return 1.0
-    steps = _STEPS_OF.get(account)
+    steps = _STEP_CACHE.get(account)
     if steps is None:
-        steps = _STEPS_OF[account] = tuple((since, f) for since, f, rx in _STEP_RES if rx.match(account))
-    k = 1.0
-    for since, f in steps:
-        if t >= since:
+        steps = _STEP_CACHE[account] = tuple((since, f, mrx) for since, f, rx, mrx in _STEP_RULES if rx.match(account))
+    k, m = 1.0, str(model or "")
+    for since, f, mrx in steps:
+        if t >= since and mrx.match(m):
             k *= f
     return k
 
 # 不开放预定的号（instance.json 的 no_reserve）：打开预定面板、下单都由 reserve.plan 拦下
 # API 号没有额度窗口，用多少扣多少，本来就没有可订的，不用另外写进 no_reserve
-NO_RESERVE: set[str] = {a for a in (_conf.get("no_reserve") or []) if a in ACCOUNTS} | set(API)
+NO_RESERVE: set[str] = {a for a in (_conf.get("no_reserve") or []) if a in ACCOUNTS} | set(API) | set(NATIVE)
 
 # 不参加自动挑号的号（instance.json 的 no_auto）：
 # 所有自动挑号都经 accounts.routes.auto_ranked，在那里跳过；账号表的排序、指名要用都不管。热重读认（reload）
@@ -645,13 +753,77 @@ def expired(account: str, now: float | None = None) -> bool:
 
 # 号主（instance.json 的 owners，见开头的说明）：号 → (用户名, 从这个 unix 秒起算)；没写号主的号，花的钱不流向谁
 OWNERS: dict[str, tuple[str, float]] = {a: (o["user"], datetime.fromisoformat(o["since"]).timestamp() if o.get("since") else 0.0)
-                                        for a, o in (_conf.get("owners") or {}).items() if a in ACCOUNTS}
+                                        for a, o in (_conf.get("owners") or {}).items() if a in ACCOUNTS or a in NATIVE}
 
 
 def owns(user: str | None, account: str) -> bool:
     """这个人是不是这个号的号主。号主用自己的号花的钱又流回自己（users.earnings），所以发话、下预定都不按余额拦
     （users.paid_why、server.can_pay）；号主还能关掉别人在这个号上的预定、撤销自己在这个号上的单。"""
     return user is not None and (OWNERS.get(base_account(account)) or (None,))[0] == user
+
+
+# 热会话名额（instance.json 的 hot_limit，见 accounts/hot_slots.py）：大号上同一时间缓存热着的会话有上限，满了直接不让发。
+# 没写就一个号都不限。写法 {"public": 5, "personal": 1, "owner_extra": {"cc5": 3}, "min_scale": 5, "tiers": ["ultra"], "ultra_min_scale": 20}，
+# 都能省（省了是这里的默认值）：public 每个号大家共用几个，personal 每人自己几个，owner_extra 号 → 号主另加几个（0～5，出资者暂按号主算），
+# min_scale 套餐倍数（plan_scale）到多少的 Claude 号才限，tiers 反重力号检测出的档位是哪几种才限，
+# ultra_min_scale Ultra 号买的档（5 或 20，accounts/agy_scale.py）到多少才限。热重读认（reload，原地换）
+_HOT_KEYS = {"public": 5, "personal": 1, "min_scale": 5, "tiers": ["ultra"], "ultra_min_scale": 20, "owner_extra": {},
+             "public_of": {}, "admin_extra": {}}   # admin_extra：查看器账号在这些号上一共另加几个（合用）{号: 个数}；public_of：按号单写公共名额 {号: 个数}，没写的号照 public
+
+
+def _hot_limit(c: dict) -> dict:
+    h = c.get("hot_limit")
+    if h is None:
+        return {}
+    if not isinstance(h, dict):
+        raise ValueError("instance.json 的 hot_limit 要写成一个对象")
+    if bad := sorted(set(h) - set(_HOT_KEYS)):
+        raise ValueError(f"instance.json 的 hot_limit 里没有 {'、'.join(bad)} 这一项（只认 {'、'.join(_HOT_KEYS)}）")
+    out = {k: h.get(k, v) for k, v in _HOT_KEYS.items()}
+    for k in ("public", "personal"):
+        if type(out[k]) is not int or out[k] < 0:
+            raise ValueError(f"instance.json 的 hot_limit 的 {k} 要写不小于 0 的整数")
+    for k in ("min_scale", "ultra_min_scale"):
+        if type(out[k]) not in (int, float) or out[k] < 1:
+            raise ValueError(f"instance.json 的 hot_limit 的 {k} 要写不小于 1 的数")
+    if not isinstance(out["tiers"], list) or not all(isinstance(t, str) for t in out["tiers"]):
+        raise ValueError("instance.json 的 hot_limit 的 tiers 要写一串档位名（比如 [\"ultra\"]）")
+    if not isinstance(out["owner_extra"], dict):
+        raise ValueError("instance.json 的 hot_limit 的 owner_extra 要写成 {号: 个数}")
+    for a, n in out["owner_extra"].items():
+        if a not in ACCOUNTS and a not in NATIVE:
+            raise ValueError(f"instance.json 的 hot_limit 的 owner_extra 里 {a} 不在 accounts 里")
+        if type(n) is not int or not 0 <= n <= 5:
+            raise ValueError(f"instance.json 的 hot_limit 的 owner_extra 里 {a} 要写 0～5 的整数")
+    if not isinstance(out["admin_extra"], dict):
+        raise ValueError("instance.json 的 hot_limit 的 admin_extra 要写成 {号: 个数}")
+    for a, n in out["admin_extra"].items():
+        if a not in ACCOUNTS and a not in NATIVE:
+            raise ValueError(f"instance.json 的 hot_limit 的 admin_extra 里 {a} 不在 accounts 里")
+        if type(n) is not int or not 0 <= n <= 5:
+            raise ValueError(f"instance.json 的 hot_limit 的 admin_extra 里 {a} 要写 0～5 的整数")
+    if not isinstance(out["public_of"], dict):
+        raise ValueError("instance.json 的 hot_limit 的 public_of 要写成 {号: 个数}")
+    for a, n in out["public_of"].items():
+        if a not in ACCOUNTS and a not in NATIVE:
+            raise ValueError(f"instance.json 的 hot_limit 的 public_of 里 {a} 不在 accounts 里")
+        if type(n) is not int or n < 0:
+            raise ValueError(f"instance.json 的 hot_limit 的 public_of 里 {a} 要写不小于 0 的整数")
+    return {**out, "tiers": list(out["tiers"]), "owner_extra": dict(out["owner_extra"]), "public_of": dict(out["public_of"]), "admin_extra": dict(out["admin_extra"])}
+
+
+HOT_LIMIT: dict = _hot_limit(_conf)
+
+
+def hot_limit_text(h: dict) -> str:
+    """热重读日志里的一句：现在的热会话名额怎么定的。"""
+    if not h:
+        return "不限"
+    extra = "，".join([f"{a} 的号主另加 {n} 个" for a, n in sorted(h["owner_extra"].items()) if n]
+                     + [f"{a} 公共 {n} 个" for a, n in sorted((h.get("public_of") or {}).items())]
+                     + [f"{a} 的管理员合用另加 {n} 个" for a, n in sorted((h.get("admin_extra") or {}).items()) if n])
+    return (f"套餐 {h['min_scale']:g} 倍及以上的 Claude 号、档位 {'/'.join(h['tiers']) or '无'} 的反重力号，"
+            f"每个号公共 {h['public']} 个，每人自己 {h['personal']} 个" + (f"，{extra}" if extra else ""))
 
 
 def promo_factor(account: str | None, t: float | None) -> float:
@@ -701,7 +873,7 @@ _PER_ACCOUNT = ("accounts", "banned", "paid", "free", "owners", "expires", "prom
 def disk_stamp() -> str:
     """配置文件和端口表现在的内容指纹：开窗服务每圈比一次，变了就换成新进程（keeper.py）。读不了的照读不了记，不当成没变"""
     h = hashlib.sha256()
-    for p in (_file, PROXY_TABLE):
+    for p in (_file, PROXY_TABLE, SELF_FILE if SELF_ADD else None):
         if p is not None:
             try:
                 h.update(p.read_bytes())
@@ -755,7 +927,7 @@ def reload(protect=()) -> dict:
         applied, rejected = out["applied"], out["rejected"]
         old_c, new_c = _conf, new._conf
         for k in sorted(set(old_c) | set(new_c)):
-            if k in _PER_ACCOUNT or k in ("auto_promo", "relay_export", "remote_loops", "api"):   # 下面分别核对
+            if k in _PER_ACCOUNT or k in ("auto_promo", "relay_export", "remote_loops", "api", "native_accounts", "native_self_add", "hot_limit"):   # 下面分别核对
                 continue
             a, b = old_c.get(k), new_c.get(k)
             if k == "isolation":   # shared_only 下面按号核对，别的子项照整项比
@@ -763,6 +935,20 @@ def reload(protect=()) -> dict:
                 b = {x: y for x, y in (b or {}).items() if x != "shared_only"}
             if a != b:
                 rejected.append(f"配置项 {k} 改了，要重启才生效")
+        # 原生新号从官方授权后登记的完整价表接入；已有号历史价格/号主不热改。
+        native_added = {a: n for a, n in new.NATIVE.items() if a not in NATIVE}
+        for a in NATIVE:
+            if new.NATIVE.get(a) != NATIVE[a] or new.OWNERS.get(a) != OWNERS.get(a):
+                rejected.append(f"原生号 {a} 的既有价格、起算时间或号主改了，要重启才生效")
+        for a in list(native_added):
+            if a in ACCOUNTS or a not in new.OWNERS:
+                rejected.append(f"原生新号 {a} 重名或缺少号主，未加载")
+                del native_added[a]
+        old_self, new_self = old_c.get("native_self_add") or {}, new_c.get("native_self_add") or {}
+        native_self_changed = old_self != new_self
+        if native_self_changed and (old_self.get("enabled") is not True or new_self.get("enabled") is not True):
+            rejected.append("首次启停原生网页登录需加载接口，不能只热改开关")
+            native_self_changed = False
         if new.DEFAULT_PROXY_PORT != DEFAULT_PROXY_PORT:
             rejected.append(f"这一组的默认代理端口从 {DEFAULT_PROXY_PORT} 改成了 {new.DEFAULT_PROXY_PORT}，要重启才生效")
         # 回环入口、并号的 API 号仍需启动流程；全新的 API 号（api_new）、全新远端 GPT 在下面单独核验，既有路由不热换。
@@ -852,10 +1038,17 @@ def reload(protect=()) -> dict:
             if BANNED.get(a) != new.BANNED.get(a):
                 banned[a] = new.BANNED.get(a)
         expires = {a: new.EXPIRES.get(a) for a in ACCOUNTS if a in new.ACCOUNTS and EXPIRES.get(a) != new.EXPIRES.get(a)}
-        have = set(ACCOUNTS) | set(added)   # 换上以后的号表：没认下的新号不进别的名单
+        have = set(ACCOUNTS) | set(added) | set(NATIVE) | set(native_added)   # 原生号只复用权限/账本，不进入Claude启动表
+        # 原生收费配置不热改；别的号热重读时也不能丢掉原生号的禁止预定。
+        new.NO_RESERVE.update(set(NATIVE) | set(native_added))
         admins_only, no_reserve, no_auto = new.ADMINS_ONLY & have, new.NO_RESERVE & have, new.NO_AUTO & have
         # 先全部算好再一口气换上：中途出错不能只换了一半
         merged = dict(old_c)
+        if native_added:
+            merged["native_accounts"] = {**(old_c.get("native_accounts") or {}), **native_added}
+        if native_self_changed:
+            merged["native_self_add"] = new_self
+            applied.append("原生网页登录的新增号规则已更新")
         accepted_remote = {a: new.REMOTE[a] for a in added if a in remote_new}
         if accepted_remote:
             merged["remote_loops"] = {**(old_c.get("remote_loops") or {}),
@@ -881,7 +1074,7 @@ def reload(protect=()) -> dict:
             merged["api"] = {**old_api, **{a: new_api[a] for a in added_api}}
         for k in ("accounts", "owners", "expires", "promo", "oauth_accounts", "gpt"):
             src = dict(old_c.get(k) or {})
-            src.update({a: v for a, v in (new_c.get(k) or {}).items() if a in added})
+            src.update({a: v for a, v in (new_c.get(k) or {}).items() if a in added or (k == "owners" and a in native_added)})
             if k == "expires":
                 src.update({a: v for a, v in (new_c.get(k) or {}).items() if a in expires})
                 for a in expires:
@@ -898,6 +1091,15 @@ def reload(protect=()) -> dict:
             merged["no_reserve"] = [a for a in new_c.get("no_reserve") or [] if a in have]
         if "no_auto" in new_c or "no_auto" in old_c:
             merged["no_auto"] = sorted(no_auto)
+        # 热会话名额（hot_limit）：只管放不放行，不碰账本，原地换（hot_slots 每次现读 HOT_LIMIT）
+        if new.HOT_LIMIT != HOT_LIMIT:
+            HOT_LIMIT.clear()
+            HOT_LIMIT.update(new.HOT_LIMIT)
+            applied.append(f"热会话名额改成：{hot_limit_text(HOT_LIMIT)}")
+        if "hot_limit" in new_c:
+            merged["hot_limit"] = new_c["hot_limit"]
+        else:
+            merged.pop("hot_limit", None)
         # 按号的额度换算（升了套餐的 Claude 号）：当场换，预定、拦截、挑号下一次取就是新的；已有的预定由调用的地方列进日志
         quota_of = {a: q for a, q in new.QUOTA_OF.items() if a in have}
         quota_changed = sorted(a for a in set(QUOTA_OF) | set(quota_of) if QUOTA_OF.get(a) != quota_of.get(a))
@@ -925,6 +1127,13 @@ def reload(protect=()) -> dict:
                                    "shared_only": list((old_c.get("isolation") or {}).get("shared_only") or []) + [a for a in iso_new if a in added]}
         # 换上：原地增删，别的模块手里的还是这几个对象。先放路由再公开新号，不能短暂落到直连。
         REMOTE.update(accepted_remote)
+        for a, row in native_added.items():
+            PAID_SINCE[a] = new.PAID_SINCE[a]
+            OWNERS[a] = new.OWNERS[a]
+            PAID.add(a)
+            NO_RESERVE.add(a)
+            NATIVE[a] = row
+            applied.append(f"加了原生号 {a}（独立价格、号主及起算时间已加载）")
         for a in added:
             if a in api_new:   # 先放 API 设置和中转站去向再进号表：号表里一有它，发话、计价就会来查这两张表
                 API[a] = new.API[a]
@@ -995,7 +1204,7 @@ def reload(protect=()) -> dict:
                 + (f"，只给 {'、'.join(sorted(s['only']))}" if s["only"] is not None else "")
                 + (f"，不给 {'、'.join(sorted(s['except']))}" if s["except"] else "") for s in AUTO_PROMOS) or "没有"))
         _conf = merged
-        if added_api:
+        if added_api or native_added:
             # 单价表按单价文件的修改时间缓存，号自己的单价是建表时从 API 表读的（rates._build）：不清掉，新 API 号就是「没有单价」、发不了话
             from core import rates
             rates._tables.clear()

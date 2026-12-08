@@ -171,6 +171,7 @@ def _change(user: str, fn):
             old = data.get(key)
             book = copy.deepcopy(_fresh(old))
             out = fn(book)
+            book["revision"] = int(book.get("revision", 0)) + 1
             data[key] = book
             try:
                 _save(path, data)
@@ -468,7 +469,7 @@ def overview(user: str, fresh: bool = False) -> dict:
                     w = _new_item(lst, op, book)
                     items[w["id"]] = w
         info.append(row)
-    return {"groups": [l["name"] for l in lists], "items": items, "lists": info, "pending": len(book["pending"])}
+    return {"groups": [l["name"] for l in lists], "items": items, "lists": info, "pending": len(book["pending"]), "revision": book.get("revision", 0)}
 
 
 def links(it: dict) -> dict:
@@ -550,7 +551,8 @@ def add(user: str, fields: dict, sid: str | None = None) -> dict:
         b["pending"].append(op)
     _change(user, fn)
     lst = next(l for l in book["lists"] if l["name"] == name)
-    return _new_item(lst, op, _book(user))
+    saved = _book(user)
+    return {**_new_item(lst, op, saved), "_revision": saved.get("revision", 0)}
 
 
 def edit(user: str, tid: str, fields: dict, sid: str | None = None) -> tuple[dict, list[str]]:
@@ -581,7 +583,8 @@ def edit(user: str, tid: str, fields: dict, sid: str | None = None) -> tuple[dic
                 b["pending"].append({"id": secrets.token_hex(3), "t": now, "list": lst["name"], "file": orig["file"],
                                      "title": orig["title"], "op": k, "v": v[k]})
     _change(user, fn)
-    return overview(user)["items"].get(tid, it), changed
+    view = overview(user)
+    return {**view["items"].get(tid, it), "_revision": view["revision"]}, changed
 
 
 def check(user: str, tids: list[str]) -> list[str]:

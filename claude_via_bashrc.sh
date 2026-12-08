@@ -12,8 +12,8 @@
 # 没有同名别名时直接运行 claude，配置目录由查看器经 CLAUDE_CONFIG_DIR 给（instance.json 的 accounts）。
 # CC_VIEWER_CWD：查看器经 sudo 换了用户来拉起时（claude_as_user.sh），它自己进不去会话的工作目录，由这里换好身份以后再切。
 # 查看器作为系统服务跑在服务组 ccstack.slice 里时，会话和会话里跑的命令也在这个组里：
-# 查看器、翻译层、代理是 OOMScoreAdjust=-900，这里把 CLI 调回 +300、nice 10（普通用户能往上调），
-# 组里内存撑满时内核先杀会话里最大的进程、不杀查看器，会话把 CPU 跑满时查看器优先。不在这个组里（原来的部署、开窗服务）就什么都不动
+# 查看器、翻译层、代理是 OOMScoreAdjust=-900，这里把 CLI 从继承的 -900 调回 0、nice 10（普通用户能往上调）：
+# 组里内存撑满时内核照旧不杀查看器（-900）、在会话里按真实内存挑最大的杀，同时整机万一 global_oom 时不替其他切片的大进程背锅。不在这个组里就什么都不动
 # 按用户分盘（core/iocg.py）：查看器给了这个用户的 cgroup 就先把自己写进去（经 sudo 换用户的在 claude_as_user.sh 里已经写过），写不进去照常起
 if [ -n "${CC_VIEWER_IOCG:-}" ]; then
     echo $$ > "$CC_VIEWER_IOCG" 2>/dev/null || echo "没能放进按用户分盘的组，照常启动" >&2
@@ -21,7 +21,7 @@ if [ -n "${CC_VIEWER_IOCG:-}" ]; then
 fi
 case "$(cat /proc/self/cgroup 2>/dev/null)" in
     */ccstack.slice/*)
-        echo 300 > /proc/self/oom_score_adj 2>/dev/null || echo "没能调高 oom_score_adj，照常启动" >&2
+        echo 0 > /proc/self/oom_score_adj 2>/dev/null || echo "没能调回 oom_score_adj，照常启动" >&2
         renice -n 10 -p $$ >/dev/null 2>&1 || echo "没能调低优先级，照常启动" >&2
         ;;
 esac

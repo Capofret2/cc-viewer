@@ -10,7 +10,8 @@ GPT 模型例外：表里写的是 GPT 号 5 小时额度的 1%，读的时候�
 import json
 from pathlib import Path
 
-from core.instance import API, GPT, GPT_SCALE, account_family, is_api_model, is_gpt_model, model_family
+from core import peak
+from core.instance import API, NATIVE, PAID_SINCE, GPT, GPT_SCALE, account_family, is_api_model, is_gpt_model, model_family
 
 FILE = Path(__file__).parent.parent / "points_rates.json"
 KEYS = ("in", "cw", "cr", "out")
@@ -44,7 +45,7 @@ def _longest(names, name: str) -> str | None:
 def api_price(account, model):
     """号配置里的原始单价（元 / 百万 token）。先认别名、精确查；查不到按 _edge 取最长的前缀（别名也算），
     和 rate 查「模型@account=号」口径一样：billing_model、platform_costs 的估价都走这里"""
-    config = API.get(account, {})
+    config = NATIVE.get(account) or API.get(account, {})
     bare = (model or '').split('@account=')[0].split('[')[0]
     table, aliases = config.get('rates', {}), config.get('price_aliases', {})
     priced = aliases.get(bare, bare)
@@ -72,6 +73,16 @@ def tiered(r: dict, use) -> dict:
     if r and "over" in r and use is not None and whole_input(use) > r["over"]:
         return {**r, **{k: r["long_" + k] for k in (*KEYS, "cw1h") if "long_" + k in r}}
     return r
+
+
+# 按时段计价的模型（peak.MODELS）号自己配价时，空闲时段的价写成高峰价的倍数："offpeak": 0.5。
+# 同一个模型在不同套餐下的峰谷扣法可能不同（如空闲时段按 1/3 或一半计费），因此允许按账号单独指定空闲倍数
+def _check_offpeak(account, model, row):
+    off = row.get("offpeak")
+    if off is None:
+        return
+    if not peak.priced(model) or isinstance(off, bool) or not isinstance(off, (int, float)) or not 0 < off <= 1:
+        raise ValueError(f"{account} 的 {model} 写了 offpeak：只有按时段计价的模型能写，要是 0 到 1 之间的倍数")
 
 
 def _check_long(account, model, row):
@@ -132,7 +143,7 @@ def _build(price: bool) -> dict[str, dict]:
             del todo[k]
     out = {k: {f: v[f] * (GPT_SCALE if is_gpt_model(k) else YUAN if is_api_model(k) else 1) for f in KEYS} for k, v in out.items()}
     # 中转和订阅可以返回同一个模型名：账号价单独建计价键，绝不覆盖订阅的单价。
-    for account, config in API.items():
+    for account, config in {**API, **NATIVE}.items():
         for model, row in config.get("rates", {}).items():
             _check_long(account, model, row)
             long = row.get("long")
@@ -143,6 +154,12 @@ def _build(price: bool) -> dict[str, dict]:
                                                    if long else {}),
                                                 'yuan': YUAN,
                                                 **({"estimate_only": 1} if config.get("cost_audit") else {})}
+            _check_offpeak(account, model, row)
+            if "offpeak" in row:
+                # 空闲时段的调用模型名带 peak.OFF，billing_model 留着它：单写一条「模型@offpeak@account=号」，各项单价乘倍数
+                full = out[billing_model(model, account)]
+                out[f"{model}{peak.OFF}@account={account}"] = {
+                    k: v * row["offpeak"] if k in (*KEYS, "cw1h") or k.startswith("long_") else v for k, v in full.items()}
         for alias, model in config.get('price_aliases', {}).items():
             if model in config.get('rates', {}):
                 out[f'{alias}@account={account}'] = dict(out[billing_model(model, account)])
@@ -163,11 +180,32 @@ def _build(price: bool) -> dict[str, dict]:
 def billing_model(model: str, account: str | None) -> str:
     """只给统计用的模型名加账号后缀；发给上游的模型名和原始记录不改。
     号自己配了单价表的（中转站），回包里不管是哪个模型都按这个号查价：表里没有的也带后缀，查出来就是没有单价，
-    不能按同名模型退回订阅号的单价（那样会按订阅表凑出一行，整本账报错）"""
-    bare = (model or "").split('@account=')[0].split("[")[0]
-    if api_price(account, bare) is not None or API.get(account, {}).get('rates'):
+    不能按同名模型退回订阅号的单价（那样会按订阅表凑出一行，整本账报错）。
+    空闲时段的后缀（peak.OFF）去掉 [1m] 时也留着，号自己的空闲价（offpeak）按它查；号没配空闲价时就是没有单价"""
+    head = (model or "").split('@account=')[0]
+    bare = head.split("[")[0]
+    if head.endswith(peak.OFF) and not bare.endswith(peak.OFF):
+        bare += peak.OFF
+    if account in NATIVE or api_price(account, bare) is not None or API.get(account, {}).get('rates'):
         return f"{bare}@account={account}"
     return model
+
+
+def native_model(model, account, ts):
+    """原生历史永不套后来的新价；缺归属、缺时刻或生效前都使用明确未定价的键。"""
+    from datetime import datetime
+    try:
+        if type(ts) in (int, float):when = float(ts)
+        else:
+            parsed = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+            when = parsed.timestamp() if parsed.tzinfo is not None else None
+    except (ValueError, TypeError, AttributeError):
+        when = None
+    import math
+    if when is not None and not math.isfinite(when):when = None
+    tag = account if account in NATIVE else 'native-unpriced-' + account if account else 'native-unassigned'
+    if account in NATIVE and (when is None or when < PAID_SINCE[account]):tag = 'native-history'
+    return (model or '').split('@account=', 1)[0] + '@account=' + tag
 
 
 def price_of(account: str | None) -> float:

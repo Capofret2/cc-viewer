@@ -74,6 +74,8 @@ cc-viewer 读取 Claude Code 本地的会话记录并在网页上完整显示，
 - 分身和子会话：会话里用 `ccsub` 把一件事交出去做（分身带着全部上下文，子会话从头开始），在侧边栏中挂在原会话下面，做完自动把结果转回原会话
 - 会话分组、改名、标签和归档：在网页侧边栏中整理，会话里也可以用 `ccgroup`
 - 群聊会话（可选）：把一个会话和它下面的分身、子会话当成一个群聊，成员之间共享用户的话和各自每轮的汇报（需在配置中开启 `group_users`）
+- 用户记忆与定时叫醒（可选）：用 `ccmem` 管理跨会话个人记忆，用 `cctimer` 为会话设定一次性或周期性的定时叫醒任务
+- 完工通知：顶层会话一轮结束时，页面在前台以左上角药丸提醒其他会话完工，切到后台时支持经浏览器 Web Push 推送通知
 
 ## 环境要求
 
@@ -121,7 +123,7 @@ CC_VIEWER_DATA=~/.cc-viewer python3 server.py --port 8777 --mode full
 - `host_name`：界面中对查看器所在机器的称呼，默认为「服务器」
 - `alias_only`：设为 `true` 时，`~/.bashrc` 中没有与账号同名的别名就拒绝启动 CLI（不设则直接运行 `claude`）
 - `xxlb`：已自行放置看板娘模型与 Live2D 运行库（见 `static/js/xxlb.js`）时设为 `true`
-- `pc_setup_url`：电脑安装、卸载脚本的对外地址，不设则使用打开页面时的地址
+- `pc_setup_url`、`share_url`：电脑安装卸载脚本与对外分享链接、Web Push VAPID 标识使用的对外地址，不设则使用打开页面时的地址
 - `default_model`、`default_effort`：新会话默认的模型和思考强度
 - `gw_socket`：开启 ssh 门卫，AI 可连接「设备」页登记的服务器
 - `recall`：设为 `true` 时，管理员的网页会话可以用 `sessions.py grep` 搜索以前所有会话的正文（系统提示词里会附上用法）；`recall_users` 设为 `true` 时，普通用户也可以用 `ccrecall` 搜索自己的会话
@@ -133,8 +135,10 @@ CC_VIEWER_DATA=~/.cc-viewer python3 server.py --port 8777 --mode full
 - `no_auto`：不参加自动挑号的账号列表：新建会话、换号、子会话等自动挑号时一律跳过，账号表里照样列着，指名照样能用；改了热重读即可生效
 - `user_dirs`：设为 `true` 时，新会话页上次停在家目录或没选过工作目录的用户，工作区自动填 `家目录/<用户名>`（没有就新建），使各人的 Claude Code 自动记忆分开
 - `price_steps`：按时间生效的调价，写成一串 `{"since": "<时刻>", "factor": <倍数>, "accounts": "<账号名正则>", "label": "<说明>"}`：`since` 以后在名字匹配 `accounts` 的账号上发的 Claude 模型调用，记入账本的花费乘 `factor`，几段都匹配时连乘
-- `antigravity`：前端是否显示原生接入的账号入口。开源版不含这部分后端，不要写或写 `false`
-- `isolation`、`oauth_accounts`：独立系统用户环境和集中登录的配置，开源版不含这两项功能，不用写
+- `antigravity`、`antigravity_cli`、`native_accounts`：原生 Antigravity CLI 会话接入开关、可执行文件路径（不设则自动在环境变量或 `~/.local/bin/agy` 查找）及账号配置目录映射，详见 `core/instance.py` 开头
+- `self_add`、`native_self_add`：是否允许用户在网页上自助添置与管理 Claude/第三方账号及原生 Antigravity 账号，格式见 `core/instance.py` 开头
+- `memory`：跨会话用户级记忆功能的开关与权限配置（默认开启，会话内可用 `ccmem` 读写）
+- `isolation`、`oauth_accounts`、`eat`：独立系统用户环境、集中登录与内部点评工具的配置，开源版不含这几项功能，不用写
 
 ## 接入模型
 
@@ -158,6 +162,8 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude    # 进入后执行 /login
 **其他兼容 Claude Messages 接口的服务**：`vendor` 填站点名，`relay` 填名称、域名和模型，`rates` 填单价，格式见 `core/instance.py` 开头「中转站」一节。本机自建的转换代理（只许 `127.0.0.1`）在 `relay` 里另写 `local_port`，查看器明文直连该端口，不经账号的代理。
 
 **GPT**：需自备将 Claude Messages 转换为 OpenAI 接口的翻译层，在 `instance.json` 的 `gpt` 中登记账号和翻译层端口，格式见 `core/instance.py` 开头「GPT 号」一节。计价单位和套餐实际大小对不上的账号可写 `display_scale`（正数），选号卡片上的百分比按它放大展示，计费、拦截和预定不受影响。
+
+**Antigravity CLI**：本机已安装 `agy` 时，可在 `instance.json` 中开启 `antigravity` 并在 `native_accounts` 中登记各账号的数据目录，即可在网页中直接创建和续接原生 Antigravity 会话（会话内亦可用 `ccagy` 管理子会话与工作流）。
 
 ## 脚本接口
 
@@ -236,7 +242,7 @@ API 账号按平台公布的单价计算；订阅账号按额度折算估计，�
 
 前端使用了 [Vue](https://vuejs.org/)、[marked](https://marked.js.org/)、[KaTeX](https://katex.org/)、
 [highlight.js](https://highlightjs.org/)、[Mermaid](https://mermaid.js.org/)、[DOMPurify](https://github.com/cure53/DOMPurify)、
-[jsdiff](https://github.com/kpdecker/jsdiff)。
+[jsdiff](https://github.com/kpdecker/jsdiff)、[Leaflet](https://leafletjs.com/)。
 
 ## 许可证
 

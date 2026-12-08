@@ -1,38 +1,46 @@
 // 主程序：显示设置 + 把各块接起来。具体逻辑都在各自的模块里
 const { createApp, ref, computed, watch, nextTick, provide } = Vue;
 const { reactive } = Vue;
-import { api, persistRef, persistReactive, touch, fileName, clock, kilo, kiloInt, ago, shortModel, modelName, modelFamily, say, fail, who, OFFPEAK, buzz, LONG_MS, menuPop, todoSplit } from './util.js';
+import { api, persistRef, persistReactive, touch, fileName, clock, kilo, kiloInt, ago, shortModel, modelName, modelTier, modelFamily, say, fail, who, OFFPEAK, buzz, LONG_MS, menuPop, todoSplit, dn } from './util.js';
+import { vGrow } from './flow.js';
 import { ItemRow, procMark } from './item-row.js';
 import { Isle } from './isle.js';
 import { fitGlyphs } from './glyph.js';
 import { useTabs, openOnServer } from './tabs.js';
+import { applyReply } from './state-sync.js';
 import { loadQun } from './qun.js';
 import { useMinimap } from './minimap.js';
 import { useChat, MODE_TIPS } from './chat.js';
+import { useSendFix } from './send-fix.js';
 import { ComposerText } from './composer-text.js';
 import { useSessions } from './sessions.js';
+import { useNotify } from './notify.js';
 import { useMenu, ContextMenu } from './menu.js';
-import { ASK_RE } from './markdown.js';
+import { ASK_RE, vMd } from './markdown.js';
 import { exportMarkdown } from './export.js';
 import { useSearch } from './search.js';
 import { TagPicker } from './tag-picker.js';
 import { FreshRipple } from './fresh-ripple.js';
 import { UiSelect } from './ui-select.js';
 import { XxlbLive2d, XxlbCredit, XxlbThemes } from './xxlb.js';
-import { AcctTag, acctNumWidth } from './acct-tag.js';
+import { AcctTag, acctNumWidth, siteNames } from './acct-tag.js';
+import { vPriceTags } from './acct-ptags.js';
 import { PALETTE, autoColor, tagStyle, tagHue } from './tag-color.js';
-import { useQuota, QuotaBar, QuotaCell, QuotaSegs } from './quota.js';
+import { useQuota, QuotaBar, QuotaCell, QuotaSegs, ACCOUNT_TYPES, ACCOUNT_TITLES, agyPoolOf } from './quota.js';
 import { useReserve, longPress } from './reserve.js';
-import { spentText, pointsVer, SpentPts, SplitPop, rateKey, yuanRate, callPoints, AVG_CALL, FEN, splitPop } from './points.js';
+import { spentText, pointsVer, SpentPts, SplitPop, rateKey, yuanRate, priceStep, callPoints, AVG_CALL, FEN, splitPop } from './points.js';
 import { useUsers } from './users.js';
 import { GrantPlan } from './plan.js';
 import { useStats, LineChart, BarChart } from './stats.js';
-import { useLatency, LatencyChart } from './latency.js';
+import { useLatency, LatencyChart, LatencyDd } from './latency.js';
 import { startScreenClock } from './screen-clock.js';
+import { startDiagnostics } from './diagnostics.js';
 import { useQuotaRound, QuotaPie } from './quota-round.js';
 import { useDevices } from './devices.js';
+import { useSelfAdd } from './selfadd.js';
 import { usePersonas } from './personas.js';
 import { useTodos } from './todos.js';
+import { useEat, EatPage, EAT_CMDS, eatOn, eatNote } from './eat.js';
 import { useReviewBoard, ReviewBoard } from './review-board.js';
 import { useVoice } from './voice.js';
 import { useAvatar } from './avatar.js';
@@ -40,6 +48,7 @@ import { CtxViews, useCtxMap } from './ctx-ring.js';
 import { CtxManage } from './ctx-manage.js';
 import './ripple.js';   // 点按水波：导入时自己挂到整页上
 import { imgView, close as closeImgView } from './img-view.js';   // 正文图片点开看大图：导入时自己挂到整页上
+import './web-push.js';   // 前端推送：开发者推了新版，开着的页面当场换样式、换模板，换不了的（变了脚本）不替用户刷新，等用户自己刷新（ops/web_push.py）
 import { useBack } from './back.js';
 import { groupDrag } from './side-drag.js';
 import { tagFit } from './tag-fit.js';
@@ -105,7 +114,7 @@ const pinSwipe = {
 };
 
 createApp({
-  components: { Isle, ComposerText, ItemRow, ContextMenu, TagPicker, FreshRipple, UiSelect, XxlbLive2d, XxlbCredit, XxlbThemes, AcctTag, SpentPts, SplitPop, QuotaBar, QuotaCell, QuotaSegs, QuotaPie, CtxViews, CtxManage, GrantPlan, LineChart, BarChart, ReviewBoard , LatencyChart },
+  components: { Isle, ComposerText, ItemRow, ContextMenu, TagPicker, FreshRipple, UiSelect, XxlbLive2d, XxlbCredit, XxlbThemes, AcctTag, SpentPts, SplitPop, QuotaBar, QuotaCell, QuotaSegs, QuotaPie, CtxViews, CtxManage, GrantPlan, LineChart, BarChart, ReviewBoard , LatencyChart, LatencyDd, EatPage },
   setup() {
     // 设置全都记在这台设备的浏览器里，改了自动写回去
     // 思考默认不显示：CC 不把真正的思考写进记录，这些块基本是空的
@@ -130,13 +139,14 @@ createApp({
 
     const { tabs, active, current, scroller, rows, setLog, load, connect, select, close, openTab, openSid,
             loadEarlier, loadLater, loadHead, loadTail, trim, stepTab, ensureLoaded, newFresh, promote, pushQuiet, pushEvery, pushLost,
-            retrySync } = useTabs({ show, onSettings: () => sessions.loadSettings(),
+            retrySync, syncState, pendingText, retryQun, takeBirth } = useTabs({ show, onSettings: () => sessions.loadSettings(),
                                     // 侧边栏随推送下发（server.side_feed_tick）：消息交给 sessions.js，下发着没有由它决定停不停轮询
-                                    onSide: msg => sessions.onSide(msg), onSideFeed: on => { sessions.sideFeed.value = on; },
+                                    onSide: msg => (msg.done ? notify.onDone(msg.done) : sessions.onSide(msg)), onSideFeed: on => { sessions.sideFeed.value = on; },
                                     // 推送断过又连上（多半是服务器重启）：侧边栏开着就马上重取第一页，不等下一个 30 秒
                                     onResume: () => sessions.sideOpen.value && !document.hidden && sessions.loadRecent({ flip: true }) });   // 标签页栏一直开着，不用 single
     // 屏幕时间实测（screen-clock.js）：后端有这个功能、登录了才开始记
     startScreenClock({ tabs, current });
+    startDiagnostics({ tabs });
 
     // 常驻：最近看过的几个标签留着已经画好的内容，切过去很快；更早的切走就释放，省内存。
     // 留几个由用户在设置里定
@@ -419,10 +429,11 @@ createApp({
     // 在输入框、弹出的卡片和下拉、本身能左右滚的地方（宽到要滚的代码块、表格，hScrolls 认）上划不算，那些地方的手指要留给它们自己；
     // 代码块、表格本身不进 NO_SWIPE：窄的不用滚，在上面照样能划开（不然正文表格上右滑拉不出侧边栏）。
     // 往右划两头都要，按起手的位置分开：输入框顶边往下（输入框、底下那排小标签）
-    // 左右划切标签页，上面和中间往右划打开侧边栏、往左划不管。标签页栏本身不算（它不在对话区里，触摸到不了这里），留给它自己横滚。
+    // 左右划切标签页，上面和中间往右划打开会话栏，窄屏往左划打开账号栏。标签页栏本身不算（它不在对话区里，触摸到不了这里），留给它自己横滚。
     // 这时输入框没在打字（没有焦点）也能起手，在打字时照旧留给移光标、选字
     let swipe = null;
-    const NO_SWIPE = '.tool-wrap, textarea, input, .dd-panel, .ui-select-list, .plus-menu';
+    // 吃什么页的地图、地图上那一叠卡片、弹出的店铺页和分享（eat.js）：手指留给拖地图、翻卡片、滚照片
+    const NO_SWIPE = '.tool-wrap, textarea, input, .dd-panel, .ui-select-list, .plus-menu, .eat-map, .eat-deck, .eat-mask';
     // 手指底下到 stop 为止，有没有能左右滚的
     function hScrolls(el, stop) {
       for (; el && el !== stop; el = el.parentElement) {
@@ -430,9 +441,10 @@ createApp({
       }
       return false;
     }
-    const swipeStart = e => {
+    const swipeStart = (e, account = false) => {
       const ta = e.target.closest('form.composer textarea');
-      const free = !e.target.closest(NO_SWIPE) || (ta && ta !== document.activeElement);
+      const free = account ? !e.target.closest('textarea, input, .ui-select-list, .plus-menu')
+        : !e.target.closest(NO_SWIPE) || (ta && ta !== document.activeElement);
       const y = e.touches[0]?.clientY;
       swipe = e.touches.length === 1 && free && !hScrolls(e.target, e.currentTarget)
         ? { x: e.touches[0].clientX, y, t: Date.now(), low: lowZone(e.currentTarget, y) } : null;
@@ -451,6 +463,7 @@ createApp({
     }
     // 跟手翻页的弹簧还没停稳时手指按下：当场接住（见下面 grab）。pager 只在有标签页栏、正在翻页时才有，别的时候只多这一下判空
     const onTouchStart = e => {
+      if (e.touches.length !== 1 && sd?.drag) sideRelease(0, true);
       swipeStart(e);
       if (pager && !pager.drag && swipe && canDragTabs()) grab(e);
     };
@@ -467,8 +480,10 @@ createApp({
     const FLUNG_MS = 600, TAP_LATE = 100;
     let flungAt = -Infinity, sideTap = null, sideClicks = 0;
     const onSideTouchStart = e => {
-      swipeStart(e);
-      if (sd?.anim && swipe && e.touches.length === 1) { grabSide(e); sd.tapOnly = true; }
+      const right = e.currentTarget.classList.contains('acct-drawer-wrap');
+      swipeStart(e, right);
+      if (e.touches.length !== 1 && sd?.drag) sideRelease(0, true);
+      if (sd?.anim && sd.right === right && swipe && e.touches.length === 1) { grabSide(e); sd.tapOnly = true; }
       const t = e.touches[0];
       sideTap = e.touches.length === 1 && performance.now() - flungAt < FLUNG_MS
         ? { x: t.clientX, y: t.clientY, at: performance.now(), target: e.target } : null;
@@ -480,6 +495,7 @@ createApp({
       if (Date.now() - sideQuiet < 400) { e.preventDefault(); e.stopPropagation(); }
     };
     const onSideTouchMove = e => {
+      if (e.touches.length !== 1) { sideTap = null; if (sd?.drag) sideRelease(0, true); return; }
       if (sideTap && Math.hypot(e.touches[0].clientX - sideTap.x, e.touches[0].clientY - sideTap.y) > 10) sideTap = null;
       if (!swipe || swipe.noDrag || e.touches.length !== 1) return;
       const t = e.touches[0];
@@ -489,8 +505,9 @@ createApp({
         return sideMove(t.clientX);
       }
       if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      if (dx >= 0 || Math.abs(dy) >= Math.abs(dx) * 0.7 || sd || sessions.sideWide.value || !sessions.sideOpen.value
-          || !startSideDrag(e.currentTarget.querySelector('.side-scroll'), t.clientX, true)) swipe.noDrag = true;
+      const right = e.currentTarget.classList.contains('acct-drawer-wrap'), dir = right ? -1 : 1;
+      if (dx * dir >= 0 || Math.abs(dy) >= Math.abs(dx) * 0.7 || sd || sessions.sideWide.value || !drawerOpen(right)
+          || !startSideDrag(e.currentTarget.querySelector(right ? '.acct-body' : '.side-scroll'), t.clientX, true, right)) swipe.noDrag = true;
     };
     const onSideTouchEnd = e => {
       if (sd?.drag) sideRelease(e.changedTouches[0].clientX, false, sd.tapOnly);
@@ -523,7 +540,7 @@ createApp({
     const peeks = ref([]);   // 要露脸却没有画好内容的标签页编号，各拿一页「正在打开」顶上
     let pager = null;
     const SPRING = 0.02;     // 弹簧的角频率（每毫秒）：临界阻尼，两三百毫秒停稳
-    const canDragTabs = () => !sessions.sideOpen.value && swipe.low;
+    const canDragTabs = () => !sessions.sideOpen.value && !acctDrawerOpen.value && !acctDrag.value && swipe.low;
     // 往右划拉出侧边栏是跟手的：横着往右拖起来以后，侧边栏从左边跟着手指露出来，拖多远露多少，压暗的那层跟着加深；
     // 松手按露出来的多少定：过了一半就打开，不到一半收回去；轻轻一甩（过 0.3px/ms）按甩的方向算，原来那样短短一划照样能打开。
     // 只在窄屏的抽屉上这样，宽屏常驻的往右划照旧直接打开。拖的时候靠 sideDrag 让侧边栏先露出来，松手定了打开才置上 sideOpen，
@@ -533,14 +550,19 @@ createApp({
     // 不每帧重画（不标的话拖的时候每一帧都要重画）；拖的时候不去取最近的会话，
     // 免得结果半路回来、重画列表卡几帧，松手打开时 openSide 再取；对话区是 touch-action: pan-y（style.css），横着起手浏览器不当成滚动接走。
     // 阴影是单独一层 .side-glow，透明度跟着露出的比例走：收着时侧边栏挪出屏幕，阴影不会在屏幕边上多留一条再一下子没了
-    const sideDrag = ref(false);
+    const sideDrag = ref(false), acctDrag = ref(false);
+    // 左右共用同一套跟手、速度判定、接住和就位反馈；只有方向与开关不同。
+    const drawerOpen = right => right ? acctDrawerOpen.value : sessions.sideOpen.value;
+    const drawerDrag = right => right ? acctDrag : sideDrag;
     // 正在拖（drag）或松手后正在滑到位（anim）的这一下。滑的时候手指按在侧边栏、压暗处上就接住（不然收回的半路没法往右拉；按住没挪就抬手的是点击，接着滑完、点击照常放行）；
     // 收起的滑到屏幕外就清空、整层放开触摸（pointer-events: none），手指马上落回对话区能再拉出来，不等 side-in 的退场放完
     let sd = null;
     let hiding = null, hideTimer = 0;   // 收起滑完、等退场放完再撤行内样式的那一下
     sideBusy = () => !!sd;
     const SIDE_MS = 260;   // 和 style.css 里 side-in 的时长一样
-    const canDragSide = dx => dx > 0 && !sd && !sessions.sideWide.value && !sessions.sideOpen.value && !swipe.low;
+    const canDragSide = dx => dx > 0 && !sd && !sessions.sideWide.value && !sessions.sideOpen.value && !acctDrawerOpen.value && !swipe.low;
+    const canDragAccount = (dx, page) => dx < 0 && !sd && !sessions.sideWide.value && !sessions.sideOpen.value && !acctDrawerOpen.value
+      && !swipe.low && page.matches('main.log') && !readonly.value && !!current.value && !!document.querySelector('.acct-chip');
     function sideReset(g) {
       if (g.side) Object.assign(g.side.style, { transition: '', transform: '', willChange: '' });
       for (const el of [g.shade, g.glow]) if (el) Object.assign(el.style, { transition: '', opacity: '', willChange: '' });
@@ -566,34 +588,37 @@ createApp({
       if (el && !el.matches(NO_TAP) && !e.target.matches('.switch input')) buzz('tap');
     }, true);
     // 一甩就开的那一下拖加滑可能比进场还短，进场放完时 sd 已经没了：刚由 sideRelease 振过的（settledAt）也不再振
-    let dragHid = false, settledAt = 0;
-    function sideSettled() {
-      if (dragHid) return void (dragHid = false);
-      if (!sd && performance.now() - settledAt > 200) buzz('settle');
+    const sideFeedback = [{ hid: false, at: 0 }, { hid: false, at: 0 }];
+    function sideSettled(right = false) {
+      const f = sideFeedback[+right];
+      if (f.hid) return void (f.hid = false);
+      if ((!sd || sd.right !== right) && performance.now() - f.at > 200) buzz('settle');
     }
     // 收起放完：在侧边栏里点会话、新会话时，侧边栏收起和会话区翻页几乎同时到位，只振翻页那一下。
     // 翻页是同一下点出来的，开始得和收起一样早、早半拍到位，所以看翻页是不是刚开始过；没开底部标签页没有翻页，照旧振收起这一下
-    function sideHidden() {
-      if (performance.now() - slideAt < SLIDE_MS + 400) return void (dragHid = false);
-      sideSettled();
+    function sideHidden(right = false) {
+      if (!right && performance.now() - slideAt < SLIDE_MS + 400) return void (sideFeedback[0].hid = false);
+      sideSettled(right);
     }
     // 退场还没放完又点两条横线打开了：马上撤掉收着时的样式，照常放进场。
     // sessions 在下面才建好，watch 会当场读一次 getter，所以等 setup 跑完再挂（直接挂会让整个页面起不来）
     nextTick(() => watch(() => sessions.sideOpen.value, v => {
-      if (v && hiding && !sd) { sideReset(hiding); stopHiding(); }
-      if (v) dragHid = false;   // 退场被打断，不会放完
+      if (v && hiding && !hiding.right && !sd) { sideReset(hiding); stopHiding(); }
+      if (v) sideFeedback[0].hid = false;   // 退场被打断，不会放完
     }));
     // closing：在开着的侧边栏上往左拖收起。它本来就显示着，当场找到、量好宽度，从整张露着（off 取宽度）起算；
     // 拖的时候同样置上 sideDrag，松手定了收起、sideOpen 先落下，侧边栏也照样留着滑完再藏。返回假就是没找到侧边栏，这一下不拖
-    function startSideDrag(page, x, closing) {
-      if (!closing) sessions.sideView.value = 'main';
+    function startSideDrag(page, x, closing, right = false) {
+      if (right) acctWarm();
+      else if (!closing) sessions.sideView.value = 'main';
+      if (hiding && hiding.right !== right) sideReset(hiding);
       stopHiding();   // 上一下的退场还没放完：样式归这一下管，不再撤
-      sideDrag.value = true;
+      drawerDrag(right).value = true;
       // 起手越过门槛的这一点也记进速度历史：短短一甩可能只再来一两个触摸点，不记它就算不出速度、甩不动
-      sd = { drag: true, closing, x0: x, page, off: closing ? Infinity : 0, w: 0, hist: [{ x, t: performance.now() }], frame: 0, side: null, shade: null, glow: null };
+      sd = { drag: true, closing, right, dir: right ? -1 : 1, x0: x, page, off: closing ? Infinity : 0, w: 0, hist: [{ x, t: performance.now() }], frame: 0, side: null, shade: null, glow: null };
       if (closing) {
         sideRender();
-        if (!sd.side) { sd = null; sideDrag.value = false; return false; }
+        if (!sd.side) { sd = null; drawerDrag(right).value = false; return false; }
         sd.off = sd.w;
       }
       if (page) page.style.overflowY = 'hidden';
@@ -604,8 +629,9 @@ createApp({
       const g = sd;
       g.frame = 0;
       if (!g.side) {
-        g.side = document.querySelector('.side-wrap > .side');
-        g.shade = document.querySelector('.side-wrap > .side-shade');
+        const wrap = document.querySelector(g.right ? '.acct-drawer-wrap' : '.side-wrap');
+        g.side = wrap?.querySelector(':scope > .side');
+        g.shade = wrap?.querySelector(':scope > .side-shade');
         g.glow = g.side?.querySelector(':scope > .side-glow');
         if (!g.side || !g.shade || !g.glow) return void (g.side = null);
         g.wrap = g.side.parentElement;
@@ -614,8 +640,10 @@ createApp({
         Object.assign(g.side.style, { transition: 'none', willChange: 'transform' });
         for (const el of [g.shade, g.glow]) Object.assign(el.style, { transition: 'none', willChange: 'opacity' });
       }
+      // 首次呼出时价签才量好宽度，运动外壳随之扩展；只读布局尺寸，不逐帧重排。
+      if (g.right) g.w = g.side.offsetWidth || 1;
       const off = Math.min(g.off, g.w);
-      g.side.style.transform = `translateX(${off - g.w}px)`;
+      g.side.style.transform = `translateX(${g.dir * (off - g.w)}px)`;
       g.shade.style.opacity = g.glow.style.opacity = off / g.w;
     }
     // 滑到半路被接住：停在这一帧的位置（读过渡算到哪儿了），撤掉过渡，这一下直接算拖，往哪边都跟（free），不用再过 10px 门槛
@@ -623,26 +651,28 @@ createApp({
       const g = sd, x = e.touches[0].clientX;
       clearTimeout(g.timer);
       g.anim = false;
-      g.off = Math.max(0, Math.min(g.w, g.w + new DOMMatrix(getComputedStyle(g.side).transform).m41));
+      g.off = Math.max(0, Math.min(g.w, g.w + g.dir * new DOMMatrix(getComputedStyle(g.side).transform).m41));
       for (const el of [g.side, g.shade, g.glow]) el.style.transition = 'none';
       sideRender();
       Object.assign(g, { drag: true, free: true, grabbed: true, x0: x, off0: g.off, hist: [{ x, t: performance.now() }],
-                         page: e.currentTarget.querySelector('.side-scroll') });
+                         page: e.currentTarget.querySelector(g.right ? '.acct-body' : '.side-scroll') });
       if (g.page) g.page.style.overflowY = 'hidden';
-      sideDrag.value = true;
+      drawerDrag(g.right).value = true;
     }
     function sideMove(x) {
       const g = sd, now = performance.now();
-      g.off = g.free ? Math.max(0, Math.min(g.w, g.off0 + x - g.x0))
-        : g.closing ? Math.max(0, g.w + Math.min(0, x - g.x0)) : Math.max(0, x - g.x0);
+      const dx = g.dir * (x - g.x0);
+      g.off = g.free ? Math.max(0, Math.min(g.w, g.off0 + dx))
+        : g.closing ? Math.max(0, g.w + Math.min(0, dx)) : Math.max(0, dx);
       g.hist.push({ x, t: now });
       while (g.hist.length > 2 && now - g.hist[0].t > 100) g.hist.shift();
       if (!g.frame) g.frame = requestAnimationFrame(sideRender);
     }
     // 松手：定下打开还是收回，从手指停下的地方滑过去；cancel 是被系统收走的触摸，回到起手时的样子（拉出来的收回，收起的留着，接住的停到近的那头）。
     // tap：滑的半路接住、没挪就抬手（点了一下），接着朝接住前的方向（g.open）滑完，点击不吞
-    function sideRelease(x, cancel, tap = false) {
-      const g = sd, now = performance.now(), was = sessions.sideOpen.value;
+    function sideRelease(x, cancel, tap = false, target = null) {
+      const g = sd, now = performance.now(), was = drawerOpen(g.right);
+      clearTimeout(g.timer);
       g.drag = false;
       if (!cancel) flungAt = now;   // 接下来一小会儿里侧边栏上的点按可能被浏览器吃掉，见 sideTap
       if (g.page) g.page.style.overflowY = '';
@@ -650,31 +680,36 @@ createApp({
       sideRender();
       if (g.grabbed && !tap) sideQuiet = Date.now();
       const h = g.hist.find(q => now - q.t <= 80) || g.hist[g.hist.length - 1];
-      const vx = h && now - h.t > 0 ? (x - h.x) / (now - h.t) : 0;
-      const open = tap && g.open != null ? g.open
+      const vx = h && now - h.t > 0 ? g.dir * (x - h.x) / (now - h.t) : 0;
+      const open = target != null ? target : tap && g.open != null ? g.open
         : cancel && !g.free ? !!g.closing : !cancel && Math.abs(vx) > 0.3 ? vx > 0 : g.off > g.w / 2;
       g.open = open;
       g.tapOnly = false;
       // 从收着拉出来的才走 openSide（从会话那一页看起）；收到半路又拉回来的直接置回去，还停在原来那页
-      if (open && !sessions.sideOpen.value) {
-        if (g.free || g.closing) sessions.sideOpen.value = true;
-        else sessions.openSide();
+      if (g.right) {
+        if (open) sessions.openDd.value = 'account';
+        else if (sessions.openDd.value === 'account') sessions.openDd.value = '';
+      } else {
+        if (open && !sessions.sideOpen.value) {
+          if (g.free || g.closing) sessions.sideOpen.value = true;
+          else sessions.openSide();
+        }
+        if (!open && sessions.sideOpen.value) sessions.sideOpen.value = false;
       }
-      if (!open && sessions.sideOpen.value) sessions.sideOpen.value = false;
-      if (!g.side) { sideDrag.value = false; sd = null; return sideReset(g); }
+      if (!g.side) { drawerDrag(g.right).value = false; sd = null; return sideReset(g); }
       const ms = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : SIDE_MS;
       void g.side.offsetWidth;   // 先让手指停下的那个位置生效，下面换上过渡才从这里滑过去
-      Object.assign(g.side.style, { transition: `transform ${ms}ms cubic-bezier(0.2, 0.7, 0.2, 1)`, transform: open ? 'translateX(0)' : 'translateX(-100%)' });
+      Object.assign(g.side.style, { transition: `transform ${ms}ms cubic-bezier(0.2, 0.7, 0.2, 1)`, transform: open ? 'translateX(0)' : `translateX(${-g.dir * 100}%)` });
       for (const el of [g.shade, g.glow]) Object.assign(el.style, { transition: `opacity ${ms}ms ease`, opacity: open ? 1 : 0 });
       g.anim = true;
       g.timer = setTimeout(() => {
         g.anim = false;
-        sideDrag.value = false;
+        drawerDrag(g.right).value = false;
         if (sd === g) sd = null;
-        if (open !== was) { buzz('settle'); settledAt = performance.now(); }   // 滑到位了振一下；没拉开、弹回原样的不振
+        if (open !== was) { buzz('settle'); sideFeedback[+g.right].at = performance.now(); }   // 滑到位了振一下；没拉开、弹回原样的不振
         if (open) return sideReset(g);   // sideOpen 已经接上，直接撤样式
         // 收起的：滑到屏幕外就放开触摸；v-show 还要放一遍 side-in 的退场，放完、藏起来以后才撤样式，不然撤掉的那一帧会闪出整张侧边栏
-        dragHid = true;   // 接下来那遍退场是拖出来的（收起了的上面已经振过，没拉开弹回去的本来就不振）
+        sideFeedback[+g.right].hid = true;   // 接下来那遍退场是拖出来的（收起了的上面已经振过，没拉开弹回去的本来就不振）
         g.wrap.style.pointerEvents = 'none';
         hiding = g;
         hideTimer = setTimeout(() => { sideReset(g); stopHiding(); }, SIDE_MS + 40);
@@ -741,6 +776,7 @@ createApp({
       if (!pager.frame) pager.frame = requestAnimationFrame(render);
     }
     const onTouchMove = e => {
+      if (e.touches.length !== 1 && sd?.drag) { sideRelease(0, true); swipe = null; return; }
       if (!swipe || swipe.noDrag || e.touches.length !== 1) return;
       const t = e.touches[0];
       if (sd?.drag) return sideMove(t.clientX);
@@ -750,6 +786,7 @@ createApp({
         if (Math.abs(dy) >= Math.abs(dx) * 0.7) { swipe.noDrag = true; return; }
         // 窄屏上往右拖、这里不切标签页：拉出侧边栏，从越过门槛那一刻起算
         if (canDragSide(dx)) { startSideDrag(e.currentTarget, t.clientX); return; }
+        if (canDragAccount(dx, e.currentTarget)) { startSideDrag(e.currentTarget, t.clientX, false, true); return; }
         // 竖着走的（上面）、这里不能切标签页的（还在翻却没接住的也是）：这一下不拖（松手时照旧看是不是往下拉）
         if (pager || !canDragTabs()) { swipe.noDrag = true; return; }
         startPager(e.currentTarget);
@@ -879,16 +916,26 @@ createApp({
     const readonly = ref(true);
     const chat = useChat({ current, stickToBottom: minimap.stickToBottom, readonly, pushQuiet, pushEvery,
                            createFrom: (tab, text, images) => sessions.createFromTab(tab, text, images), gptTab: tab => isGpt(acctOf(tab)),
-                           familyTab: tab => familyOf(acctOf(tab)), relayTab: tab => relayOf(acctOf(tab)),
+                           familyTab: tab => familyOf(acctOf(tab)), relayTab: tab => relayOf(acctOf(tab)), apiModels: fam => sessions.apiModels.value?.[fam],
+                           nativeModes: tab => sessions.accounts.value.find(x => x.name === acctOf(tab))?.modes || null,
+                           nativeFeatures: tab => sessions.accounts.value.find(x => x.name === acctOf(tab))?.nativeFeatures || null,
+                           accountFamily: name => familyOf(name), accountDefaultModel: name => sessions.accounts.value.find(x => x.name === name)?.effort?.model || '',
+                           openPath: p => openTab(p), closeTab: t => close(t),
+                           attachmentOpen: t => tabs.value.some(x => Vue.toRaw(x) === Vue.toRaw(t)),
                            // 状态那行的主语：建好的会话用服务器简报里的卡名，新会话标签页还在建时用下拉里选中的那张
                            personaName: tab => (tab.fresh
-                             ? personas.pc.cards.find(c => c.id === sessions.freshPersona(tab))?.name : tab.persona) || '' });
+                             ? personas.pc.cards.find(c => c.id === sessions.freshPersona(tab))?.name : tab.persona) || '',
+                           // 查看器自己的斜杠指令 /吃什么（eat.js）：开了吃什么的人才有，发话前换成给 AI 的说明
+                           slashExtra: () => (eatOn(sessions.globalSettings.features) ? EAT_CMDS : []),
+                           slashNote: t => (eatOn(sessions.globalSettings.features) ? eatNote(t) : t) });
     // 人设卡（personas.js）：新建会话时交给服务器的是界面上选中的那张
     const personas = usePersonas();
     const sessions = useSessions({ tabs, current, select, openTab, readonly, newFresh, promote, personaOf: personas.personaOf,
                                    rememberPersona: personas.rememberPersona, confirmPersona: personas.confirmPersona,
                                    // 新会话发话时交界面上显示的模型（modelOf 在下面定义，发话时才调，那时早就有了）
                                    shownModel: tab => modelOf(tab).model });
+    // 完工提醒（notify.js）：别的会话一轮做完了，页面在前台时左上角药丸提醒，在后台时弹系统通知（Chrome、火狐经网页推送；安卓壳自己弹）
+    const notify = useNotify({ current, family: sessions.family, sideStates: sessions.sideStates, pushKey: sessions.notifyKey, openSid });
     // 端到端卡顿指示：纯前端定时探测现有轻量接口，刷新页面即可生效。
     const latencyMonitor = useLatency();
     // 新会话标签页没点过号时选中的号：服务器按设置挑好的（独立环境另挑一个），挑不出来是空
@@ -930,16 +977,63 @@ createApp({
       if (same(tab.webModel)) return { model: tab.webModel, set: true };
       if (!tab.fresh && same(tab.model)) return { model: tab.model, set: false };
       const own = settingsOf(tab).model, dflt = fam === 'claude' && sessions.defaultModel.value;
+      // 新会话选号也走换号弹窗的默认顺序；上面的手选优先，已有会话不重选。首句由 shownModel 提交同一个模型。
+      if (tab.fresh && fam === 'antigravity') {
+        const preferred = chat.nativePreferred(relay || [], own);
+        if (preferred) return { model: preferred.value, set: false };
+      }
       if (own || !dflt) return { model: fullModel(own) || '', set: false };
       return { model: dflt, set: false, dflt: true };
     };
+    // 快速是同一个 GPT 模型的两种实际代号。开关从会话当前代号读，不另存一份可能过期的偏好。
+    const menuModel = computed(() => {
+      const t = current.value;
+      if (!t) return '';
+      return t.fresh || t.runModel ? modelOf(t).model : t.webModel || (chat.info.tab === t.id && chat.info.data?.model) || modelOf(t).model;
+    });
+    const modelMenu = computed(() => {
+      const list = chat.modelList.value, t = current.value;
+      if (!t || !isGpt(acctOf(t)) || relayOf(acctOf(t))) return list;
+      const ids = new Set(list.map(m => m.value));
+      return list.filter(m => !(m.value.endsWith('-fast') && ids.has(m.value.slice(0, -5))))
+        .map(m => ids.has(m.value + '-fast') ? { ...m, fast: m.value + '-fast' } : m);
+    });
+    // 反重力号的模型菜单按额度池分两段，和账号卡片里的两颗药丸对应；认不出池的放最后、不加小字。别的号照旧一整段
+    const modelGroups = computed(() => {
+      const list = modelMenu.value, t = current.value;
+      if (!t || familyOf(acctOf(t)) !== 'antigravity') return [{ key: 'all', title: '', items: list }];
+      return [['gemini', 'Gemini'], ['other', 'Claude、GPT'], ['', '']]
+        .map(([key, title]) => ({ key: key || 'rest', title, items: list.filter(m => agyPoolOf(m.value) === key) }))
+        .filter(g => g.items.length);
+    });
+    const fastPair = computed(() => modelMenu.value.find(m => m.fast && (chat.isModel(m.value, menuModel.value) || chat.isModel(m.fast, menuModel.value))));
+    const fastOn = computed(() => !!fastPair.value && chat.isModel(fastPair.value.fast, menuModel.value));
+    const menuTarget = m => fastOn.value && m.fast ? m.fast : m.value;
+    function toggleFast(el) {
+      const want = el.checked;
+      el.checked = fastOn.value;   // 以切换结果为准，失败时保留原档
+      if (fastPair.value) chat.setModel(want ? fastPair.value.fast : fastPair.value.value);
+    }
     // pending：定下的这档还没有请求用上过（服务器比对最近一条回复记的实际强度，见 server.Tab.sync_effort），
     // 界面上灰着，并写明这一轮还按哪档（used）、什么时候改用新的。
     // 没选过的，有回复就照最近一条回复记的实际强度写（actual），设置是推测、回复上记的才是 CLI 真按的那档；还没有回复才按设置推。
     // 设置里的默认模型常写成别名（opus），按模型写的键是全名（claude-opus-5-5），别名去对全名里的那一段（同服务器 settings_level）。
     // 设置里也没给这个模型写的，服务器拉起 CLI 时带实例的默认档（defaultEffort，server.launch_effort），照它写（dflt），不说「来自 CC 默认设置」
+    // 反重力号的思考强度绑在模型上（服务器 acp_viewer.launch_pair）：菜单只列基础名，每项带这个模型有的几档（efforts），只有一档的是 []；
+    // 旧后端不给 efforts 是 null，照原来列全部五档
+    const agyEfforts = tab => relayOf(acctOf(tab))?.find(x => x.value === modelOf(tab).model)?.efforts ?? null;
+    const effortChoices = tab => (familyOf(acctOf(tab)) === 'antigravity' && agyEfforts(tab)) || sessions.effortList.value;
     const effortOf = tab => {
-      if (familyOf(acctOf(tab)) === 'antigravity') return { level: null, set: false };
+      if (familyOf(acctOf(tab)) === 'antigravity') {
+        // 反重力会话只看用户定过的那档（agy 起的时候带 --effort），不看 Claude Code 的设置；旧后端没接就不显示。
+        // 没定过的：有几档的模型服务器一律带一档（建好的会话快照给 nativeEffort，新会话页按 high、没有 high 用第一档），照它写（dflt）；只有一档的没有强度
+        const row = sessions.accounts.value.find(x => x.name === acctOf(tab)), opts = agyEfforts(tab);
+        if (opts && !opts.length) return { level: null, set: false };
+        const chosen = ((tab.fresh ? row?.nativeFeatures : tab.nativeFeatures) || []).includes('effort') && (tab.fresh ? tab.webEffort : tab.effort);
+        if (chosen && (!opts || opts.includes(chosen))) return { level: chosen, set: true, pending: !tab.fresh && !!tab.effortPending };
+        const dflt = (!tab.fresh && tab.nativeEffort) || (opts && (opts.includes('high') ? 'high' : opts[0]));
+        return dflt ? { level: dflt, set: false, dflt: true } : { level: null, set: false };
+      }
       const chosen = tab.fresh ? tab.webEffort : tab.effort;
       if (chosen) return { level: chosen, set: true, pending: !tab.fresh && !!tab.effortPending, used: tab.usedEffort };
       if (!tab.fresh && tab.usedEffort) return { level: tab.usedEffort, set: false, actual: true };
@@ -958,6 +1052,12 @@ createApp({
       sessions.reloadAccounts(rowOut);   // 下架的号那一行先收起来再换号表（rowOut 在下面定义，到这里调用时早就有了）
       people.loadMe();
     });
+    // 号主改了自己号的折扣（/api/quota 的 promoVersion 变了）：重新要身份，账号表上的特惠标签跟着变，不用刷新页面（最多晚一分钟，同额度）。
+    // 第一次取到（null 变成数）不算变；旧后端不给，什么都不做
+    watch(() => quota.quota.promoVersion, (v, old) => {
+      if (v == null || old == null || v === old) return;
+      people.loadMe();
+    });
     // 账号页上的余额曲线、我的号、用量小图和用量统计页（stats.js）
     const stats = useStats({ accounts: sessions.accounts, quota, sideWide: sessions.sideWide });
     // 每次打开账号页取一次（各自一分钟或半分钟内不重取）；额度要现取，我的号的血条照它画
@@ -971,11 +1071,14 @@ createApp({
     // 长按（电脑右键）账号看本轮额度；旧后端没有这个接口时照旧打开预定（quota-round.js 的 onOld）。
     // 号主的「接受他人预定」「折扣」直接放在本轮额度里，不藏进「预定额度」
     const reserve = useReserve({ loadQuota: quota.loadQuota, loadMe: people.loadMe });
-    const round = useQuotaRound();
+    // 反重力号分 Gemini、Claude/GPT 两个额度池（后端给了 reserve 才分，旧后端照旧一张图）
+    const poolsOf = a => (quota.quota.agy?.[a]?.reserve ? [[`${a}#gemini`, 'Gemini'], [`${a}#other`, 'Claude/GPT']] : null);
+    const round = useQuotaRound(poolsOf);
     function accountRound(account) {
+      if (!account) return;   // 小标签写着「选择账号」时长按：还没有号，没有本轮额度可看
       sessions.openDd.value = '';
       round.openRound(account, () => reserve.openReserve(account));
-      reserve.loadOwnerCtl(account);
+      reserve.loadOwnerCtl(account, poolsOf(account));   // 反重力号两个池各有一根折扣条
     }
     // 设备页（devices.js）：哪里解决不了就开个新对话，把问题写进输入框，用户看一眼再发
     function askClaude(text) {
@@ -988,9 +1091,15 @@ createApp({
       say('问题写进新对话的输入框了，看一眼没问题就发送', { ms: 4000 });
     }
     const devices = useDevices({ askClaude, meReady: people.meReady });
+    // 自助加号：加好、停用、恢复以后名下和号表马上重取（名下 30 秒内不重取，所以先清掉时间戳）
+    const selfAdd = useSelfAdd({ onAdded: () => { stats.owned.at = 0; stats.loadOwned(); sessions.reloadAccounts(); } });
     // 待办页（todos.js）：盖住对话区；换到别的会话（侧边栏里挑、搜索、从待办页点会话、发到新会话）就收起
     const todos = useTodos({ openTab, scroller, openFresh: o => sessions.openFresh(o), afterDraft: () => nextTick(chat.autoGrow) });
-    watch(active, () => todos.closeTodos());
+    // 吃什么页（eat.js）：和待办页一样盖住对话区，两页互相顶替；换到别的会话就收起
+    const eat = useEat();
+    const overPage = computed(() => todos.td.open || eat.ea.open);   // 有整页盖着对话区：会话自己的按钮（「⋯」、分身药丸……）不画
+    const closePages = () => { todos.closeTodos(); eat.closeEat(); };
+    watch(active, closePages);
     // 审稿看板（review-board.js）：自动审稿的会话才有入口，看的是正在看的会话，换到别的会话就收起。
     // 父会话自己没审过、开出的分身子会话审过的也有入口（看左上角分身药丸那份 family 里的 review）
     const review = useReviewBoard(sessions.family);
@@ -1004,6 +1113,10 @@ createApp({
     // 讯飞语音输入（voice.js）：配过的人输入框里多一个波形按钮，识别出的字写进开口时那个标签页的草稿
     const voice = useVoice({ current, composerInput: chat.composerInput, autoGrow: chat.autoGrow, globalSettings: sessions.globalSettings });
     chat.setVoiceBusy(voice.voiceOn);   // 语音输入开着时不让发（chat.js 的 send）
+    // 「发送中」气泡出岔子以后的核对、重发、取回、取消
+    const sendFix = useSendFix({ tabs, redeliver: chat.redeliver, composerInput: chat.composerInput, autoGrow: chat.autoGrow, openTab, takeBirth, syncRecords: retrySync, nativeTab: chat.nativeTab });
+    // 吃什么的发帖框也用这一套语音输入（和输入框里那颗按钮同一个条件：自己配了讯飞、用查看器账号那份、或者选了 DeepSeek）
+    eat.bindVoice?.(voice, () => { const v = sessions.globalSettings.voice; return !!(v?.service || v?.shared || v?.use === 'deepseek'); });
     // 侧边栏的账号页顶上直接列出自己的设备：每次打开账号页取一次设备列表
     watch(() => sessions.sideOpen.value && sessions.sideView.value === 'me' && people.me.devices,
           v => { if (v) devices.loadDevices(); });
@@ -1016,18 +1129,27 @@ createApp({
     const modeShort = m => MODE_LABEL[m] || m;
     const EFFORT_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
     const effortLabel = e => EFFORT_LABEL[e] || e;
+    // 草稿身份只认本次回复的证据；未知时不拿上次模型或下次选择补位。
+    const draftHead = (tab, g) => {
+      const call = tab.rows.find(x => x.kind === 'call' && x.mid === g.mid);
+      const model = call?.model || g.parts.find(x => x.model)?.model;
+      const effort = call?.effort || g.parts.find(x => x.effort)?.effort;
+      return { name: model ? modelName(model) : '', cls: model ? modelTier(model) : '', effort: effort ? effortLabel(effort) : '' };
+    };
     // 设置里写的别名（opus、sonnet）modelName 认不出、原样返回，这里补个首字母大写；别的认不出的编号照原样写
-    const chipModel = m => { const n = modelName(m); return /^[a-z]+$/.test(n) ? n[0].toUpperCase() + n.slice(1) : n; };
-    // 所有前端账号列表共用：显示本周订完的整组放最后，按界面上写的重置时刻排；不知道时刻的放这组末尾。
-    // 其余号仍按自动挑号的规矩排，不改服务器挑号，也不改用户已选的号。
-    const sortedAccounts = computed(() => {
-      const keys = Object.fromEntries(sessions.accounts.value.map(a => {
-        const q = quota.quotaCells(a.name);
-        return [a.name, q.weekOut ? [1, q.week?.at || Infinity]
-          : [0, ...quota.rankKey(a.name, !!people.paidBlock(a, current.value, quota.hasBlue(a.name)), !!a.api)]];
-      }));
-      return sessions.accounts.value.filter(a => !a.hidden).sort((x, y) => quota.byRank(keys[x.name], keys[y.name]));
+    // 小标签上 Gemini 只写短型号名（如 Gemini 4 Carbon 简写为 Carbon，同 Claude 简写为 Opus）；气泡头部、模型菜单照旧写全名
+    const chipModel = m => { const n = modelName(m, { compactGpt: true }).replace(/^Gemini [0-9.]+ /, ''); return /^[a-z]+$/.test(n) ? n[0].toUpperCase() + n.slice(1) : n; };
+    // 尚未选反重力模型时沿用新会话原有的模型优先级；已有反重力会话按输入框里选定的模型所在池排序。
+    const agySortModel = computed(() => {
+      if (chat.nativePick.open) return chat.nativePick.model;
+      if (current.value && familyOf(acctOf(current.value)) === 'antigravity') return menuModel.value;
+      const models = sessions.accounts.value.filter(a => quota.accountType(a) === 'agy' && !a.banned && !quota.accountExpired(a))
+        .flatMap(a => a.relay?.models || []);
+      return chat.nativePreferred(models)?.value || '';
     });
+    // 所有选号共用类型顺序和到期过滤；本周用尽只在本组置后，不与其他类型比较排序分数。
+    const sortedAccounts = computed(() => quota.sortedAccounts(sessions.accounts.value,
+      (a, blue) => people.paidBlock(a, current.value, blue), agySortModel.value));
     // 账号面板先列此刻能选的号；被封、已搬走或当前身份不能用的限量号只在横线下说明原因。
     // 余额透支了，但在这个号上还有预定的蓝，照样能用（用蓝不扣钱）。
     // 留给独立环境的集中登录号（后端的 private_only）共用环境的面板里不列（只改显示）；
@@ -1041,12 +1163,12 @@ createApp({
         // 被封、搬走的号选不了；此刻付不起的限量号（余额是 0、游客）照样能选（选号不花钱，
         // 发话时服务器 check_paid 才拦），payWhy 写为什么现在用不了，选中它时表底下一行红字说出来
         if (a.banned) unavailable.push({ ...a, why: a.note || '不可用' });
-        else available.push({ ...a, why: '', payWhy: people.paidBlock(a, current.value, quota.hasBlue(a.name)) || '' });
+        else available.push({ ...a, why: '', payWhy: people.paidBlock(a, current.value, quota.hasBlue(a.name, agySortModel.value)) || '' });
       }
       return { available, unavailable };
     });
     // 设置页「新会话默认账号」能选的号：被封、订阅到期的不列；共用的 Claude 订阅号（不是 API 号）只有号主能固定，
-    // 别人固定它没有意义，「自动」会挑此刻最宽裕的。已经设了的照旧列着（选择是用户的数据，不悄悄换掉），服务器 set_settings 同一个规矩
+    // 别人固定它没有意义，「自动」会挑此刻最宽裕的。已设且未到期的照旧列着；到期只隐藏候选，不改用户存下的设置
     const defaultChoices = computed(() => sortedAccounts.value.filter(a => {
       if (a.noDefault) return false;
       if (a.name === sessions.globalSettings.mine) return true;
@@ -1057,63 +1179,221 @@ createApp({
     // 用不了的号（被封、搬走的墓碑）默认收成一行「另有 N 个号用不了」，点了才展开（多的时候十几个，
     // 原来一行行全列着，账号卡片一限高，被挤得只剩一行的反而是能选的号）。看板账号卡片和新会话账号表共用这一个开关
     const deadOpen = ref(false);
-    // 看板账号卡片把号分成两段：能用的直接列（按余额计费的也在里面，位置跟着 rankKey 走）；本周用完的（weekOut）收成一行，点了才展开。
-    // 选着的号照样露着（keep）。全是后两种时没有什么可比的，不收、也不写那一行
-    const waitOpen = ref(false);
+    // 每种类型内部把本周用尽的收成一行；各组独立展开，选着的未到期号照样露着（keep）。
+    const waitOpen = reactive({});
     // 账号卡片关着时不画表格：号多时表格有几千个元素，以前一直画着、只靠样式藏，整页每重画一次都要把它们过一遍。
     // 鼠标移进这一格、键盘聚焦、点开时才画（acctLive）；三样都没了，等收起的动画放完（样式里最长 0.35 秒）再拆掉。
     // 画出来以后卡片变大，panelWatcher 照常按新尺寸重摆、量限高
     const acctLive = ref(false);
+    const acctDrawerOpen = computed(() => !sessions.sideWide.value && sessions.openDd.value === 'account');
+    const acctTo = ref('');
+    nextTick(() => { acctTo.value = '#acct-drawer-slot'; });
+    function closeAcctDrawer() {
+      if (sd?.right) sideRelease(0, true, false, false);
+      else if (sessions.openDd.value === 'account') sessions.openDd.value = '';
+    }
+    // 选模型弹窗不能叠在手机账号抽屉后面；先收原菜单，草稿仍不改原账号。
+    watch(() => chat.nativePick.open, on => {
+      if (on) { closeAcctDrawer(); sessions.openDd.value = ''; }
+    });
+    // 选中同一个号也能收起；切换失败、运行中被拒仍留在原地。
+    async function pickAccount(name) {
+      const tab = current.value;
+      if (!tab) return;
+      await chat.setAccount(name);
+      if (acctDrawerOpen.value && current.value === tab && (tab.nextAccount || tab.account) === name) closeAcctDrawer();
+    }
     let acctCold = 0;
     const acctWarm = () => { clearTimeout(acctCold); acctLive.value = true; };
     const acctCool = dd => {
       clearTimeout(acctCold);
       acctCold = setTimeout(() => {
-        if (sessions.openDd.value !== 'account' && !dd?.matches(':hover, :focus-within')) acctLive.value = false;
+        if (!acctDrag.value && sessions.openDd.value !== 'account' && (!sessions.sideWide.value || !dd?.matches(':hover, :focus-within'))) acctLive.value = false;
       }, 400);
     };
     watch(() => sessions.openDd.value === 'account', on => (on ? acctWarm() : acctCool(document.querySelector('.acct-dd'))));
+    watch(acctDrag, on => on ? acctWarm() : acctCool(document.querySelector('.acct-dd')));
+    watch(acctDrawerOpen, on => {
+      if (on) {
+        sessions.sideOpen.value = false;
+        sideFeedback[1].hid = false;
+        if (hiding?.right && !sd) { sideReset(hiding); stopHiding(); }
+        quota.loadQuota();
+      }
+      if (sd?.right && sd.anim && sd.open !== on) sideRelease(0, true, false, on);
+    });
+    watch(() => sessions.sideOpen.value, on => { if (on && acctDrawerOpen.value) closeAcctDrawer(); });
+    // 换会话、转屏跨过抽屉门槛时撤掉旧拖动，避免把旧会话的选号或位移带过去。
+    watch([active, () => sessions.sideWide.value, readonly], () => {
+      if (sd?.right) {
+        const g = sd; clearTimeout(g.timer); cancelAnimationFrame(g.frame);
+        if (g.page) g.page.style.overflowY = '';
+        sideReset(g); sd = null; swipe = null; acctDrag.value = false;
+      }
+      if (hiding?.right) { sideReset(hiding); stopHiding(); }
+      if (sessions.openDd.value === 'account') sessions.openDd.value = '';
+    });
     // 每个号的额度格子只算一次（quotaCells 不便宜；以前 weekOut 前后各算一遍，号多时每次重画都明显变慢）
     const acctSections = (rows, keep) => {
-      const cells = new Map(rows.map(a => [a.name, quota.quotaCells(a.name)]));
-      const cell = a => cells.get(a.name);
-      const out = rows.filter(a => cell(a).weekOut), plain = rows.filter(a => !cell(a).weekOut);
-      if (!plain.length) return [{ key: 'all', rows, keep }];
-      const first = out.map(cell).filter(q => q.week?.at).sort((x, y) => x.week.at - y.week.at)[0];
-      return [{ key: 'plain', rows: plain, keep },
-        ...(out.length ? [{ key: 'out', rows: out, keep, open: waitOpen.value, toggle: () => (waitOpen.value = !waitOpen.value),
-                            label: `本周已用尽 · ${out.length} 个${first?.week.reset ? `，最早 ${first.week.reset} 重置` : ''}` }] : [])];
+      const visible = rows.filter(a => !quota.accountExpired(a));
+      const cells = new Map(visible.map(a => [a.name, quota.quotaCells(a.name)]));
+      return ACCOUNT_TYPES.flatMap(type => {
+        const group = visible.filter(a => quota.accountType(a) === type);
+        if (!group.length) return [];
+        const out = group.filter(a => cells.get(a.name).weekOut), plain = group.filter(a => !cells.get(a.name).weekOut);
+        const first = out.map(a => cells.get(a.name)).filter(q => q.week?.at).sort((x, y) => x.week.at - y.week.at)[0];
+        const title = ACCOUNT_TITLES[type];
+        return [...(plain.length ? [{ key: `${type}-plain`, title, rows: plain, keep }] : []),
+          ...(out.length ? [{ key: `${type}-out`, title: plain.length ? '' : title, rows: out, keep, open: !!waitOpen[type],
+            toggle: () => (waitOpen[type] = !waitOpen[type]),
+            label: `本周已用尽 · ${out.length} 个${first?.week.reset ? `，最早 ${first.week.reset} 重置` : ''}` }] : [])];
+      });
     };
+    // AWS（Amazon Quick）账号较多时逐行平铺在账号面板里太长：可选账号有两个以上时收成一行「AWS」，
+    // 点这一行直接用其中最宽裕的那个，点它右边的「全部」逐行展开所有 AWS 号自己挑。只收 AWS 这一家，别的家照旧一个号一行。
+    // AWS 是本月和滚动会话额度（quota.js 的 awsCell），各处选号共用 awsRankKey，折叠行也用同一份：
+    // 此刻付不起的、额度标红的（状态异常、本月用完、会话在等恢复、查询失败）、没读数的依次往后，其余按本月和会话两项里剩得少的那项多的在前，再比本月
+    const awsOpen = ref(false);
+    const isAws = name => familyOf(name) === 'awsquick';
+    const awsKey = a => quota.awsRankKey(a.name, !!a.payWhy);
+    // 把一段号里的 AWS 号收到第一个 AWS 号的位置：先放一行收起来的「AWS」（group），后面跟着按 awsKey 排好的各个 AWS 号（inGroup，模板里展开了才露）。
+    // pick 是点这一行用哪个：会话已经接在一个还能用的 AWS 号上就留在它上面（换到另一个 AWS 号，下一次请求要把整段重写一遍，见 chat.js 的 awsAccountOk），
+    // 否则用排在最前的
+    function awsFold(rows) {
+      const aws = rows.filter(a => isAws(a.name));
+      if (aws.length < 2) return rows;
+      const keys = new Map(aws.map(a => [a.name, awsKey(a)]));
+      aws.sort((x, y) => quota.byRank(keys.get(x.name), keys.get(y.name)));
+      const tab = current.value, now = tab && !tab.fresh ? tab.nextAccount || tab.account : '';
+      const ok = name => keys.has(name) && keys.get(name)[0] === 0 && keys.get(name)[1] === 0;
+      const at = rows.findIndex(a => isAws(a.name)), others = rows.filter(a => !isAws(a.name));
+      const group = { name: '#aws', group: true, rows: aws, pick: ok(now) ? now : aws[0].name };
+      return [...others.slice(0, at), group, ...aws.map(a => ({ ...a, inGroup: true })), ...others.slice(at)];
+    }
+    const pickAwsGroup = g => pickAccount(g.pick);
+    // 反重力号两个额度池各管各的（Gemini 一个，Claude 和 GPT 共用一个），账号卡片里拆成两颗药丸：
+    // 号名、图标照旧，每颗只画自己那个池的 5 小时和本周，折扣按池各挂各的（points.js 的 promoKey，两个池的折扣可以不一样）。
+    // 两颗的 data-acct 都写号名（下架时 sessions.js 按号名把两颗一起收起），另挂 data-pool；价签层按「号#池」对行（acct-ptags.js）
+    const AGY_POOLS = ['gemini', 'other'];
+    const agySplit = rows => rows.flatMap(a => (!a.group && quota.accountType(a) === 'agy'
+      ? AGY_POOLS.map(pool => ({ ...a, pool, key: `${a.name}#${pool}` })) : [a]));
+    // 亮哪颗：号对上，池是这个标签页此刻的模型所在的那个；还认不出池的（模型还没定）算 Gemini，新会话默认也先挑 Gemini
+    const acctOn = a => {
+      const t = current.value, now = t ? t.nextAccount || t.account || (t.fresh ? fallbackAccount() : '') : '';
+      return a.name === now && (!a.pool || a.pool === (agyPoolOf(menuModel.value) || 'gemini'));
+    };
+    // 换到某个池时用哪个模型：Gemini 照新会话的默认顺序挑（chat.js 的 nativePreferred），Claude/GPT 取这个号模型表里这个池的第一个
+    const poolModel = pool => {
+      const list = modelMenu.value.filter(m => agyPoolOf(m.value) === pool);
+      return ((pool === 'gemini' && chat.nativePreferred(list, '')) || list[0])?.value || '';
+    };
+    // 点一颗：先换到这个号（和点别的号一样，该确认的照样确认），换成了再看模型在不在这个池，不在就换成这个池的模型
+    async function pickPool(a) {
+      if (!a.pool) return pickAccount(a.name);
+      const tab = current.value;
+      if (!tab) return;
+      if ((tab.nextAccount || tab.account) !== a.name) {
+        await chat.setAccount(a.name);
+        if (current.value !== tab || (tab.nextAccount || tab.account) !== a.name) return;   // 取消了、没换成：模型也不动
+      }
+      if (agyPoolOf(menuModel.value) !== a.pool) {
+        const m = poolModel(a.pool);
+        if (!m) return say(`${a.name} 没有 ${a.pool === 'gemini' ? 'Gemini' : 'Claude、GPT'} 的模型可选`, { err: true });
+        await chat.setModel(m);
+      }
+      if (acctDrawerOpen.value && current.value === tab) closeAcctDrawer();
+    }
+    // 号名后面挂哪几个记号，先后和号行里的小角标一样（index.html 的 .marks-up，再接 API回环）：账号卡片左边外面的价签（acct-ptags.js）照它画。
+    // key 跟着字变（峰换成谷、特惠换了字），换字时旧的那张淡出、新的淡入
+    // 反重力号拆开的那一颗传「号#池」：额度、Owned 看号，折扣看池
+    function acctMarks(key) {
+      const name = key.split('#')[0], q = quota.quotaCells(name), p = quota.promoTag(key), marks = [];
+      if ((people.me.owns || []).includes(name)) marks.push({ key: 'own', cls: 'mine-mark', text: 'Owned' });
+      if (q.peak) marks.push({ key: `peak-${q.peak.off ? 'off' : 'on'}`, cls: { 'peak-tag': true, off: q.peak.off }, text: q.peak.label });
+      if (q.fableOut) marks.push({ key: q.fableNone ? 'fable-none' : 'fable-out', cls: 'fable-out', text: q.fableNone ? '无 Fable' : 'Fable 用完' });
+      if (p) marks.push({ key: `promo-${p.badge}`, cls: 'promo-mark', text: p.badge });
+      if (name.endsWith('（API回环）')) marks.push({ key: 'loop', cls: 'loop-mark', text: 'API回环' });
+      return marks;
+    }
+    // 价签层的各组：每个能选的号一组，AWS 收成一行时那一行另有一组「N 个」（按它在哪一段认，同 awsFold 的分法）
+    function acctTagRows(rows) {
+      const out = agySplit(rows).map(a => ({ key: a.key || a.name, marks: acctMarks(a.key || a.name) }));
+      if (rows.filter(a => isAws(a.name)).length >= 2) {
+        for (const sec of acctSections(rows, '')) for (const g of awsFold(sec.rows)) {
+          if (g.group) out.push({ key: `#aws-${sec.key}`, marks: [{ key: `n${g.rows.length}`, cls: 'aws-count', text: `${g.rows.length} 个` }] });
+        }
+      }
+      return out;
+    }
     // 价目表（账号卡片底栏「刷新额度」左边）：只列此刻能选的号用得上的模型，每家只列默认模型（同 util.modelTier 认的推荐模型）。
     // 号自己有一套价的（ccapi1 这类中转号）单独一行、名字后面挂号；按时段计价的（DeepSeek、智谱）高峰、非高峰各一行，此刻适用的那行标「现在」。
     // 数全从前端拿到的单价现算（和气泡、账本同一份），单价重新拟合后跟着变；「是 Opus 的几倍」以订阅号的 Opus 5.5 为准，这里没有 Claude 号也照样比。
     // 行的先后固定按家排，不跟着账号表的额度排序跳
-    const PRICE_MODEL = { claude: 'claude-opus-5-5', gpt: 'gpt-6-astra', deepseek: 'deepseek-flash', glm: 'glm-5.3' };
+    const PRICE_MODEL = { claude: 'claude-opus-5-5', gpt: 'gpt-6-astra', deepseek: 'deepseek-flash', glm: 'glm-5.4' };
+    // API 号那几家的默认模型以服务器给的为准（apiModels 的第一个，去掉 [1m]）：旧后端只接 GLM-5.3、单价里没有 5.4，照上面写的去查整行就没了
+    const apiDefault = fam => sessions.apiModels.value?.[fam]?.[0]?.split('[')[0];
     const OFF_LABEL = { deepseek: '空闲', glm: '空闲' };   // 智谱官方叫非高峰，表里和 DeepSeek 统一写空闲
-    const PRICE_ORDER = ['claude', 'own', 'gpt', 'deepseek', 'glm'];
+    // GPT 订阅紧跟在订阅号的 Opus 5.5 后面排第二行，号自己单独配价的（反重力、中转站等）排在后面
+    const PRICE_ORDER = ['claude', 'gpt', 'own', 'deepseek', 'glm'];
     const priceList = reactive({ open: false });
     const priceRows = computed(() => {
-      const yuanOf = (model, account) => { const p = callPoints(AVG_CALL, model, account); return p == null ? null : p * FEN / 100; };
-      const base = yuanOf(PRICE_MODEL.claude);
+      priceList.open;   // 每次打开重新取时刻，不能一直留着调价生效前的报价
+      const now = Date.now() / 1000;
+      const step = (model, account) => priceStep(account, now, model);   // 调价按号和模型筛（agy 号的 Gemini 新价只乘 Gemini）
+      const yuanOf = (model, account) => { const p = callPoints(AVG_CALL, model, account); return p == null ? null : p * FEN / 100 * step(model, account); };
+      // 保留真实号名，订阅号虽共用基础单价，调价仍须按账号匹配；中转价不拿来作订阅基准。
+      const subscription = a => familyOf(a.name) === 'claude' && !a.api;
+      const baseAccount = (accountGroups.value.available.find(subscription) || sessions.accounts.value.find(subscription))?.name;
+      const base = yuanOf(PRICE_MODEL.claude, baseAccount), baseStep = step(PRICE_MODEL.claude, baseAccount);
       const rows = [], seen = new Set();
       // 中转站一个号可以接好几个模型（某个中转站的 Opus 5.5 和 Gemini 4 Argon），每个模型各一行
       for (const a of accountGroups.value.available) for (const relayModel of relayOf(a.name)?.map(m => m.value) || [null]) {
-        const fam = familyOf(a.name), model = relayModel || PRICE_MODEL[fam] || PRICE_MODEL.claude;
+        const fam = familyOf(a.name), model = relayModel || apiDefault(fam) || PRICE_MODEL[fam] || PRICE_MODEL.claude;
         const key = rateKey(model, a.name);
-        if (!key || seen.has(key)) continue;   // 没有单价的号本来就用不了；同一条价的几个号并成一行
-        seen.add(key);
+        const factor = step(model, a.name), rowKey = `${key}@step=${factor}`;
+        if (!key || seen.has(rowKey)) continue;   // 基础单价和生效倍率都一样才合并
+        seen.add(rowKey);
         const own = key.includes('@account=') ? a.name : '';
         const pk = quota.quotaCells(a.name).peak;
         const split = OFF_LABEL[fam] && rateKey(model + OFFPEAK) === model + OFFPEAK;
         for (const [m, peak] of split ? [[model, '高峰'], [model + OFFPEAK, OFF_LABEL[fam]]] : [[model, '']]) {
-          const call = yuanOf(m, own || undefined);
-          rows.push({ key: key + peak, name: modelName(m) + (peak ? ` ${peak}` : ''), account: own,
-                      rank: PRICE_ORDER.indexOf(own ? 'own' : fam), fam, r: yuanRate(m, own || undefined), call,
+          const call = yuanOf(m, a.name);
+          rows.push({ key: rowKey + peak, name: modelName(m) + (peak ? ` ${peak}` : ''), account: own || (fam === 'claude' && factor !== baseStep ? a.name : ''),
+                      rank: PRICE_ORDER.indexOf(own ? 'own' : fam), fam, r: yuanRate(m, a.name, now), call,
                       times: base && call != null ? call / base : null, now: !!(peak && pk && (peak !== '高峰') === pk.off) });
         }
       }
-      return rows.sort((x, y) => (x.rank < 0 ? 99 : x.rank) - (y.rank < 0 ? 99 : y.rank));
+      // 按号单独登记单价但数字完全相同的账号，同一家、同一个模型、四项单价和单次估算都一致时合并为一行，
+      // 号收进 accounts、只挂一个图标（priceTags）；单价不同的照旧分开
+      const merged = [], byPrice = new Map();
+      for (const row of rows) {
+        if (!row.account) { merged.push(row); continue; }
+        const sig = JSON.stringify([row.fam, row.name, row.r, row.call]), hit = byPrice.get(sig);
+        if (hit) { (hit.accounts ||= [hit.account]).push(row.account); continue; }
+        byPrice.set(sig, row);
+        merged.push(row);
+      }
+      merged.sort((x, y) => (x.rank < 0 ? 99 : x.rank) - (y.rank < 0 ? 99 : y.rank));
+      // 同一家、同一个模型名出现不止一次（例如公共价与号主自定义价并存）：只挂图标分不出来，这几行号自己定价的照旧写编号（priceTags 的 own）。
+      // 不同家的同名模型（如订阅号的 Opus 5.5 和反重力号的 Opus 5.5）靠家族图标即可区分，只挂图标、不罗列号
+      const count = {}, same = row => `${row.fam}|${row.name}`;
+      for (const row of merged) count[same(row)] = (count[same(row)] || 0) + 1;
+      for (const row of merged) row.dup = count[same(row)] > 1;
+      return merged;
     });
+    // 价目表行后面挂的号：只挂家族图标、不写编号，几个号并成一行也只挂一个，不再罗列每个号。
+    // 中转站号的图标都一样，后面写站名区分；并进一行的号家族或站不同时，各挂一个。
+    // 没挂号的行（订阅号的 Opus 5.5 基准行、GPT 订阅等）也挂这一家的图标
+    // 同名的行（p.dup）不去重，号自己定价的每个号都挂上、写编号（模板里 own 的不 bare）
+    function priceTags(p) {
+      const seen = new Map();
+      for (const n of p.accounts || (p.account ? [p.account] : [])) {
+        const site = siteNames[n.replace(/（API回环）$/, '')];
+        const k = p.dup ? n : site ? 's:' + site : 'f:' + familyOf(n);
+        if (!seen.has(k)) seen.set(k, { name: n, family: familyOf(n), own: true });
+      }
+      return seen.size ? [...seen.values()] : [{ name: p.fam, family: p.fam, own: false }];
+    }
     // 表里一律写两位小数，悬停（手机上点一下）那一格立刻弹出完整的数：
     // 完整的数取 6 位有效数字，单价乘出来的浮点尾巴（1.1602800000000001）不算精度
     const priceNum = v => v.toFixed(2);
@@ -1253,6 +1533,7 @@ createApp({
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         finder.search.open = false;
+        if (acctDrawerOpen.value || acctDrag.value) closeAcctDrawer();
         if (!sessions.sideWide.value) sessions.sideOpen.value = false;   // 宽屏上常驻的侧边栏只有点两条横线才收
       }
     });
@@ -1280,6 +1561,12 @@ createApp({
     // 已经有一张卡片开着时换到另一格，给看板挂一下 swap，新的直接出现、旧的直接消失，像同一张卡片换了内容
     let swapTimer = 0;
     // 卡片开着时自己变了大小（最近会话悬停时才取标签，取到后多出一栏、变宽），按新尺寸再摆一次，不然会伸出窗口
+    // 价签要让出的宽度变了（acct-ptags.js 发 ptag-room）：开着的账号卡片按新的宽度重摆
+    document.addEventListener('ptag-room', e => {
+      const drawer = e.target.closest('.acct-drawer-side');
+      if (drawer) drawer.style.setProperty('--ptag-room', e.target.style.getPropertyValue('--ptag-room'));
+      else if (getComputedStyle(e.target).visibility === 'visible') place(e.target.parentElement);
+    });
     const panelWatcher = new ResizeObserver(es => {
       for (const e of es) if (getComputedStyle(e.target).visibility === 'visible') place(e.target.parentElement);
     });
@@ -1294,16 +1581,20 @@ createApp({
       }
     });
     function place(dd) {
+      if (dd.closest('.acct-drawer-wrap')) return;
       // 看板外壳是 display: contents，量不出位置，要量这一格所在的那半块
       const half = dd.closest('.bar-head, .bar-tools'), panel = dd.querySelector(':scope > .dd-panel');
       if (!half || !panel) return;
       const b = half.getBoundingClientRect(), d = dd.getBoundingClientRect(), w = panel.offsetWidth;
+      // 账号卡片挂价签（acct-ptags.js）：左边至少让出价签那么宽（--ptag-room，从对话区左边算起；手机上卡片已经跟着收窄了）
+      const tagRoom = parseFloat(panel.style.getPropertyValue('--ptag-room')) || 0;
+      const tagMin = tagRoom ? (dd.closest('.log')?.getBoundingClientRect().left || 0) + 8 + tagRoom : 0;
       let left = Math.max(8, Math.min(d.left + d.width / 2 - w / 2, innerWidth - w - 8));
       // 小标签在输入框底下，卡片是单独一张、浮在小标签上面，左边和小标签对齐（右边的小标签卡片往左收），左右都不出输入框
       // （不然权限卡片会飞出输入框、压到侧边栏上）；卡片比输入框还宽就只管不出窗口。--hang-origin 是小标签的中点，卡片从那里长出来
       if (half.classList.contains('bar-tools')) {
         const c = document.querySelector('.log:not(.off) form.composer')?.getBoundingClientRect();
-        const lo = Math.max(8, c && c.width >= w ? c.left : 0), hi = Math.min(innerWidth - 8, c && c.width >= w ? c.right : innerWidth);
+        const lo = Math.max(8, c && c.width >= w ? c.left : 0, tagMin), hi = Math.min(innerWidth - 8, c && c.width >= w ? c.right : innerWidth);
         left = Math.max(lo, Math.min(d.left - 4, hi - w));
         dd.style.setProperty('--hang-origin', `${d.left + d.width / 2 - left}px`);
       }
@@ -1332,6 +1623,27 @@ createApp({
       dd.style.setProperty('--hang-max', `${Math.max(120, room)}px`);
       panel.classList.remove('tall');
       panel.classList.toggle('tall', panel.scrollHeight > Math.max(120, room));
+      // 宽屏的新会话页（.log.fresh-page）输入框在对话区正中间，往上弹空间不足：账号卡片改从小标签左边弹出。
+      // 右边离小标签 10px（和往上弹时离小标签一样），上下以小标签为中心、用满对话区（各留 8px）；左边放不下就往右挪，
+      // 宁可盖住小标签也不出对话区（对话区裁掉溢出的部分）。从小标签那里（--hang-ox、--hang-oy）长出来；小标签左边那段空隙由 .dd[data-hang-side]::after 连上。
+      // 标记写成属性 data-hang-side、不挂类名：这一格的类名由 Vue 管（:class 的 on），点一下钉住时 Vue 把类名整个重写，
+      // 若挂类名会被 Vue 重写抹掉而退回往上弹的位置；也不取名 side，避免与侧边栏的 .side 冲突。
+      // 下沿让开底部标签页栏：栏固定贴窗口底、层级高于小标签那排（z-index 10 对 9），避免卡片下沿被底栏遮挡；
+      // 栏收进窗口外（tab-tuck，宽窗口开着侧边栏）时量出来的上沿在窗口外，不用让
+      const side = half.classList.contains('bar-tools') && panel.classList.contains('acct-panel') && innerWidth > 760
+        && !!dd.closest('.log.fresh-page:not(.fresh-gone)');
+      dd.toggleAttribute('data-hang-side', side);
+      if (side) {
+        const L = dd.closest('.log').getBoundingClientRect(), tb = document.querySelector('#app .tabbar')?.getBoundingClientRect();
+        const floor = Math.min(L.bottom, tb?.height && tb.top < innerHeight ? tb.top : Infinity) - 8;
+        dd.style.setProperty('--hang-max', `${Math.max(120, Math.floor(floor - L.top - 8))}px`);
+        const h = panel.offsetHeight, x = Math.max(L.left + 8 + tagRoom, d.left - 10 - w);
+        const y = Math.max(L.top + 8, Math.min(d.top + d.height / 2 - h / 2, floor - h));
+        dd.style.setProperty('--hang-left', `${x - d.left}px`);
+        dd.style.setProperty('--side-top', `${y - d.top}px`);
+        dd.style.setProperty('--hang-ox', `${d.left + d.width / 2 - x}px`);
+        dd.style.setProperty('--hang-oy', `${d.top + d.height / 2 - y}px`);
+      }
     }
     // 窗口变高变矮（转屏、拖窗口、手机键盘弹出）时开着的卡片按新的空间重摆
     addEventListener('resize', () => {
@@ -1340,6 +1652,7 @@ createApp({
       }
     });
     function hang(dd) {
+      if (dd.closest('.acct-drawer-wrap')) return;
       // 下看板被搬进了输入框底下（toolsTo），不在 .bar 里
       const bar = dd.closest('.bar') || dd.closest('.bar-tools'), panel = dd.querySelector(':scope > .dd-panel');
       if (!bar || !panel) return;
@@ -1408,7 +1721,7 @@ createApp({
         const own = tabs.value.includes(tab);
         if (!own) await openOnServer(tab.path);
         const r = await api(`/api/tabs/${tab.id}/title`, { method: 'POST', body: { title: rename.name } });
-        own ? Object.assign(tab, r) : (tab.title = r.title);
+        own ? applyReply(tab, r) : (tab.title = r.title);
         sessions.renamed(tab.id, r.title);
         rename.open = false;
       } catch (e) {
@@ -1440,7 +1753,7 @@ createApp({
     }
     // 关闭其他标签页（橙字）：先切到这个，再把别的一个个关掉，和点它们的 × 一样只是从这台设备的标签栏拿掉。
     // 先切过去，免得每关一个、正在看的就跳到旁边那个上去。只剩它一个时不给这一项
-    const closeOthersItem = tab => (tabs.value.length > 1 ? [{ label: '关闭其他标签页', tone: 'warn', run: () => {
+    const closeOthersItem = tab => (tabs.value.length > 1 ? [{ icon: 'closeOthers', label: '关闭其他标签页', tone: 'warn', run: () => {
       menu.close();
       select(tab);
       tabs.value.filter(t => t !== tab).forEach(close);
@@ -1451,29 +1764,29 @@ createApp({
       if (on) say('正在打开群聊会话，从会话记录补出前文…', { ms: 0 });
       try {
         const r = await api(`/api/tabs/${tab.id}/qun`, { method: 'POST', body: { on } });
-        Object.assign(tab, r);
+        applyReply(tab, r);
         say(on ? `群聊会话已打开：这个会话是 1 号，下面的分身、子会话按开的先后排号，@号码 叫谁就只叫醒谁` : '群聊会话已关上，照原来的方式汇报');
         loadQun(tab);
       } catch (e) { fail(on ? '打开群聊会话' : '关上群聊会话', e); }
     }
     function tabMenu(e, tab, head = []) {
-      if (tab.source === 'api') return menu.open(e, [...head, { label: '查看只读会话', run: () => openTab(tab.path) }]);
+      if (tab.source === 'api') return menu.open(e, [...head, { icon: 'eye', label: '查看只读会话', run: () => openTab(tab.path) }]);
       if (tab.fresh) {   // 还没建出会话，能做的只有关掉
-        return menu.open(e, [{ label: '关闭标签页', run: () => { menu.close(); close(tab); } }, ...closeOthersItem(tab)]);
+        return menu.open(e, [{ icon: 'close', label: '关闭标签页', run: () => { menu.close(); close(tab); } }, ...closeOthersItem(tab)]);
       }
       menu.open(e, [
         ...head,
         // 自动审稿的会话才有（跑过 review.py 或选了审稿人设卡）：侧边栏里没开着的先打开、切过去再开看板
-        ...(review.reviewable(tab) ? [{ label: '审稿看板', run: async () => {
+        ...(review.reviewable(tab) ? [{ icon: 'board', label: '审稿看板', run: async () => {
           menu.close();
           try { tabs.value.includes(tab) ? select(tab) : await openTab(tab.path); } catch (e) { return fail('打开会话', e); }
           nextTick(review.openReview);
         } }] : []),
-        { label: '重命名', hint: readonly.value ? '仅修改显示名称' : '同步写入会话记录',
+        { icon: 'pencil', label: '重命名', hint: readonly.value ? '仅修改显示名称' : '同步写入会话记录',
           run: () => { menu.close(); openRename(tab); } },
-        { label: '编辑标签…', run: () => { menu.close(); sessions.openTagEdit(tab); } },
+        { icon: 'tag', label: '编辑标签…', run: () => { menu.close(); sessions.openTagEdit(tab); } },
         // 自己的会话：打开下看板工作设备那一格的卡片（devices.js、服务器 workdev.py）。侧边栏里没开着的先打开、切过去
-        ...(people.me.devices && devices.dev.work && devices.workMine(tab) ? [{ label: '工作设备…',
+        ...(people.me.devices && devices.dev.work && devices.workMine(tab) ? [{ icon: 'monitor', label: '工作设备…',
           hint: 'workOff' in tab ? devices.workText(tab) : '',
           run: async () => {
             menu.close();
@@ -1482,22 +1795,22 @@ createApp({
             setTimeout(() => (sessions.openDd.value = 'work'));   // 等这次点击传完再展开，理由同下面的可见范围
           } }] : []),
         // 群聊会话（服务器 groupchat.py，开放名单上的账号才有 qun）：开关在顶层会话上，打勾表示开着
-        ...(tab.qun?.top ? [{ label: '群聊会话', check: !!tab.qun.on, run: () => { menu.close(); toggleQun(tab); } }] : []),
-        { label: '复制会话路径', run: () => menu.copy(tab.path, '路径') },
+        ...(tab.qun?.top ? [{ icon: 'chat', label: '群聊会话', check: !!tab.qun.on, run: () => { menu.close(); toggleQun(tab); } }] : []),
+        { icon: 'copy', label: '复制会话路径', run: () => menu.copy(tab.path, '路径') },
         ...(people.canPublicShare(tab) ? [
-          { label: '复制分享链接', hint: '对方登录后仅可查看', run: () => { menu.close(); copyPublicShare(tab); } },
-          { label: '撤销分享链接', run: () => { menu.close(); revokePublicShare(tab); } },
+          { icon: 'link', label: '复制分享链接', hint: '对方登录后仅可查看', run: () => { menu.close(); copyPublicShare(tab); } },
+          { icon: 'unlink', label: '撤销分享链接', run: () => { menu.close(); revokePublicShare(tab); } },
         ] : []),
         // 导出的是正在看的那个：侧边栏里没开着的会话先打开、切过去再导出
-        { label: '导出 Markdown', run: async () => {
+        { icon: 'download', label: '导出 Markdown', run: async () => {
           menu.close();
           try { tabs.value.includes(tab) ? select(tab) : await openTab(tab.path); } catch (e) { return fail('打开会话', e); }
           nextTick(exportMd);
         } },
         // 侧边栏里没开着的会话没有「关闭标签页」
         ...(!tabs.value.includes(tab) ? []
-          : [{ label: '关闭标签页', hint: '仅本设备', run: () => { menu.close(); close(tab); } }, ...closeOthersItem(tab)]),
-        { label: '归档', run: () => { menu.close(); archiveWhy(tab) ? say(archiveWhy(tab), { err: true }) : archive(tab); } },
+          : [{ icon: 'close', label: '关闭标签页', hint: '仅本设备', run: () => { menu.close(); close(tab); } }, ...closeOthersItem(tab)]),
+        { icon: 'archive', label: '归档', tone: 'warn', run: () => { menu.close(); archiveWhy(tab) ? say(archiveWhy(tab), { err: true }) : archive(tab); } },
       ]);
     }
     // 侧边栏「最近」右边的漏斗和标签（漏斗的几项照 Gemini）：选中的那项打勾（菜单的 check），前面画状态点（stateDot）或标签色点
@@ -1510,16 +1823,35 @@ createApp({
         { label: '进行中', stateDot: 'run', check: f.state === 'run', run: pick('run') },
       ]);
     }
+    let sideTagSnapshot = { tests: null, items: null };
     async function sideTagMenu(e) {
       const f = sessions.sideFilter, pick = tag => () => { menu.close(); f.tag = tag; };
-      let list;
-      try { list = await sessions.loadSideTags(); } catch (err) { return fail('加载标签', err); }
-      // 正筛着的标签这会儿没有会话了（标签被删光）也列出来，不然点不掉
-      if (f.tag && !list.some(t => t.name === f.tag)) list = [{ name: f.tag, count: 0 }, ...list];
-      menu.open(e, [
-        { label: list.length ? '全部标签' : '暂无带标签的会话', check: !f.tag, run: pick('') },
-        ...list.map(t => ({ label: t.name, dot: tagHue(t.name), hint: String(t.count), check: f.tag === t.name, run: pick(t.name) })),
-      ]);
+      const anchor = { clientX: e.clientX, clientY: e.clientY, preventDefault() {} };
+      e.preventDefault();
+      const tests = sessions.showTests.value;
+      const cached = sideTagSnapshot.tests === tests ? sideTagSnapshot.items : null;
+      const rows = (data, note = '', retry = false) => {
+        let list = data ? [...data] : [];
+        if (f.tag && !list.some(t => t.name === f.tag)) list.unshift({ name: f.tag, count: 0 });
+        return [
+          ...(note ? [{ note }] : []),
+          ...(retry ? [{ label: '重试加载标签', run: () => sideTagMenu(anchor) }] : []),
+          { label: data && !data.length && !note ? '暂无带标签的会话' : '全部标签', check: !f.tag, run: pick('') },
+          ...list.map(t => ({ label: t.name, dot: tagHue(t.name), hint: String(t.count), check: f.tag === t.name, run: pick(t.name) })),
+        ];
+      };
+      menu.open(anchor, rows(cached, cached ? '正在更新标签…' : '正在加载标签…'));
+      const mine = menu.menu.items;
+      try {
+        const list = await sessions.loadSideTags();
+        if (!Array.isArray(list)) throw new Error('标签列表格式不正确');
+        if (sessions.showTests.value !== tests) return;
+        sideTagSnapshot = { tests, items: list };
+        if (menu.menu.items === mine) menu.open(anchor, rows(list));
+      } catch (err) {
+        if (menu.menu.items !== mine) return;  // 用户已经关掉或换了菜单，不重新弹出来。
+        menu.open(anchor, rows(cached, (cached ? '标签未更新，显示上次结果' : '标签暂未加载') + '：' + err.message, true));
+      }
     }
     // 侧边栏里的会话：第二行的「⋯」、右键（手机上长按）弹出和右上角「⋯」同一份菜单。
     // 开着的就用那个标签页；没开着的直接用会话摘要（编号、路径、名字、标签、所属用户都有），不为了弹菜单切过去
@@ -1528,8 +1860,8 @@ createApp({
     // 置顶后面是「移到分组」（sessions.js 的分组）：点了换成挑组的菜单。挂在父会话下面的分身、子会话（kid）跟着父会话走，不给这一项
     const sideMenu = (e, s, kid = false) => tabMenu(e, tabs.value.find(t => t.id === s.id) || s, [
       ...(sessions.heatNote(s) ? [{ note: sessions.heatNote(s) }] : []),
-      ...(sessions.sidePins.value ? [{ label: s.pinned ? '取消置顶' : '置顶', run: () => { menu.close(); sessions.togglePin(s); } }] : []),
-      ...(sessions.groupsOn.value && !kid && !s.kid && s.source !== 'api' ? [{ label: '移到分组',
+      ...(sessions.sidePins.value ? [{ icon: 'pin', label: s.pinned ? '取消置顶' : '置顶', run: () => { menu.close(); sessions.togglePin(s); } }] : []),
+      ...(sessions.groupsOn.value && !kid && !s.kid && s.source !== 'api' ? [{ icon: 'folder', label: '移到分组',
         hint: sessions.groupsAll.value.find(g => g.id === s.group)?.name || '', run: () => groupPick(e, s) }] : [])]);
     // 挑组：各组（现在在的那个打勾）、新建分组、在组里的再给「移出分组」，就在原来那个菜单的位置换上
     function groupPick(e, s) {
@@ -1551,7 +1883,7 @@ createApp({
     // 不弹确认（取消归档一下就回来）；归档好了这台设备上开着的这一家子的标签页关掉、侧边栏的行淡出，别的设备上开着的由推送关
     const archiveWhy = tab => (!people.me.multi || people.me.admin ? ''
       : !tab.owner ? '无主会话仅查看器账号可归档'
-      : tab.owner === people.me.name ? '' : `这是 ${tab.owner} 的会话，仅 ${tab.owner} 和查看器账号可归档`);
+      : tab.owner === people.me.name ? '' : `这是 ${dn(tab.owner)} 的会话，仅 ${dn(tab.owner)} 和查看器账号可归档`);
     const archiving = new Set();
     async function archive(tab) {
       if (archiving.has(tab.id)) return;
@@ -1611,6 +1943,17 @@ createApp({
       }
     }
 
+    // 已有内容的后台同步不再挤进正文：短请求不闪，较久的只用悬浮小球提示。
+    const cachedSync = t => !!(t && !t.fresh && t.contentReady && !t.running && !t.sending && !t.stateError && !t.loadError
+      && (t.recordsLoading || t.recordPending || t.statePending));
+    const cacheSyncOrb = ref(false);
+    let cacheSyncTimer = 0;
+    watch(() => cachedSync(current.value), busy => {
+      clearTimeout(cacheSyncTimer);
+      if (!busy) cacheSyncOrb.value = false;
+      else cacheSyncTimer = setTimeout(() => { cacheSyncOrb.value = cachedSync(current.value); }, 160);
+    });
+
     // 导出成 Markdown 存到本地（整段对话，不只是已经画出来的那一截）
     const exporting = ref(false);
     async function exportMd() {
@@ -1626,17 +1969,22 @@ createApp({
       exporting.value = false;
     }
 
-    // 换标签：输入框换了一个、刻度尺换了一份内容，都要重新量一次
-    watch(active, () => nextTick(() => {
+    // 首次恢复要等内容排好再定位；占位标签不能提前成为“已经显示过”，否则首批正文会被当成增量弹起来。
+    let placedLog = null;
+    watch(() => [active.value, scroller.value, current.value?.loading, current.value?.recordsLoading, current.value?.contentReady], () => {
       const tab = current.value, el = scroller.value;
-      if (!el) return;
-      chat.autoGrow();
-      if (!tab.shown) {   // 第一次显示这个标签，停在最下面；新会话标签页停在顶上，从头看起
-        tab.shown = true;
-        el.scrollTop = tab.fresh ? 0 : el.scrollHeight;
+      if (!tab || !el) return;
+      if (placedLog !== el) {
+        placedLog = el;
+        chat.autoGrow();
+        if (tab.shown) minimap.recalibrate();
       }
+      if (tab.shown || tab.loading || tab.recordsLoading || (!tab.fresh && !tab.contentReady)) return;
+      chat.autoGrow();
+      el.scrollTop = tab.fresh ? 0 : el.scrollHeight;
       minimap.recalibrate();
-    }));
+      tab.shown = true;
+    }, { flush: 'post' });
 
     // 多用户实例没有游客（只改前端交互，服务器那边照旧）：没登录、登录失效、退出以后，
     // 整页只有登录 / 注册那一个界面（login），别的什么都不画，也不去恢复标签页、连推送。
@@ -1646,6 +1994,17 @@ createApp({
       if (!me.loaded && !me.error) return 'wait';
       return me.loaded && me.multi && !me.name ? 'login' : 'app';
     });
+    // 启动画面（index.html 的 #boot）等当前会话的首批内容显示出来才收起：确认是谁（wait）、恢复标签页、取最后一段记录，
+    // 这几步以前整页白着或空着。登录页、没有标签页、新会话页、打开出错（页面上写着原因）都直接收；
+    // 不设自动超时收起：某一步等待较久时在启动画面上提供「先进去」「重新加载」按钮由用户选择
+    const bootTabs = ref(false);   // 标签页恢复完了没有（下面 load 那条，成功失败都算完）
+    watch(authGate, g => g === 'app' && window.__boot?.stage?.('正在取会话内容'), { immediate: true });
+    watch(() => {
+      if (authGate.value === 'login') return true;
+      if (authGate.value !== 'app' || !bootTabs.value) return false;
+      const t = current.value;
+      return !t || !!(t.shown || t.fresh || t.failed || t.loadError || t.stateError);
+    }, ok => ok && window.__boot?.done(), { immediate: true });
     // 宽屏上侧边栏常驻（sessions.js 的 sideWide）：页面根上挂 side-docked，样式把页面挤到侧边栏右边、去掉压暗的那层。
     // 只在主界面挂：登录页、还没确认是谁时根本没画侧边栏，挂上了登录卡片会偏到右边去
     // 页面让开、回来以前是 #app 的 margin-left 过渡 0.26 秒：每一帧都要把整段正文重排重画，长会话一帧几百毫秒，开合会卡。
@@ -1749,8 +2108,8 @@ createApp({
         sessions.loadRecent();
       }
     });
-    people.meReady.then(() => authGate.value !== 'login' && load(people.meReady).then(async () => {
-      if (!current.value?.fresh) minimap.scrollToEnd();
+    people.meReady.then(() => authGate.value !== 'login' && load(people.meReady).finally(() => { bootTabs.value = true; }).then(async () => {
+      // 首屏定位由上面的就绪watch完成，避免恢复末尾再拉一次视口。
       connect();
       // 常驻着时换了会话（新建的会话也算）就顺手刷新列表，里面的选中和顺序跟着变
       watch(active, () => sessions.sideOpen.value && sessions.sideWide.value && sessions.loadRecent());
@@ -1776,7 +2135,9 @@ createApp({
     }));
 
     // 底下那排小标签放不下时按先后让地方：先把 Remotes 缩成图标加台数（.bar-tools.fit-dev），
-    // 还不够再把花费并回上下文那颗（fit-merge：花费那颗藏起来，上下文的卡片里带回两种视角的切换，toolsMerged），再挤才轮到权限、模型截成省略号。
+    // 还不够再不写模型后面的思考强度（fit-effort），再挤先截模型名（最窄留到「Opu…」，39-core-chip-row.css 的 model-dd 最小宽度；权限不截）。
+    // 花费并回上下文那颗（fit-merge：花费那颗藏起来，上下文的卡片里带回两种视角的切换，toolsMerged）排在模型截到最窄之后（优先保留金额显示）。
+    // 窄屏与宽屏均保持单行与相同的让位顺序。
     // 量法：每次从不让开始一档一档加，看小标签里的字有没有被截、三段有没有出界；在同一帧里改 class、量，画出来的只有最后那一档。
     // 宽度变了（ResizeObserver）、小标签里的字变了（MutationObserver：换会话、换模型、台数和花费变了）都重量，一帧最多量一次
     const toolsMerged = ref(false);
@@ -1786,31 +2147,37 @@ createApp({
       const attach = () => {
         if (bar?.isConnected) return true;
         ro.disconnect(); mo.disconnect();
-        bar = document.querySelector('.bar-tools');
+        // 页面里不止一个 .bar-tools：窄屏的账号抽屉里也有一个（acct-drawer-tools，只放账号卡片，一直在页面里）。这一排搬进输入框底下的槽以后排在它后面，
+        // 只取第一个会抓到抽屉里的空壳而测不出拥挤：认带小标签那排（.chips）的那个
+        bar = [...document.querySelectorAll('.bar-tools')].find(b => b.querySelector(':scope > .chips')) || null;
         if (!bar) return false;
         ro.observe(bar);
         mo.observe(bar, { childList: true, subtree: true, characterData: true });
         return true;
       };
-      const tight = () => {
+      // skipModel：模型名截了不算挤（它有最小宽度，截到底还放不下会出界，照样量得到）
+      const tight = (skipModel = false) => {
         const chips = bar.querySelector(':scope > .chips');
         if (!chips) return false;
         const box = chips.getBoundingClientRect();
-        // 一颗颗看有没有出界（手机上三段拆开排，分段本身没有框）；藏起来的那颗量出来是 0 宽，跳过
-        for (const el of chips.querySelectorAll(':scope > .chip-grp > *')) {
+        // 一颗颗看有没有出界（手机上三段拆开排，分段本身没有框；状态那几颗多包了一层 grp-cs，所以按后代找）；藏起来的、不成框的量出来是 0 宽，跳过
+        for (const el of chips.querySelectorAll('.chip-grp > *')) {
           const r = el.getBoundingClientRect();
           if (r.width && (r.left < box.left - 1 || r.right > box.right + 1)) return true;
         }
-        for (const t of chips.querySelectorAll('.chip > .chip-text')) if (t.scrollWidth > t.clientWidth + 1) return true;
+        for (const t of chips.querySelectorAll('.chip > .chip-text')) if (!(skipModel && t.closest('.model-chip')) && t.scrollWidth > t.clientWidth + 1) return true;
         return false;
       };
       function fit() {
         queued = false;
         if (!attach()) return;
-        bar.classList.remove('fit-dev', 'fit-merge');
+        bar.classList.remove('fit-dev', 'fit-effort', 'fit-merge');
         if (tight()) {
           bar.classList.add('fit-dev');
-          if (tight()) bar.classList.add('fit-merge');
+          if (tight()) {
+            bar.classList.add('fit-effort');
+            if (tight(true)) bar.classList.add('fit-merge');
+          }
         }
         toolsMerged.value = bar.classList.contains('fit-merge');
       }
@@ -1820,17 +2187,24 @@ createApp({
         requestAnimationFrame(fit);
       }
       watch(() => authGate.value === 'app', on => on && nextTick(soon), { immediate: true });
+      // 换会话、这一排搬到别的槽里时重新找、重量：刚进页面时这一排可能还没画出来，以前就再也不量了
+      watch([active, toolsTo], () => nextTick(soon));
     }
 
     const exposed = {
-      authGate, tabs, active, current, setLog, select, close, keepShown, slide, narrow, onTouchStart, onTouchEnd, onSideTouchStart, onSideTouchMove, onSideTouchEnd, onSideTouchCancel, onSideClickCapture, sideSettled, sideHidden, pushLost, retrySync,
-      dragOn: { touchmovePassive: onTouchMove, touchcancelPassive: onTouchCancel }, peeks, pagerOn, sideDrag,
+      cachedSync, cacheSyncOrb, authGate, tabs, active, current, setLog, select, close, keepShown, slide, narrow, onTouchStart, onTouchEnd, onSideTouchStart, onSideTouchMove, onSideTouchEnd, onSideTouchCancel, onSideClickCapture, sideSettled, sideHidden, pushLost, retrySync, syncState, pendingText, retryQun,
+      dragOn: { touchmovePassive: onTouchMove, touchcancelPassive: onTouchCancel }, peeks, pagerOn, sideDrag, acctDrag, acctDrawerOpen, acctTo, closeAcctDrawer, pickAccount,
+      // 账号表里热名额展开的会话：点了收起账号面板、打开那个会话（quota.js 的 hotLine）
+      openHotSid: sid => { closeAcctDrawer(); sessions.openDd.value = ''; openSid(sid); },
       show, filterLabels, follow, mdUser, canFull, full, setFull, perf, KEEP_CHOICES, THEMES, theme,
-      ...minimap, ...chat, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review,
-      // 侧边栏里挑会话、开新会话、去搜索都先调它：待办页开着就收起（挑的正是眼下这个会话时 active 不变，上面那个 watch 接不到）
-      sideDone: () => { todos.closeTodos(); sessions.sideDone(); }, ctxMap, ctxView, loadCtxMap, jumpCtx, ctxManage, sortedAccounts, accountGroups, defaultChoices, deadOpen, acctSections, acctLive, acctWarm, acctCool, priceList, priceRows, priceNum, priceFull, splitPop, rowIn, rowOut, fallbackAccount, effortOf, modelOf, pickFreshAccount, MODE_TIPS, menu, exportMd, exporting,
-      acctFit, acctShown, toolsMerged, freshPage, freshGone, toolsTo, modeShort, effortLabel, chipModel, tabMenu, sideMenu, groupMenu, sideStateMenu, sideTagMenu, cardMenu, tagColorMenu, tagStyle, rename, saveRename, readonly, tabTip, showTabTip, lastSaid,
+      ...minimap, ...chat, ...sendFix, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...selfAdd, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review, ...notify,
+      // 侧边栏里挑会话、开新会话、去搜索都先调它：待办页、吃什么页开着就收起（挑的正是眼下这个会话时 active 不变，上面那个 watch 接不到）
+      sideDone: () => { closePages(); sessions.sideDone(); }, closePages, overPage,
+      // 待办页、吃什么页互相顶替：开一个就收起另一个
+      openTodos: () => { eat.closeEat(); todos.openTodos(); }, openEat: () => { todos.closeTodos(); eat.openEat(); }, ea: eat.ea, eatOn, ctxMap, ctxView, loadCtxMap, jumpCtx, ctxManage, sortedAccounts, accountGroups, defaultChoices, deadOpen, acctSections, awsFold, awsOpen, pickAwsGroup, acctTagRows, agySplit, acctOn, pickPool, acctLive, acctWarm, acctCool, priceList, priceRows, priceNum, priceFull, priceTags, splitPop, rowIn, rowOut, fallbackAccount, effortOf, modelOf, pickFreshAccount, MODE_TIPS, menu, exportMd, exporting,
+      acctFit, acctShown, toolsMerged, freshPage, freshGone, toolsTo, modeShort, effortLabel, effortChoices, draftHead, chipModel, modelMenu, modelGroups, menuModel, fastPair, fastOn, menuTarget, toggleFast, tabMenu, sideMenu, groupMenu, sideStateMenu, sideTagMenu, cardMenu, tagColorMenu, tagStyle, rename, saveRename, readonly, tabTip, showTabTip, lastSaid,
       copyPublicShare, revokePublicShare,
+      accountExpired: quota.accountExpired,
       acctFamily: familyOf,   // 号名写成图标 + 编号（acct-tag.js）时认是哪一家
       acctNumWidth,
       todoSplit, touch, fileName, clock, kilo, kiloInt, ago, shortModel, spentText, pointsVer, procMark, promoTag: quota.promoTag,      say,   // 模板里直接弹说明（请求大小提醒，手机上没有悬停）
@@ -1843,15 +2217,24 @@ createApp({
     const layers = [
       imgLayer,   // 看大图盖在最上面（img-view.js）
       { open: () => !!menu.menu.items.length, close: menu.close },
-      { open: () => touch && !!sessions.openDd.value, close: () => (sessions.openDd.value = '') },
+      { open: () => touch && !!sessions.openDd.value && !acctDrawerOpen.value, close: () => (sessions.openDd.value = '') },
       { open: () => !!(ex.rv.open && ex.rv.confirm), close: () => ex.rv.busy || (ex.rv.confirm = false) },
       mask(ex.ledger), mask(ex.priceList), mask(ex.traffic), mask(ex.admin), mask(ex.board), mask(ex.us), mask(ex.qr), mask(ex.dev, ex.closeDevices),
       { open: () => !!ex.pc.ask, close: () => ex.answerAsk(false) }, mask(ex.pc, ex.closePersonas),
       mask(ex.rb), mask(ex.rv), mask(ex.pw), mask(ex.newChat), mask(ex.search), mask(ex.tagEdit), mask(ex.grpEdit), mask(ex.rename), mask(ex.info),
       mask(ex.overview), mask(ex.picker),
+      { open: () => acctDrawerOpen.value, close: closeAcctDrawer },
       { open: () => sessions.sideOpen.value && sessions.sideView.value === 'set', close: () => (sessions.sideView.value = 'me') },
       { open: () => sessions.sideOpen.value && sessions.sideView.value !== 'main', close: () => (sessions.sideView.value = 'main') },
       { open: () => sessions.sideOpen.value && !sessions.sideWide.value, close: () => (sessions.sideOpen.value = false) },
+      // 吃什么页里从上往下：在地图上选位置、发帖框、加号弹出的两颗、店铺页（连同正在补的信息，叠在帖子上面）、帖子、地图上弹出的那一叠卡片，最后是整页
+      { open: () => eat.ea.pick.open, close: eat.closePick },
+      { open: () => eat.ea.cp.open, close: eat.closeCompose },
+      { open: () => !!eat.ea.add, close: () => eat.closeAdd?.() },
+      { open: () => !!eat.ea.place, close: eat.closePlace },
+      { open: () => !!eat.ea.post, close: () => eat.closePost?.() },
+      { open: () => !!eat.ea.deck.pid, close: eat.closeDeck },
+      { open: () => eat.ea.open, close: eat.closeEat },
       { open: () => todos.td.open, close: todos.closeTodos },   // 待办页压在侧边栏抽屉底下、对话区上面
     ];
     // 分身、子会话回主会话只是返回键最底下的一层，不是盖在页面上的东西，不进 layers：下面 stay 按 layers 判断，放进去的话在分身里永远收不起界面
@@ -1979,6 +2362,10 @@ createApp({
   .directive('pin-swipe', pinSwipe)   // 侧边栏会话行往右划：置顶、取消置顶
   .directive('group-drag', groupDrag)   // 电脑上把侧边栏的会话拖进分组、拖回「最近」（side-drag.js）
   .directive('tag-fit', tagFit)   // 侧边栏会话行的标签放不下时缩成同色小点（tag-fit.js）
+  .directive('md', vMd)   // 根模板里边生成边推的草稿气泡（index.html 的 .row.drafting）照正式气泡渲染 Markdown；组件里各自登记的照旧
+  .directive('grow', vGrow)   // 同一行草稿多了字：高度从原来的弹到新的（flow.js），不一下跳
+  .directive('price-tags', vPriceTags)   // 账号卡片左边外面的价签：孔、线和价签逐帧对到各行（acct-ptags.js）
   .mount('#app');
+window.__boot?.mounted();   // 界面搭好了：启动画面改写「正在确认登录身份」（index.html 的加载器）
 // 小标签、标签页里的字按字形中心居中（不认识 text-box 的浏览器才用得上）：等字体加载完再量，不然量的是后备字体
 document.fonts.ready.then(() => fitGlyphs());

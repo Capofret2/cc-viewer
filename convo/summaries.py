@@ -107,6 +107,28 @@ def touched(sid: str, end: str) -> float | None:
     return base["at"] if any((last.get("usage") or {}).values()) else None
 
 
+def touched_at(sid: str, end_ts: float) -> float | None:
+    """同 keepwarm.touched_at：主会话最后一次调用（调用表里的时刻 end_ts）以后发出去了的摘要分叉是什么时候；没有是 None。"""
+    from datetime import datetime
+    with _lock:
+        r = _state["sessions"].get(sid) or {}
+        base, last = dict(r.get("base") or {}), dict(r.get("last") or {})
+    if not base.get("at") or (last.get("at") or 0) < base["at"] or not any((last.get("usage") or {}).values()):
+        return None
+    try:
+        end = datetime.fromisoformat(str(base.get("end")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+    return base["at"] if end >= end_ts - 900 and base["at"] > end_ts else None
+
+
+def touched_since(since: float) -> set[str]:
+    """这之后发出去过摘要分叉的会话。"""
+    with _lock:
+        return {sid for sid, r in _state["sessions"].items()
+                if ((r.get("base") or {}).get("at") or 0) >= since and any(((r.get("last") or {}).get("usage") or {}).values())}
+
+
 def parse(text: str) -> dict:
     """回复里的三样东西；缺了、空的、太长的抛 ValueError，写明是哪一样。"""
     out = {}

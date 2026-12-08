@@ -23,13 +23,15 @@ from core import instance
 
 CODE = Path(__file__).resolve().parent.parent
 # 文件 → 要的权限（r 读、x 运行）。都是 Claude 那边直接用到的：拉起 CLI 的启动脚本、hostfs 的读写小助手、
-# 集中登录的 apiKeyHelper、人设卡钩子，以及会话里会敲的 ccssh、ccpersona、ccname、ccmodel、cctodo、ccchan、ccsub、ccgroup、ccrecall、ccrun、ccagent 和实验脚本导入的包装 SDK
+# 集中登录的 apiKeyHelper、人设卡钩子，以及会话里会敲的 ccssh、ccpersona、ccname、ccmodel、cctodo、cceat、ccchan、ccsub、ccgroup、ccrecall、ccrun、ccagent 和实验脚本导入的包装 SDK
 NEED = {
     "ccagent": "rx",
     "ccsub": "rx",
     "ccgroup": "rx",
     "claude_via_bashrc.sh": "rx",
     "hostfs_helper.py": "r",
+    "ops/agy_worker.py": "r",   # 原生执行/文件助手只读代码，不开放查看器数据
+    "ops/agy_plan_probe.py": "r",   # 以执行身份读 agy 启动横幅上的套餐（convo/antigravity.py 的 plan_fetch）
     "cc_auth_helper.py": "r",
     "persona_hook": "rx",
     "ccssh": "rx",
@@ -37,6 +39,9 @@ NEED = {
     "ccname": "rx",
     "ccmodel": "rx",
     "cctodo": "rx",
+    "cctimer": "rx",  # agy 持久定时任务入口，经内核认会话身份
+    "ccmem": "rx",      # 查看器代管的记忆（convo/memory.py），会话里的 AI 用它读写
+    "cceat": "rx",      # 吃什么（tools/eat.py），用户敲 /吃什么 时会话里的 AI 用它
     "ccchan": "rx",
     "ccqun": "rx",      # 群聊会话压缩后带回记录的钩子（groupchat.py）
     "ccrecall": "rx",
@@ -50,8 +55,8 @@ NEED = {
     # 会话记录备份：运行 Claude 的用户的 crontab 每 10 分钟以 python3 -I 跑它，读不到就停了备份、只在它的 archive.log 里报错
     "archive_transcripts.py": "r",
 }
-# 可选的说明文件：有的部署里没有（开源版没有 WORKFLOWS.md），文件不存在就不查
-OPTIONAL = {"WORKFLOWS.md"}
+# 可选的文件：有的部署里没有（开源版没有 WORKFLOWS.md、cceat），文件不存在就不查
+OPTIONAL = {"WORKFLOWS.md", "cceat"}
 
 # 独立环境的会话以各人自己的系统用户运行，只放行 RUN_AS 不够：下面这几个还要对所有人开放（other 位）。
 # 前四个是一开始就定要开放的；ccagent 往下那几个原来就对所有人开着（靠文件的 other 位，没写进清单），照原样保留

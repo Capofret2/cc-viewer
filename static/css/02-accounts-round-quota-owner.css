@@ -6,6 +6,14 @@
 .round-panel .info-head strong { margin-right: auto; }
 .round-panel .head-btns { margin-left: auto; }
 .round-body { overflow-y: auto; min-height: 100px; transition: opacity .18s ease; }
+/* 反重力号两个额度池：面板放宽，宽屏左右两列、窄屏（手机）一列上下排；整块一起滚动，不各自出滚动条 */
+.picker.round-panel.pools { width: min(860px, 94vw); transition: width .2s ease; }
+.round-pools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 8px 20px;
+  overflow-y: auto; min-height: 100px; }
+.round-pool { min-width: 0; }
+.round-pool-name { margin: 4px 0 0; font-size: 14px; font-weight: 600; text-align: center; }
+.round-pool-body { transition: opacity .18s ease; }
+.round-pool-body.busy { opacity: .5; }
 .round-body.busy { opacity: .5; }
 .round-note { margin: 6px 0; color: var(--muted); font-size: 12px; text-align: center; }
 /* 号主的两样设置（接受他人预定、折扣）：饼图下面、「预定额度」上面，不滚动 */

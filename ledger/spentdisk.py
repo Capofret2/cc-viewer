@@ -199,21 +199,43 @@ def _ready():
 
 def _same(e, path, snap, st) -> bool:
     """存下的这一条和这个会话此刻的依据逐项对得上（见开头）"""
+    return _diff(e, path, snap, st) is None
+
+
+def _diff(e, path, snap, st) -> str | None:
+    """_same 的逐项核对，先后和短路同原来那一串 and：都对得上是 None，不然说第一样对不上的是什么（统一汇总第一趟没读回时记日志，见 agg_why）"""
     sid, files, cnt, start, settled, ud, ad, pd = e[:8]
     if snap is None or not snap.has(path):
-        return False
+        return "清点里没有这个会话"
     cur = calls.file_sizes(path, snap)
     if len(cur) != len(files):
-        return False
+        return f"文件个数变了（预写时 {len(files)} 个，现在 {len(cur)} 个）"
     for (p, size), (s, ss, sm) in zip(cur, files):
         hit = snap.stats.get(s)
-        if str(p) != s or size != ss or hit is None or hit[0] != ss or hit[1] != sm:
-            return False
+        if str(p) != s:
+            return f"文件换了（预写时 {s}，现在 {p}）"
+        if hit is None:
+            return f"清点里没有 {s}"
+        if size != ss or hit[0] != ss or hit[1] != sm:
+            return f"{s} 变了（预写时 {ss} 字节、修改时刻 {sm}；现在读到 {size} 字节，清点 {hit[0]} 字节、修改时刻 {hit[1]}）"
     idx = api_calls.INDEX
-    return (idx.count(sid) == cnt and idx.start == start and reserve.settled_n.get(sid, 0) == settled
-            and _uses_at(st, sid) == ud and st["au"].get(sid) == ad and st["price"].get(sid) == pd
-            and api_usage.STORE.versions.get(sid, 0) == st["au_v"].get(sid, 0)
-            and platform_costs._sid_gen.get(sid, 0) == st["price_v"].get(sid, 0))
+    if (n := idx.count(sid)) != cnt:
+        return f"调用记录里记在它名下的条数变了（预写时 {cnt}，现在 {n}）"
+    if idx.start != start:
+        return "调用记录开始记的时刻变了"
+    if (n := reserve.settled_n.get(sid, 0)) != settled:
+        return f"分给预定或记了免几成的次数变了（预写时 {settled}，现在 {n}）"
+    if _uses_at(st, sid) != ud:
+        return "它的预定记录变了"
+    if st["au"].get(sid) != ad:
+        return "回环记录里它的行变了"
+    if st["price"].get(sid) != pd:
+        return "它名下调用的平台实扣或远端费用变了"
+    if api_usage.STORE.versions.get(sid, 0) != st["au_v"].get(sid, 0):
+        return "读回以后回环记录里它的行又变了"
+    if platform_costs._sid_gen.get(sid, 0) != st["price_v"].get(sid, 0):
+        return "读回以后它的平台实扣又变了"
+    return None
 
 
 def total(path, identity, snap):
@@ -289,6 +311,21 @@ def agg_take(disk: dict, identity, path, snap, table):
         return None
     e = st["entries"].get(identity)
     return got if e is not None and _same(e, path, snap, st) else None
+
+
+def agg_why(disk: dict, identity, path, snap, table) -> str:
+    """agg_take 给了 None 时说为什么，先后同 agg_take（统一汇总第一趟记日志用，只对没读回的那几个会话调）"""
+    if disk.get(identity) is None:
+        return "预写存下的里没有这个会话（预写以后新建的、预写时清点以后又写了没存，或预写时没拆成）"
+    st = _ready()
+    if st is None:
+        return "合计那份没读回或已停用"
+    if table is not st["table"]:
+        return "单价表不是核对时那份"
+    e = st["entries"].get(identity)
+    if e is None:
+        return "合计那份里没有这个会话"
+    return _diff(e, path, snap, st) or "依据逐项对得上，却没读回（要查）"
 
 
 def freeze():

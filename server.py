@@ -44,6 +44,7 @@ from core.session import Session, last_uuid, resets_at
 from core import api_calls
 from core import runtime   # 启动时定下的运行状态和登记点（main 改它的属性，各模块按 runtime.X 现取，见 core/runtime.py）
 from core import side   # 侧边栏：heat_now 由它的后台一趟整份换掉，别处按 side.heat_now 现取
+from core import push   # main 里给 Driver 挂推送回调（push.notify_live 等），要模块级导入
 from core import cardcache   # 总览卡片的标题、空会话这两样冷读和它们的存盘（重启前预写，见 cardcache.py）
 from convo import ctxmap   # 上下文里装着什么，拆到每个文件、每个气泡（上下文药丸的环形图）
 from convo import ctxedit   # 上下文管理：把思考、工具调用、工具结果从往后的上下文里隐藏（下一次发话时生效）
@@ -53,6 +54,7 @@ from core import gcfreeze   # 常驻对象挪出垃圾回收的检查范围，�
 from core import iocg   # 会话按用户分盘（cgroup io.weight，见 iocg.py）
 from accounts import routing   # 挑号的推荐规则：预测余量、作废压力、会话预计用量表
 from core import diskq   # 数据目录的小文件交给后台写盘线程写，事件循环不等磁盘
+from core import oplog   # 会话命令和网页操作的日志（见 oplog.py）
 # Claude 那边的路径（会话记录、工作目录、各号的配置目录，以及用户和 CLI 交过来的路径）一律用 hostfs.Path，
 # 配了 run_as 的实例以那个系统用户的身份读写；pathlib.Path 只给查看器自己的数据目录和代码目录用（见 hostfs.py）
 from core import hostfs
@@ -65,6 +67,7 @@ from family import groupchat    # 群聊会话：会话组当成一个群聊，@
 from family import groups    # 会话分组：侧边栏里各人自己的文件夹，会话里的 ccgroup 也能挪（见 groups.py、下面的 side_page）
 from convo import heat      # 会话冷热：现在给会话说一句要花多少（见 heat.py、下面的 heat_of）
 from tools import todos     # 待办清单，网页上的待办页和会话里的 cctodo 改同一份（见 todos.py）
+from tools import eat       # 吃什么，网页上的吃什么页和会话里的 cceat 改同一份（见 eat.py）
 from convo import voice     # 讯飞语音输入：各人的服务和密钥、给浏览器签连接地址（见 voice.py）
 from convo import summaries  # 会话摘要：闲了 45 分钟从主会话分叉出去写（见 summaries.py、下面的 summary_loop）
 from convo import keepwarm  # 会话保温：闲下来每 45 分钟从主会话分叉出去续缓存，不落盘（见 keepwarm.py、下面的 warm_candidates）
@@ -142,7 +145,7 @@ from core.push import (  # noqa: F401
     PROJECTS_DIR, EVICT_SECS, subs, conn_who, delta_conns, DELTA_TABLES, deny_hidden, send, publish,
     watch_took, WATCH_ORDER, WATCH_STEPS, watch_step, WatchState, WatchRound, watch, watch_calls, watch_tabs,
     new_tab, open_tab, BG_OPEN_AT_ONCE, bg_open, opening, parse_once, open_tab_async, open_target, busy_sid,
-    births,
+    births, draft_conns, push_draft,
 )
 from core.side import (  # noqa: F401
     side_conns, side_sent, watch_live, watch_heat, watch_side, family_of, heat_last, heat_short, heat_of,
@@ -167,17 +170,18 @@ from core.routes import (  # noqa: F401
     ICON_NAMES, icon,
 )
 from accounts import routes as accounts_routes
+from accounts import selfadd   # 自助加号：用户在网页上接入自己的 Amazon Quick 订阅（见 selfadd.py）
 from accounts.routes import (  # noqa: F401
     watch_busy_probe, watch_route, NO_ACCOUNT, STALE_SECS, room, route_load, route_last, route_rows,
     auto_ranked, web_ranked, auto_account, switched_n, may_switch, compact_pick, default_account,
-    set_auto_switch, quota_round, get_quota, quota_lock, probe_locks, last_probe, probe_waiting,
+    quota_round, get_quota, quota_lock, probe_locks, last_probe, probe_waiting,
     AUTO_PROBE_GAP, probe_account, coef_check_safe, after_turn, note_mid, auto_probe, limit_hits, LIMIT_AVOID,
-    LIMIT_UNKNOWN, cool, LANE_HIT_RE, lane_of_text, lane_rest, lane_head, drv_model, upstream_limit,
+    LIMIT_UNKNOWN, cool, LANE_HIT_RE, lane_of_text, lane_rest, lane_head, drv_model, upstream_limit, upstream_broken,
     refresh_quota, en_time, pct, limit_head, limit_block, COMPACT_OUT, guard, check, QUOTA_KINDS,
     RECHECK_FRESH, recheck_probes, SEND_BLOCK_QUIET, send_block_logged, log_send_block, limit_line, on_block,
     used_up, fresh_reading, recheck_probe, recheck_tick, COEF_MIN, COEF_RANGE, COEF_SAY_GAP, coef_said,
-    coef_ratio, coef_check, BUSY_PROBE_GAP, busy_probe, ROUTE_GAP, WAIT_SLACK, route_errs, route_note,
-    route_scan, next_pick, route_preview, route_tick, wait_reset, wait_text,
+    coef_ratio, coef_check, BUSY_PROBE_GAP, busy_probe, ROUTE_GAP, route_errs, route_note,
+    route_scan, next_pick, route_preview, route_tick,
 )
 from convo import routes as convo_routes
 from convo.routes import (  # noqa: F401
@@ -193,7 +197,7 @@ from convo.routes import (  # noqa: F401
     plan_auto_go, auto_go_tick, AutoGoBody, set_auto_go, RESUME_FILE, resume_todo, STARTED, resume_why,
     resume_sent, resume_last, RESUME_TEXT, RESUME_SETTLE, RESUME_GAP, RESUME_GIVE_UP, NOT_LANDED, DROPPED,
     PERCENT, note_working, touched_since, landed, RESUME_PARALLEL, resume_round, resume_one, bg_lost,
-    switch_text, switch_tick, switch_go, StageBody, add_staged, drop_staged, STOPPED_TEXT,
+    switch_text, switch_tick, switch_go, watch_rewrite, rewrite_owner, rewrite_auto, rewrite_tick, rewrite_go, StageBody, add_staged, drop_staged, STOPPED_TEXT,
     INTERRUPT_SHOW_SECS, interrupt, force_stop, Birth, BIRTH_KEEP_SECS, publish_birth, new_session, ENTRY_CLI,
     ENTRY_SDK, mark_as_cli, EffortBody, set_effort, AccountBody, set_account, ModelBody, session_info,
     COMMANDS_FILE, slash_seen, _commands_of, slash_commands, tab_heat_api, context_map, CtxHide, ctx_items_of,
@@ -350,6 +354,23 @@ def pending_snap(me: int, last: float) -> float:
     return now
 
 
+# 不进操作日志的：标已读（看着哪个会话就报一次）、屏幕时间（每分钟报一次）、推送对账（自己记）太密，又不是用户做的操作；
+# 对外接口 /v1/ 有自己的调用表；发话前看成员冷热（/qun/check）、贴图转 JPEG 不改东西
+OPLOG_SKIP = {"/api/side/seen", "/api/screen/report", "/api/push_gap", "/api/img/jpeg"}
+
+
+def _oplogged(route: str) -> bool:
+    return route not in OPLOG_SKIP and not route.startswith("/v1/") and not route.endswith("/qun/check")
+
+
+def _cookie_user(scope) -> str | None:
+    """这次请求登录的是谁（游客是 None），和接口里的 web.who 一样按 cookie 认。"""
+    try:
+        return users.identify(Request(scope).cookies.get(users.COOKIE)).name
+    except Exception as e:   # 认不出不拦请求，日志里照实写
+        return f"<认不出：{type(e).__name__}: {e}>"
+
+
 class SlowRequests:
     """过了 SLOW_SECS 秒才回响应头的请求记一笔（哪个接口、等了多久）。推送连接只看它多久回头，连着的时长不算。
     写成原生 ASGI 中间件：只多包一层 send，不碰响应体，推送的长连接照常一段段往外送。
@@ -362,18 +383,23 @@ class SlowRequests:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         t0 = time.monotonic()
-        # 分享凭证放在地址里，慢请求日志也不能把它原样记下来。
-        route = "/share/[凭证]" if scope["path"].startswith("/share/") else scope["path"]
-        answered = False
+        # 分享凭证放在地址里，慢请求日志、操作日志都不能把它原样记下来。
+        path = scope["path"]
+        route = "/share/[凭证]" if path.startswith("/share/") else "/api/share/[凭证]" if path.startswith("/api/share/") else path
+        answered, status = False, None
         key = id(scope)
+        # 会改东西的请求记进操作日志（core/oplog.py 的 WEB_LOG）：是谁按请求进来时的登录认，退出登录那一下也认得出是谁
+        logged = scope["method"] not in ("GET", "HEAD", "OPTIONS") and _oplogged(route)
+        if logged:
+            wall, me = time.time(), _cookie_user(scope)
         # 推送连接、长等待的接口（ccsub --wait 之类）本来就久，不算进「等太久」（pending_snap）
         if not route.endswith(("/events", "/stream")) and "/wait" not in route:
             in_flight[key] = (t0, f"{scope['method']} {re.sub(r'/[0-9a-f]{8,}', '/…', route)}")
 
         async def timed_send(message):
-            nonlocal answered
+            nonlocal answered, status
             if not answered and message["type"] == "http.response.start":
-                answered = True
+                answered, status = True, message["status"]
                 in_flight.pop(key, None)
                 if (spent := time.monotonic() - t0) > SLOW_SECS:
                     print(f"慢请求：{scope['method']} {route} 过了 {spent:.1f} 秒才回响应头（{message['status']}）", flush=True)
@@ -385,6 +411,9 @@ class SlowRequests:
             in_flight.pop(key, None)
             if not answered and (spent := time.monotonic() - t0) > SLOW_SECS:
                 print(f"慢请求：{scope['method']} {route} 过了 {spent:.1f} 秒，没回响应头就结束了（浏览器断开或出错）", flush=True)
+            if logged:   # 没回响应头就结束的（浏览器断开、出错）status 是 null
+                oplog.write(oplog.WEB_LOG, {"at": oplog.stamp(wall), "user": me, "method": scope["method"], "path": route,
+                                            "status": status, "ms": int((time.monotonic() - t0) * 1000)})
 
 
 class StampedStream:
@@ -493,7 +522,7 @@ async def lifespan(_):
     except (OSError, ValueError) as e:
         print(f"压缩位置存盘开不了（{e}），重启后照旧从头读", flush=True)
     # 预读进来的调用表是常驻对象的大头：读完冻住，全量垃圾回收不用每次把它们查一遍；之后每小时放回、回收、重新冻（gcfreeze.py）
-    gcfreeze.start(after=preload)
+    gcfreeze.start(after=preload, rest=lambda: calls.rest_thread)   # 补读（calls-rest）读完再冻一次新来的，见 gcfreeze.py 开头说明
     try:
         spendmap.enable_disk(DATA / "spend_cache")
     except (OSError, ValueError) as e:
@@ -523,20 +552,22 @@ async def lifespan(_):
         except OSError as e:
             print(f"网络闸门起不来（端口 {config.gate_port}：{e}），网页对话拉不起 Claude，换个 --gate-port 重启", flush=True)
         from remote import sshgw   # ssh 门卫：配了 gw_socket 才开（见 sshgw.py）
-        sshgw.drivers = lambda: list(chat.LIVE)
+        # 反重力会话（acp_viewer.native_drivers）也算：它的命令（ccssh）连到门卫，工作设备照样按会话管；下面人设卡接口同样（ccname、ccmodel 这些）
+        sshgw.drivers = lambda: [*chat.LIVE, *getattr(acp_viewer, "native_drivers", list)()]
         try:
             sshgw.start()
         except OSError as e:
             print(f"ssh 门卫起不来（{e}），会话里的 ccssh 用不了", flush=True)
         await workflows.start(sys.modules[__name__])
         summary_tasks.add(asyncio.create_task(summary_loop()))   # 会话摘要的后台清点（summaries.py）
-        personas.drivers = lambda: list(chat.LIVE)   # 人设卡接口 ccpersona：认人和门卫一样（见 personas.py）
+        personas.drivers = lambda: [*chat.LIVE, *getattr(acp_viewer, "native_drivers", list)()]   # 人设卡接口 ccpersona：认人和门卫一样（见 personas.py）
         try:
             personas.start(config.port)
         except OSError as e:
             print(f"人设卡接口起不来（{e}），会话里的 ccpersona 用不了，网页上照样能管人设卡", flush=True)
         install_subsessions(asyncio.get_running_loop())   # ccsub 从人设卡接口的线程里来，开子会话要交回事件循环
         acp_viewer.install(_)   # 原生接入的账号选择、聊天、侧栏和权限入口（开源版里不登记）
+        getattr(acp_viewer, "start_background", lambda: None)()   # 原生接入的后台活：清点 agy 派出的子代理、补记用量（开源版里没有）
         try:
             await antigravity_local.start()   # 本机原生账号与官方登录的代办（开源版里不做事）
         except OSError as e:
@@ -563,7 +594,11 @@ async def lifespan(_):
     if not config.readonly:
         await api_gateway._ACTIVE.start_bridge()
     await asyncio.to_thread(platform_costs.ensure_prices)
+    if not config.readonly:
+        from core import call_jobs
+        call_jobs.start()
     task = asyncio.create_task(watch())
+    live_task = asyncio.create_task(push.watch_live())
     lag = asyncio.create_task(watch_loop_lag())
     cost_poll = asyncio.create_task(platform_costs.poll()) if not config.readonly and (platform_costs.accounts() or any(r.get('billing') == 'upstream' for r in REMOTE.values())) else None
     stop_watchdog = threading.Event()
@@ -581,6 +616,9 @@ async def lifespan(_):
         except Exception as e:
             print(f"代码更新框架收尾失败：{e}；继续关闭正常服务", flush=True)
     task.cancel()
+    live_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await live_task
     lag.cancel()
     if cost_poll:
         cost_poll.cancel()
@@ -637,6 +675,8 @@ async def shutdown():
     """关服务（lifespan 的后半）：各步限时、能同时做的同时做，每步的耗时记进日志。
     先等驱动把跨用户的 sudo/CLI 收尾：立即关闭事件循环会中断 disconnect，留下后台重试进程。
     工作流停止接单、收掉任务以后才关闭闸门，避免后台任务仍在发请求。"""
+    from core import push
+    await push.stop_polling()   # 不再派文件读取；晚回来的任务不能在关闭中继续推送。
     took, t_all = {}, time.monotonic()
     # 最先关掉服务根上的 +io：后面哪一步拖到被强杀，重启时新主进程照样放得进服务根（iocg.py 开头）
     iocg.release()
@@ -658,6 +698,8 @@ async def shutdown():
     await asyncio.gather(step("收工作流", workflows.stop(), STOP_MAIN), step("收对话", close_drivers(), STOP_MAIN),
                          step("存调用表", asyncio.to_thread(calls.save_dirty), STOP_MAIN),
                          step("存屏幕时间", asyncio.to_thread(screentime.save_dirty), STOP_MAIN))
+    from core import call_jobs
+    await step("存调用待办", asyncio.to_thread(call_jobs.stop), 6)
     await step("关接口桥", api_gateway._ACTIVE.stop_bridge(), STOP_BRIDGE)
     t0 = time.monotonic()
     gate.stop()
@@ -691,7 +733,7 @@ def reload_personas():
         print("人设卡模块重新加载好了", flush=True)
     except Exception:
         print(f"人设卡模块重新加载失败，还在用原来的：{traceback.format_exc()}", flush=True)
-    personas.drivers = lambda: list(chat.LIVE)
+    personas.drivers = lambda: [*chat.LIVE, *getattr(acp_viewer, "native_drivers", list)()]
     try:
         personas.start(config.port)
     except OSError as e:
@@ -711,11 +753,14 @@ async def file_permission_denied(request, exc):
 async def no_cache(request, call_next):
     """让浏览器每次都先确认文件有没有更新，免得改完前端还在用缓存里的旧脚本。
     图片例外：一张图只对应记录里固定的那一处，永远不会变，让浏览器放心存着。
-    头像取成功时也例外：地址带着版本，换了头像地址就变（get_avatar 自己写长缓存）；没取到（404）照旧不缓存"""
+    头像取成功时也例外：地址带着版本，换了头像地址就变（get_avatar 自己写长缓存）；没取到（404）照旧不缓存。
+    吃什么的照片和头像快照同理（tools/routes.py 的 eat_img、eat_av 自己写长缓存）：存下以后不会变，换一张就是另一个编号"""
     response = await call_next(request)
     if request.url.path.startswith(("/v1/", "/api/access-keys", "/api/api-sessions")):
         response.headers["Cache-Control"] = "no-store"   # 密钥及模型内容不能进浏览器缓存
     elif request.url.path == "/api/avatar" and request.method == "GET" and response.status_code == 200:
+        pass
+    elif request.url.path.startswith(("/api/eat/img/", "/api/eat/av/")) and request.method == "GET" and response.status_code == 200:
         pass
     elif "/image/" not in request.url.path:
         response.headers["Cache-Control"] = "no-cache"
@@ -733,6 +778,7 @@ app.include_router(core_routes.router)   # 这批接口拆到了 core/routes.py�
 
 
 app.include_router(accounts_routes.router)   # 这批接口拆到了 accounts/routes.py，放在原位，注册顺序不变
+app.include_router(selfadd.router)   # 自助加号（accounts/selfadd.py）
 
 
 app.include_router(convo_routes.router)   # 这批接口拆到了 convo/routes.py，放在原位，注册顺序不变
@@ -793,7 +839,8 @@ def main():
     config.gate_port = args.gate_port or args.port + 1000
     config.port = args.port   # 人设卡接口的套接字没配地址时按端口起名（personas.start）
     todos.HERE = str(args.port)   # 共用的待办里记下会话是哪个实例上的（todos.py 开头）
-    roots = [hostfs.Path(r).expanduser() for r in ([args.root] if args.root else ROOT_CANDIDATES)]
+    eat.HERE = str(args.port)     # 吃什么里记下写东西的人是哪个实例上的（两个实例写同一份，人可能重名，eat.py 开头）
+    roots =[hostfs.Path(r).expanduser() for r in ([args.root] if args.root else ROOT_CANDIDATES)]
     config.interval = args.interval
     config.readonly = args.mode == "readonly"
     if not config.readonly:
@@ -817,10 +864,17 @@ def main():
         Driver.on_mid = note_mid         # 一发出请求就记下这次调用是哪个号发的
         Driver.on_think = record_think   # 每次请求前面的思考跳数
         Driver.on_lap = record_lap       # 每一轮各步的时刻
+        Driver.on_state = push.notify_live
+        Driver.on_delivery = push.delivery_live
+        Driver.on_draft = push_draft     # 正文边生成边推给网页（只显示、不存盘）
         Driver.on_guard = guard          # CLI 发请求之前（各个钩子）的预测拦截
+        from accounts import sendcheck
+        Driver.on_guard_fast = sendcheck.fast_guard
         Driver.on_name = name_nudge      # 聊了一阵子还没有用户起的名字：提醒 AI 起一个，只提醒一次（naming.py）
         Driver.on_check = check          # 每次请求一发出再核一次，已经没有能用的就拦下
         Driver.on_upstream_limit = upstream_limit   # 上游报了限额：记下、当场重查这个号的额度
+        Driver.on_upstream_broken = upstream_broken   # 号回不了话（认证失败、欠费、连不上）：记成用不了、当场重查额度
+        Driver.on_rewrite_ask = rewrite_auto   # aws 会话要整段重写：会话归属的用户关了先确认就不弹框，停下后替他确认（rewrite_tick）
         Driver.on_block = on_block       # 第一次拦下：按估计拦下的排上复核，上游报的当场算用完、分身组一起停
         chat.GATE_REQUIRED = True        # 网络闸门没起来就不许拉起 CLI
     config.root = str(next((r for r in roots if r.is_dir()), hostfs.HOME))

@@ -1,0 +1,49 @@
+#!/usr/bin/python3 -I
+"""cctimer：当前 agy 会话的持久定时任务（上海时间）。
+  cctimer after 秒数 "任务"                 一次性，至少10秒
+  cctimer at "YYYY-MM-DD HH:MM" "任务"      指定上海时间，也支持带时区的 ISO 时间
+  cctimer every 秒数 "任务"                 周期任务，至少60秒；忙时/停机错过的合并一次
+  cctimer list                              列出本会话的任务
+  cctimer cancel 编号|all                    取消后续触发，不撤回已经发出的消息
+  cctimer resume 编号                       核对已暂停任务没有重复执行后，10秒后恢复
+任务只绑定当前会话；分身不继承。会话忙时存盘排队，空闲退出后到点续接。
+只在用户要求或批准时创建；不要同时再设 agy 内置 schedule，以免重复叫醒。
+"""
+import json
+import os
+import socket
+import sys
+
+
+def parse(args):
+    cmd=args[0] if args else 'list'
+    r={'op':'timer','cmd':cmd}
+    if cmd=='list' and len(args)<=1:return r
+    if cmd in ('after','every','at') and len(args)==3:return {**r,'value':args[1],'text':args[2]}
+    if cmd in ('cancel','resume') and len(args)==2:return {**r,'id':args[1]}
+    raise ValueError('参数不对，请用 --help 看用法')
+
+
+def main():
+    if sys.argv[1:2] in (['--help'],['-h'],['help']):print(__doc__);return 0
+    try:req=parse(sys.argv[1:])
+    except ValueError as e:print(str(e),file=sys.stderr);return 2
+    path=os.environ.get('CC_VIEWER_PERSONA')
+    if not path:print('cctimer：只能在网页会话里用',file=sys.stderr);return 2
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+            s.settimeout(30);s.connect(path)
+            s.sendall(json.dumps(req,ensure_ascii=False).encode()+b'\n')
+            buf=b''
+            while not buf.endswith(b'\n'):
+                chunk=s.recv(65536)
+                if not chunk:break
+                buf+=chunk
+            reply=json.loads(buf)
+    except (OSError,ValueError) as e:
+        print(f'cctimer：未拿到确认（{e}）。创建任务时不要直接重试，先 list 核对是否已存好。',file=sys.stderr);return 1
+    sys.stdout.write(reply.get('out',''))
+    sys.stderr.write(reply.get('err','').replace('ccpersona：','cctimer：',1))
+    return reply.get('exit',1)
+
+if __name__=='__main__':sys.exit(main())

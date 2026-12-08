@@ -60,3 +60,12 @@
 /* 新建标签那一行：编辑标签弹窗里圈叉排在输入框右边 */
 .tag-new { display: flex; align-items: center; gap: 8px; }
 .tag-new input { flex: 1; min-width: 0; }
+
+/* 标签预取失败只在使用标签的卡片内说明，不用全局红条打断聊天。 */
+.tag-load { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.tag-load > span { flex: 1; min-width: 0; }
+.tag-load small { display: block; overflow-wrap: anywhere; font-size: inherit; }
+.tag-load > button { flex: none; padding: 3px 8px; font-size: 12px; }
+.tag-status-enter-active, .tag-status-leave-active { transition: opacity .15s ease, transform .15s ease; }
+.tag-status-enter-from, .tag-status-leave-to { opacity: 0; transform: translateY(-3px); }
+@media (prefers-reduced-motion: reduce) { .tag-status-enter-active, .tag-status-leave-active { transition: none; } }
