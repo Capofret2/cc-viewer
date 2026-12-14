@@ -108,13 +108,14 @@
       'css/58-ledger-balance-screen-time.css?v=3', 'css/59-convo-context-manage.css?v=2',
       'css/60-accounts-price-tags.css?v=1', 'css/60-core-latency.css?v=6',
       'css/61-tools-eat.css?v=6', 'css/62-accounts-selfadd.css?v=3',
+      'css/63-convo-model-aura.css?v=1',
     ];
     var LIB = [
       'vendor/vue.global.prod.js', 'vendor/marked.umd.js', 'vendor/katex.min.js',
       'vendor/purify.min.js', 'vendor/highlight.min.js', 'vendor/diff.min.js',
       'js/tap-diag.js?v=1',
     ];
-    var APP = 'js/app.js?v=10';
+    var APP = 'js/app.js?v=11';
     // app.js 静态 import 到的全部模块：一开始就一起取，不等 app.js 到了再一层层发现
     var MODS = [
       'util.js', 'flow.js', 'item-row.js', 'isle.js', 'glyph.js', 'tabs.js',
@@ -742,9 +743,10 @@
       <!-- 新会话刚建成、第一条回复回来之前记录里还没有模型（current.model 空），照 modelOf 写选的或设置里的默认模型，
            不然这一格消失几秒、回复回来又冒出来（以前账号、上下文先挤在左边，回复回来才跳到右边） -->
       <div v-if="(current.model || current.fresh || modelOf(current).model) && !readonly" class="dd model-dd" :class="{ on: openDd === 'model' }" @mouseenter="loadInfo(false, false)">
-        <button class="chip model-chip"
+        <button class="chip model-chip" :data-aura="auraOf(current)"
                 @click.stop="toggleDd('model'); loadInfo(false, false)">
-          <span class="chip-text">{{ modelBusy ? '切换中…' : modelOf(current).model ? chipModel(modelOf(current).model) : '未设置模型' }}<span v-if="!nativeTab(current)"
+          <span class="chip-text"><svg v-if="auraOf(current)" class="signature-mark" viewBox="0 0 24 24" aria-hidden="true"
+            :data-sign="auraOf(current)" :data-live="current.running ? '' : null"><path v-for="path in signaturePaths(auraOf(current))" :key="path" :d="path"/></svg>{{ modelBusy ? '切换中…' : modelOf(current).model ? chipModel(modelOf(current).model) : '未设置模型' }}<span v-if="!nativeTab(current)"
             class="effort-part" :class="{ pending: effortOf(current).pending }"> · {{
               effortBusy ? '切换中…' : effortLabel(effortOf(current).level) || '未设置强度' }}</span></span>
         </button>
@@ -1051,6 +1053,9 @@
           </div>
           <label class="switch">
             <input type="checkbox" v-model="perf.noSkip"><i></i>屏幕外不跳过渲染
+          </label>
+          <label class="switch">
+            <input type="checkbox" data-model-aura v-model="modelAura"><i></i>模型流光与氛围
           </label>
           <!-- 主题色永远排在设置卡片的最后一组：以后新增的本地偏好都加在它前面，全局设置加在最上面那组里 -->
           <div class="dd-title">主题色</div>
@@ -1666,7 +1671,7 @@
         <!-- 别人的公开会话：只有它所属的用户能往里发话（后端同样拦，见 users.use_why） -->
         <isle n="composer">
         <p v-if="!readonly && useBlock(tab)" class="composer composer-off">{{ useBlock(tab) }}</p>
-        <form v-else-if="!readonly" class="composer" @submit.prevent="sendChat" @dragover.prevent @drop.prevent="onDropFiles">
+        <form v-else-if="!readonly" class="composer" :data-aura="auraOf(tab)" @submit.prevent="sendChat" @dragover.prevent @drop.prevent="onDropFiles">
           <!-- 粘贴或拖进来、还没发出去的图 -->
           <div v-if="tab.attach.length" class="attachs">
             <span v-for="(a, i) in tab.attach" :key="i" class="attach">
@@ -1754,7 +1759,7 @@
           <!-- 输入框和缓存提示在小组件 ComposerText 里（composer-text.js）：打字只重画它自己，不带着整页重画。
                这个模板里不要再读 tab.draft、tab.composing、tab.typed，要看有没有字用 hasText(tab)（chat.js） -->
           <composer-text :tab="tab" :note="n" :el-ref="el => tab.id === active && (composerInput = el)"
-                         :placeholder="tab.fresh ? askHint(tab) : n ? n.text : composerHint"
+                         :placeholder="!tab.fresh && n ? n.text : auraHint(tab, tab.fresh ? askHint(tab) : composerHint)"
                          @input="autoGrow()" @keydown.enter.exact="onEnter" @keydown.tab.exact="onCmdTab"
                          @keydown.up.exact="onHistKey" @keydown.down.exact="onHistKey" @paste="onPaste"></composer-text>
           </template>

@@ -914,13 +914,23 @@ createApp({
     // 只读模式（服务器默认）：没有输入框，也不去问 Claude 要任何东西。
     // 拿到服务器配置之前先按只读算，宁可输入框晚一点出现，也不先去连 Claude
     const readonly = ref(true);
-    const chat = useChat({ current, stickToBottom: minimap.stickToBottom, readonly, pushQuiet, pushEvery,
+    const modelAura = persistRef('modelAura', true);
+    const chat = useChat({ modelAura, auraModel: tab => displayAura(tab), current, stickToBottom: minimap.stickToBottom, readonly, pushQuiet, pushEvery,
                            createFrom: (tab, text, images) => sessions.createFromTab(tab, text, images), gptTab: tab => isGpt(acctOf(tab)),
                            familyTab: tab => familyOf(acctOf(tab)), relayTab: tab => relayOf(acctOf(tab)), apiModels: fam => sessions.apiModels.value?.[fam],
                            nativeModes: tab => sessions.accounts.value.find(x => x.name === acctOf(tab))?.modes || null,
                            nativeFeatures: tab => sessions.accounts.value.find(x => x.name === acctOf(tab))?.nativeFeatures || null,
                            accountFamily: name => familyOf(name), accountDefaultModel: name => sessions.accounts.value.find(x => x.name === name)?.effort?.model || '',
                            openPath: p => openTab(p), closeTab: t => close(t),
+                           closeModelMenu() {
+                             if (sessions.openDd.value === 'model') sessions.openDd.value = '';
+                             const panel = document.querySelector('.model-dd .dd-panel');
+                             if (!panel) return;
+                             // 选中后主动收起悬浮展开态，避免鼠标还停在菜单上时遮住输入框流光
+                             if (panel.contains(document.activeElement)) document.activeElement.blur();
+                             panel.style.display = 'none';
+                             requestAnimationFrame(() => requestAnimationFrame(() => panel.style.removeProperty('display')));
+                           },
                            attachmentOpen: t => tabs.value.some(x => Vue.toRaw(x) === Vue.toRaw(t)),
                            // 状态那行的主语：建好的会话用服务器简报里的卡名，新会话标签页还在建时用下拉里选中的那张
                            personaName: tab => (tab.fresh
@@ -986,6 +996,20 @@ createApp({
       return { model: dflt, set: false, dflt: true };
     };
     // 快速是同一个 GPT 模型的两种实际代号。开关从会话当前代号读，不另存一份可能过期的偏好。
+    // 仅用于流光与签名展示：新会话未设默认型号时按账号家族回退，不改动实际提交的模型字段
+    function displayAura(tab) {
+      const id = modelOf(tab).model;
+      if (id || !tab.fresh) return id;
+      const name = acctOf(tab), a = sessions.accounts.value.find(row => row.name === name);
+      const family = (a?.family || (a?.gpt ? 'gpt' : '')).toLowerCase();
+      const label = { claude: 'Claude', gpt: 'GPT', deepseek: 'DeepSeek', antigravity: 'Gemini', gemini: 'Gemini', glm: 'GLM' };
+      if (label[family]) return label[family];
+      if (/^(agy|gemini|antigravity)/i.test(name)) return 'Gemini';
+      if (/^(gpt|codex)/i.test(name)) return 'GPT';
+      if (/^(deepseek|ds)/i.test(name)) return 'DeepSeek';
+      if (/^(cc|claude)/i.test(name) || (name && !family)) return 'Claude';
+      return '';
+    }
     const menuModel = computed(() => {
       const t = current.value;
       if (!t) return '';
@@ -1197,10 +1221,21 @@ createApp({
       if (on) { closeAcctDrawer(); sessions.openDd.value = ''; }
     });
     // 选中同一个号也能收起；切换失败、运行中被拒仍留在原地。
+    // 新会话切号后主动收起宽屏悬浮菜单，避免挡住输入框与切换流光
+    function dismissFreshAccount(tab) {
+      if (!tab?.fresh || current.value !== tab) return;
+      if (sessions.openDd.value === 'account') sessions.openDd.value = '';
+      const panel = document.querySelector('.acct-dd .dd-panel');
+      if (!panel) return;
+      if (panel.contains(document.activeElement)) document.activeElement.blur();
+      panel.style.display = 'none';
+      requestAnimationFrame(() => requestAnimationFrame(() => panel.style.removeProperty('display')));
+    }
     async function pickAccount(name) {
       const tab = current.value;
       if (!tab) return;
       await chat.setAccount(name);
+      dismissFreshAccount(tab);
       if (acctDrawerOpen.value && current.value === tab && (tab.nextAccount || tab.account) === name) closeAcctDrawer();
     }
     let acctCold = 0;
@@ -1301,6 +1336,7 @@ createApp({
         if (!m) return say(`${a.name} 没有 ${a.pool === 'gemini' ? 'Gemini' : 'Claude、GPT'} 的模型可选`, { err: true });
         await chat.setModel(m);
       }
+      dismissFreshAccount(tab);
       if (acctDrawerOpen.value && current.value === tab) closeAcctDrawer();
     }
     // 号名后面挂哪几个记号，先后和号行里的小角标一样（index.html 的 .marks-up，再接 API回环）：账号卡片左边外面的价签（acct-ptags.js）照它画。

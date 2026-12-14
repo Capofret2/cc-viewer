@@ -38,8 +38,8 @@ const PRINT_MODE_TIPS = {
 // familyTab(tab)：这个标签页的号是哪一家的（claude / gpt / deepseek，服务器 instance.account_family），没给就按 gptTab 分两家
 // slashExtra：查看器自己的斜杠指令（如 /吃什么，eat.js），列在指令卡片最后面；slashNote：发话前把这种指令换成给 AI 的说明
 // nativeModes(tab)：服务器给这个号的权限模式表（账号行的 modes），新会话页切到反重力号时照它列，旧后端不给就是 null
-export function useChat({ current, stickToBottom, readonly, createFrom, pushQuiet, pushEvery = () => 0, gptTab, familyTab, relayTab, nativeModes = () => null, nativeFeatures = () => null,
-                          accountFamily = () => null, accountDefaultModel = () => '', openPath = null, closeTab = null, personaName, apiModels = () => null,
+export function useChat({ modelAura, auraModel, current, stickToBottom, readonly, createFrom, pushQuiet, pushEvery = () => 0, gptTab, familyTab, relayTab, nativeModes = () => null, nativeFeatures = () => null,
+                          accountFamily = () => null, accountDefaultModel = () => '', openPath = null, closeTab = null, closeModelMenu = null, personaName, apiModels = () => null,
                           slashExtra = () => [], slashNote = t => t, attachmentOpen = () => true }) {
   const familyOf = tab => familyTab?.(tab) || (gptTab?.(tab) ? 'gpt' : 'claude');
   // 是不是反重力会话：同服务器 acp_viewer.is_tab，号是反重力号，或者记录在反重力的镜像目录里。不只看 engine：
@@ -283,7 +283,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     if (!res.ok) {
       let d = null;
       try { d = await res.json(); } catch { /* 下面按状态码说 */ }
-      throw new Error(d?.detail || `服务器返回异常（${res.status} ${res.statusText}）`);
+      throw new Error(d?.detail || (res.status === 413 ? '图片过大，超出服务器限制（413）' : `服务器返回异常（${res.status} ${res.statusText}）`));
     }
     return res.blob();
   }
@@ -358,7 +358,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
         let data = null;
         try { data = JSON.parse(xhr.responseText); } catch { /* 下面按状态码说 */ }
         if (xhr.status === 200 && data?.path) Object.assign(item, { path: data.path, size: data.size, loaded: data.size });
-        else item.error = data?.detail || `服务器返回异常（${xhr.status} ${xhr.statusText}）`;
+        else item.error = data?.detail || (xhr.status === 413 ? '文件过大，超出服务器限制（413）' : `服务器返回异常（${xhr.status} ${xhr.statusText}）`);
         item.xhr = null;
       };
       xhr.onerror = () => { item.error = '无法连接服务器'; item.xhr = null; };
@@ -787,7 +787,8 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
   // 会话正在用的模型是不是这一项：两边都可能带着上下文长度之类的后缀（比如 [1m]，DeepSeek 下拉里的那项带、记录里回的不带），去掉再比
   const bare = m => (m || '').replace(/\[.*\]$/, '');
   const isModel = (value, model) => !!model && bare(model) === bare(value);
-  const modelBusy = ref(false), modelError = ref('');
+  const switching = ref(null), modelError = ref('');
+  const modelBusy = computed(() => switching.value === current.value && !!current.value);
   function applyInfo(tab, data) {
     Object.assign(info, { data, tab: tab.id });
     const u = data.usage || {};
@@ -885,21 +886,376 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     try { applyReply(tab, await api(`/api/tabs/${tab.id}/rewrite`, { method: 'POST', body: { ok } })); }
     catch (e) { fail('确认整段重写', e); }
   });
+  // 模型品牌签名与输入区 60fps 呼吸流光（受设置页「模型流光与氛围」与系统减少动态共同约束，关闭或隐藏时零动画循环）
+  const mQuiet = matchMedia('(prefers-reduced-motion: reduce)');
+  const mAllowed = () => !document.hidden && !mQuiet.matches && !!Element.prototype.animate;
+  const mLog = tab => Array.from(document.querySelectorAll('main.log:not(.off,.slide-out)')).find(el => el.dataset.tab === String(tab.id));
+  const modelDark = () => {
+    const a = document.documentElement.dataset.appearance;
+    return a ? a === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  };
+  // 按会话当前显示的模型解析品牌家族，不读取计费账号或未生效草稿
+  function signature(id) {
+    if (/gemini|gemma/i.test(id)) return 'gemini';
+    if (/claude|sonnet|haiku|opus|fable|anthropic/i.test(id)) return 'claude';
+    if (/deepseek|(?:^|[\s/:_-])ds\w*/i.test(id)) return 'deepseek';
+    if (/gpt|codex|openai|(?:^|[\s/:_-])o[134](?!\d)/i.test(id)) return 'gpt';
+    if (/qwen|glm|zhipu|kimi|moonshot|minimax|doubao|ernie|baichuan|hunyuan|stepfun|mimo|通义|豆包|智谱|文心|混元/i.test(id)) return 'cn';
+    return 'default';
+  }
+  function auraOf(tab) { return modelAura?.value && tab ? signature(auraModel?.(tab) || '') : null; }
+  const palettes = {
+    gemini: ['#4285F4', '#34A853', '#EA4335', '#FBBC05'],
+    claude: ['#D97757', '#E8A87C', '#F3C59F', '#D97757'],
+    gpt: ['#38BDF8', '#10A37F', '#A78BFA', '#E2E8F0'],
+    moon: ['#38BDF8', '#10A37F', '#A78BFA', '#E2E8F0'],
+    deepseek: ['#4D6BFE', '#2563EB', '#38BDF8', '#60E3FF'],
+    cn: ['#627DA8', '#829FCA', '#93AEC9', '#6086B9'],
+    default: ['#3B82F6', '#8B5CF6', '#F43F5E', '#F59E0B'],
+  };
+  const monograms = {
+    gemini: ['M12 1Q11 11 1 12L12 12Z', 'M1 12Q11 13 12 23L12 12Z', 'M12 23Q13 13 23 12L12 12Z', 'M23 12Q13 11 12 1L12 12Z'],
+    claude: ['M12 1v22M1 12h22M2.5 6.5l19 11M6.5 2.5l11 19M2.5 17.5l19-11M6.5 21.5l11-19'],
+    gpt: [
+      'M12 2.1c3.3 0 5.2 2.3 5.2 5.1v7.7L12 18l-5.2-3.1V7.2c0-2.8 1.9-5.1 5.2-5.1Z',
+      'M20.6 17c-1.6 2.8-4.5 3.3-7 1.9L7 15.1V9l5.2-3 6.6 3.9c2.4 1.4 3.4 4.3 1.8 7.1Z',
+      'M3.4 17c-1.6-2.8-.6-5.7 1.8-7.1L11.8 6 17 9v6.1l-6.6 3.8c-2.5 1.4-5.4.9-7-1.9Z',
+    ],
+    deepseek: [
+      'M.6 12.7C.6 8.2 4.5 6 9.1 7.2c4 1 5.2 5.5 8.6 4.2C16.9 9.2 16.9 6.9 18 5c1.9 1.3 2.5 2.6 2.5 4 1.2-.8 2.4-.9 3.5-.6-.5 2.7-2.1 4.1-4.1 4.7C16 22.7 1.3 21.5.6 12.7Z',
+      'M1.4 14.9c4.1 2.4 8.7 2.1 12.9.3-2.4 4.7-10.3 5-12.9-.3Z',
+      'M4 11.6a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0',
+      'M7.6 5.8Q5.7 2.4 3.9 4.1Q5 1 7.6 3.3Q9.8.6 12 3.5Q9.1 2.9 7.6 5.8Z',
+    ],
+    default: ['M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z'],
+  };
+  function signaturePaths(key) { return monograms[key] || monograms.default; }
+  function mark(key) {
+    const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'signature-mark'); svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.dataset.sign = key;
+    for (const d of signaturePaths(key)) {
+      const path = document.createElementNS(ns, 'path'); path.setAttribute('d', d); svg.append(path);
+    }
+    return svg;
+  }
+  function auraHint(tab, original) {
+    const id = modelAura?.value && auraModel?.(tab);
+    if (!id) return original;
+    const label = (relayOf(tab)?.find(m => m.value === id)?.label || modelName(id) || id).split('（')[0];
+    return `向 ${label} 提问…`;
+  }
+  let liveOwner, leaveLive, tip, tipTimer, stopOrbit;
+  const life = new AbortController();
+  function reconcile() {
+    const tab = current.value;
+    if (!tab || !modelAura?.value || !mAllowed()) { stopOrbit?.(); return; }
+    if (!tab.running) { leaveLive?.(); return; }
+    if (stopOrbit && !liveOwner) return; // 已确认的模型切换环光优先播完
+    const form = mLog(tab)?.querySelector('form.composer');
+    const key = auraOf(tab);
+    if (liveOwner?.form === form && liveOwner?.key === key && !liveOwner.leaving) return;
+    stopOrbit?.();
+    if (form) orbit(form, () => current.value === tab && modelAura.value, true);
+  }
+  Vue.onMounted(() => {
+    watch([current, () => current.value?.running, () => auraOf(current.value), modelBusy], reconcile, { immediate: true, flush: 'post' });
+    if (modelAura) watch(modelAura, on => { if (!on) { stopOrbit?.(); clearTip(); } }, { flush: 'sync' });
+    const resume = () => nextTick(reconcile);
+    document.addEventListener('visibilitychange', resume, { signal: life.signal });
+    window.addEventListener('pageshow', resume, { signal: life.signal });
+    mQuiet.addEventListener('change', () => {
+      if (mQuiet.matches && tip) { tip.getAnimations?.().forEach(a => a.cancel()); clearTimeout(tipTimer); tipTimer = setTimeout(clearTip, 2900); }
+      resume();
+    }, { signal: life.signal });
+  });
+  Vue.onBeforeUnmount(() => { life.abort(); stopOrbit?.(); clearTip(); });
+  function clearTip() {
+    clearTimeout(tipTimer);
+    tip?.getAnimations?.().forEach(a => a.cancel());
+    tip?.remove(); tip = null;
+  }
+  function notice(text, err = false, target = '') {
+    clearTip();
+    const rect = mLog(current.value)?.querySelector('form.composer')?.getBoundingClientRect();
+    const dark = modelDark(), el = tip = document.createElement('div');
+    el.className = err ? 'ctx-tip err' : 'ctx-tip';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-atomic', 'true');
+    el.style.cssText = `position:fixed;z-index:61;pointer-events:none;animation:none;transition:none;
+      display:flex;align-items:center;gap:8px;width:max-content;max-width:calc(100vw - 32px);
+      box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;padding:5px 12px;border-radius:18px;
+      left:50%;transform:translateX(-50%);bottom:max(76px,env(safe-area-inset-bottom));
+      font-size:12px;line-height:18px;font-weight:500;letter-spacing:.01em;text-shadow:none;
+      color:${dark ? '#e6e8ee' : '#384051'};backdrop-filter:blur(12px);
+      background:${dark ? 'rgba(28,30,36,.82)' : 'rgba(255,255,255,.82)'};
+      border:1px solid ${dark ? 'rgba(255,255,255,.10)' : 'rgba(15,23,42,.08)'};
+      box-shadow:${dark ? '0 3px 12px #0002,inset 0 1px #ffffff06' : '0 2px 8px #0f172a0b,0 1px 2px #0f172a05'}`;
+    if (modelAura?.value && !mQuiet.matches) {
+      if (!err) el.append(mark(target ? signature(target) : (auraOf(current.value) || 'default')));
+      else {
+        const dot = document.createElement('span'); dot.setAttribute('aria-hidden', 'true');
+        dot.style.cssText = 'width:6px;height:6px;flex:none;border-radius:50%;background:#ED6573'; el.append(dot);
+      }
+    }
+    el.append(text);
+    document.body.append(el);
+    if (rect && rect.top > el.offsetHeight + 24) {
+      const inset = el.offsetWidth / 2 + 12;
+      el.style.left = `${Math.max(inset, Math.min(innerWidth - inset, rect.left + rect.width / 2))}px`;
+      el.style.bottom = `${innerHeight - rect.top + 14}px`;
+    }
+    const duration = err ? 6000 : 2900;
+    if (!modelAura?.value || !mAllowed()) { tipTimer = setTimeout(clearTip, duration); return; }
+    const fade = el.animate([
+      { opacity: 0, translate: '0 4px', easing: 'ease-out' },
+      { opacity: 1, translate: '0 0', offset: 180 / duration },
+      { opacity: 1, translate: '0 0', offset: 1 - 180 / duration, easing: 'ease-in' },
+      { opacity: 0, translate: '0 -4px' },
+    ], { duration, fill: 'both' });
+    fade.onfinish = () => { if (tip === el) clearTip(); };
+  }
+
+  // 沿输入框外缘绘制双峰流光：live=false 为切模 1.45s 环光，live=true 为回复中 7.2s 缓速呼吸流光
+  function orbit(form, valid, live = false) {
+    stopOrbit?.();
+    if (!form?.isConnected || !mAllowed() || !valid()) return;
+    const veil = document.createElement('canvas'), ctx = veil.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    const dark = modelDark(), pad = 32, ac = new AbortController(), { signal } = ac;
+    const clamp = x => Math.min(1, Math.max(0, x));
+    const smooth = x => { const u = clamp(x); return u * u * (3 - 2 * u); };
+    let clock, frame, w, h, scale, pieces, loop, radius;
+    function end() {
+      if (signal.aborted) return;
+      ac.abort(); cancelAnimationFrame(frame); clock?.cancel(); veil.remove();
+      if (stopOrbit === end) { stopOrbit = undefined; liveOwner = leaveLive = undefined; }
+    }
+    function fit() {
+      const rect = form.getBoundingClientRect(), dpr = Math.min(3, window.devicePixelRatio || 1);
+      if (w === rect.width && h === rect.height && scale === dpr) return;
+      w = rect.width; h = rect.height; scale = dpr;
+      if (!w || !h) return;
+      const style = getComputedStyle(form);
+      radius = Math.min(parseFloat(style.borderTopLeftRadius) || 28, h / 2, w / 2);
+      const r = radius, q = Math.PI / 2, x = w - r, y = h - r;
+      veil.width = Math.ceil((w + 2 * pad) * scale); veil.height = Math.ceil((h + 2 * pad) * scale);
+      Object.assign(veil.style, {
+        left: `${-pad - form.clientLeft}px`, top: `${-pad - form.clientTop}px`,
+        width: `${veil.width / scale}px`, height: `${veil.height / scale}px`,
+      });
+      ctx.setTransform(scale, 0, 0, scale, pad * scale, pad * scale);
+      pieces = []; loop = 0;
+      function piece(length, at, arc) {
+        if (length > 0) pieces.push({ start: loop, length, at, arc });
+        loop += length;
+      }
+      function corner(cx, cy, a) {
+        piece(q * r, t => [cx + r * Math.cos(a + q * t), cy + r * Math.sin(a + q * t)],
+          (i, j) => ctx.arc(cx, cy, r, a + q * i, a + q * j));
+      }
+      piece(x - r, t => [r + (x - r) * t, 0]); corner(x, r, -q);
+      piece(y - r, t => [w, r + (y - r) * t]); corner(x, y, 0);
+      piece(x - r, t => [x - (x - r) * t, h]); corner(r, y, q);
+      piece(y - r, t => [0, y - (y - r) * t]); corner(r, r, 2 * q);
+    }
+    // 用多层同心轮廓近似高斯模糊卷积，避免每帧分配离屏模糊位图
+    const kernels = new Map();
+    function kernel(width, blur) {
+      const k = `${width}/${blur}`;
+      if (kernels.has(k)) return kernels.get(k);
+      const layers = [], sigma = Math.hypot(blur, width / Math.sqrt(12));
+      const peak = width / (Math.sqrt(2 * Math.PI) * sigma);
+      let last = 0;
+      for (let i = 8; i >= 1; --i) {
+        const u = (i - .5) / 3, value = peak * Math.exp(-.5 * u * u);
+        layers.push([2 * sigma * i / 3, value - last]); last = value;
+      }
+      kernels.set(k, layers); return layers;
+    }
+    function ribbon(from, to, stops, width, alpha, blur = 0) {
+      if (alpha <= 0 || to - from < .1) return;
+      const len = to - from;
+      ctx.save(); ctx.globalAlpha = clamp(alpha); ctx.lineWidth = width;
+      const layers = blur && kernel(width, blur);
+      for (let base = Math.floor(from / loop) * loop; base < to; base += loop) {
+        for (const p of pieces) {
+          const s = base + p.start, a = Math.max(from, s), b = Math.min(to, s + p.length);
+          if (b - a < .01) continue;
+          const i = (a - s) / p.length, j = (b - s) / p.length;
+          const [ax, ay] = p.at(i), [bx, by] = p.at(j);
+          const dx = (bx - ax) / (b - a), dy = (by - ay) / (b - a);
+          const gx = ax + (from - a) * dx, gy = ay + (from - a) * dy;
+          const g = ctx.createLinearGradient(gx, gy, gx + len * dx, gy + len * dy);
+          for (const [u, c] of stops) g.addColorStop(u, c);
+          ctx.strokeStyle = g; ctx.beginPath(); ctx.moveTo(ax, ay);
+          if (p.arc) p.arc(i, j); else ctx.lineTo(bx, by);
+          if (!layers) ctx.stroke();
+          else for (const [size, weight] of layers) {
+            ctx.globalAlpha = alpha * weight; ctx.lineWidth = size; ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+    }
+    const duration = live ? 7200 : 1450, easing = live ? 'linear' : 'cubic-bezier(.36,.03,.39,1)';
+    const key = auraOf(current.value) || 'default';
+    const band = (x, y) => [[0, x + '00'], [.33, x], [.67, y], [1, y + '00']];
+    let previous, cool, warm;
+    function recolor() {
+      const theme = key === 'gpt' && modelDark() ? 'moon' : key;
+      if (theme === previous) return;
+      const [a, b, c, d] = palettes[theme] || palettes.default;
+      previous = theme;
+      if (key === 'gpt') {
+        const ice = theme === 'moon' ? '#F0FDFF' : '#AFD6E8';
+        cool = [[0, a + '00'], [.22, a + 'ac'], [.38, a], [.51, ice], [.68, b + 'cc'], [1, b + '00']];
+        warm = [[0, c + '00'], [.3, c + 'dc'], [.52, d], [.73, theme === 'moon' ? '#C4B5FD' : '#9D92D9'], [1, c + '00']];
+      } else { cool = band(a, b); warm = band(c, d); }
+    }
+    const pearl = [[0, '#fff7ee00'], [.5, '#fff7ee'], [1, '#fff7ee00']];
+    function paint(ms, t) {
+      recolor();
+      const breath = Math.sin(Math.PI * t) ** 2;
+      if (live) {
+        const alpha = smooth(ms / 460) * (.71 + .29 * Math.cos(4 * Math.PI * t)) * (key === 'deepseek' ? 1.33 : key === 'gpt' ? 1.14 : 1);
+        const x = (.13 + t) * loop, reach = (.105 + .016 * breath) * loop;
+        const y = x + loop * (.5 + .045 * Math.sin(2 * Math.PI * t));
+        for (const [mid, stops] of [[x, cool], [y, warm]]) {
+          ribbon(mid - reach, mid + reach, stops, 7, alpha * (dark ? .10 : .065));
+          ribbon(mid - reach, mid + reach, stops, 3.6, alpha * (dark ? .16 : .10));
+          ribbon(mid - reach, mid + reach, stops, 1.45, alpha * (dark ? .58 : .5));
+        }
+        return;
+      }
+      const alpha = smooth(ms / 240) * smooth((duration - ms) / 350);
+      const center = (.49 + .94 * t) * loop, gap = (.25 - .208 * breath) * loop;
+      const reach = (.122 - .024 * breath) * loop;
+      function wave(x, stops) {
+        ribbon(x - reach, x + reach, stops, 13, alpha * (dark ? .43 : .31) * (key === 'deepseek' ? 1.32 : 1), dark ? 8 : 9);
+        ribbon(x - reach, x + reach, stops, 5.5, alpha * (dark ? .17 : .12));
+        ribbon(x - reach, x + reach, stops, 1.9, alpha * (dark ? .95 : .86));
+      }
+      wave(center - gap, cool); wave(center + gap, warm);
+      const blend = Math.max(0, reach - gap);
+      if (blend) ribbon(center - blend, center + blend, pearl, 3, .58 * alpha * blend / reach);
+    }
+    function draw() {
+      try {
+        if (!form.isConnected || !veil.isConnected || !valid() || !mAllowed()) return end();
+        fit();
+        const ms = clock.currentTime || 0;
+        if (!w || !h) return end();
+        if (!live && ms >= duration) { end(); nextTick(reconcile); return; }
+        ctx.clearRect(-pad, -pad, w + pad * 2, h + pad * 2);
+        paint(ms, clock.effect.getComputedTiming().progress || 0);
+        frame = requestAnimationFrame(draw);
+      } catch { end(); }
+    }
+    try {
+      stopOrbit = end;
+      veil.dataset.auraPulse = 'model'; veil.setAttribute('aria-hidden', 'true');
+      veil.style.cssText = 'position:absolute;pointer-events:none;z-index:2;max-width:none;max-height:none;display:block';
+      form.append(veil);
+      clock = veil.animate([], { duration, easing, fill: 'both', iterations: live ? Infinity : 1 });
+      if (live) {
+        veil.dataset.auraRunning = key;
+        liveOwner = { form, key, leaving: false };
+        leaveLive = () => {
+          if (liveOwner.leaving) return;
+          liveOwner.leaving = true;
+          const fade = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 390, easing: 'ease-out', fill: 'both' });
+          fade.onfinish = end;
+        };
+      } else clock.onfinish = () => { if (!signal.aborted) { end(); nextTick(reconcile); } };
+      document.addEventListener('visibilitychange', end, { signal });
+      window.addEventListener('pagehide', end, { signal });
+      mQuiet.addEventListener('change', end, { signal });
+      draw();
+    } catch { end(); }
+  }
+  watch(() => [current.value, current.value?.account], () => {
+    stopOrbit?.(); modelError.value = ''; clearTip();
+  }, { flush: 'sync' });
+  const unconfirmed = '模型状态已变化，请核对当前选择';
+  function mConfirm(tab, before, value, name, reply) {
+    if (tab !== current.value) return;
+    const stamp = reply.metaStamp;
+    if (reply.id !== tab.id || !stamp?.epoch || !Number.isInteger(stamp.revision) ||
+        stamp.epoch !== tab.metaStamp?.epoch || stamp.revision !== tab.metaStamp.revision)
+      return notice(unconfirmed);
+    const selected = isModel(value, reply.webModel) && tab.webModel === reply.webModel;
+    const matches = isModel(value, reply.runModel) && tab.runModel === reply.runModel;
+    // ACP 模式允许先记偏好、下次发话生效；单凭 runModel 可能是默认值，需要同时核对
+    if (selected && (!matches || nativeTab(tab))) return notice(`已设为 ${name}，下次发送生效`, false, value);
+    if (!matches || nativeTab(tab) || (reply.webModel && !selected)) return notice(unconfirmed);
+    if (isModel(value, before)) return notice(`当前已是 ${name}`, false, value);
+    notice(`已切换至 ${name}`, false, value);
+    if (!before || !value || !modelAura?.value || !mAllowed()) return;
+    const form = mLog(tab)?.querySelector('form.composer');
+    orbit(form, () => current.value === tab && tab.runModel === reply.runModel);
+  }
+  // 合并新会话同一次点击里的换号与选模型，在下一绘制帧校验可见输入框并触发一次流光
+  let freshFrame;
+  function showFresh(tab, before, chosen = '') {
+    cancelAnimationFrame(freshFrame);
+    const id = tab.id, account = tab.account;
+    const here = () => tab === current.value && tab.fresh && tab.id === id && tab.account === account && !tab.busy && !tab.pending?.length;
+    freshFrame = requestAnimationFrame(() => {
+      if (!here()) return;
+      const after = auraModel?.(tab), changed = !!after && before !== after;
+      if (!changed && !chosen) return;
+      const value = chosen || after;
+      const label = modelList.value.find(m => m.value === value)?.displayName || modelName(value) || value;
+      notice(`已选择 ${label.split('（')[0]}，下次发送生效`, false, value);
+      if (!changed || !modelAura?.value || !mAllowed()) return;
+      const form = mLog(tab)?.querySelector('form.composer');
+      orbit(form, () => here() && modelAura.value && auraModel(tab) === after);
+    });
+  }
+  Vue.onBeforeUnmount(() => cancelAnimationFrame(freshFrame));
   async function setModel(value) {
     const tab = current.value;
-    if (!tab || modelBusy.value) return;
-    if (tab.fresh) return (tab.webModel = value);   // 新会话标签页：先记着，建会话时一起交给服务器
-    if (!isModel(value, tab.model) && !(await awsModelOk(tab, `换成 ${value}`))) return;
-    modelBusy.value = true;
-    try {
-      applyReply(tab, await api(`/api/tabs/${tab.id}/model`, { method: 'POST', body: { model: value } }));
-      if (info.data) info.data.model = value;
-      modelError.value = '';
-    } catch (e) {
-      modelError.value = e.message;   // 面板里留着，面板收起了也有底部的提示条
-      fail('切换模型', e);
+    if (!tab || !value || modelBusy.value) return;
+    closeModelMenu?.();
+    const name = modelList.value.find(m => m.value === value)?.displayName.split('（')[0] || value;
+    if (tab.fresh) {
+      const before = auraModel?.(tab);
+      tab.webModel = value;
+      return showFresh(tab, before, value);
     }
-    modelBusy.value = false;
+    const { id, account } = tab;
+    const here = () => tab === current.value && tab.id === id && tab.account === account;
+    if (switching.value) return notice('请等待上一会话切换完成');
+    if (!isModel(value, tab.model) && !(await awsModelOk(tab, `换成 ${value}`))) return;
+    if (!here() || switching.value) return;
+    switching.value = tab;
+    if (!liveOwner) stopOrbit?.();
+    modelError.value = '';
+    notice(`正在切换至 ${name}…`, false, value);
+    try {
+      const before = tab.runModel, epoch = tab.metaStamp?.epoch;
+      const reply = await api(`/api/tabs/${id}/model`, { method: 'POST', body: { model: value } });
+      const stamp = reply.metaStamp;
+      if (tab.id !== id || tab.account !== account || reply.id !== id || reply.account !== account ||
+          !stamp?.epoch || !Number.isInteger(stamp.revision) || (epoch && stamp.epoch !== epoch) ||
+          (tab.metaStamp && (stamp.epoch !== tab.metaStamp.epoch || stamp.revision < tab.metaStamp.revision)) ||
+          (reply.live && reply.live.epoch !== stamp.epoch)) {
+        if (here()) notice(unconfirmed);
+        return;
+      }
+      applyReply(tab, reply);
+      await nextTick();
+      if (!here()) return;
+      if (info.tab === id && info.data && tab.metaStamp?.epoch === stamp.epoch && tab.metaStamp.revision === stamp.revision)
+        info.data.model = tab.webModel || tab.runModel;
+      mConfirm(tab, before, value, name, reply);
+    } catch (e) {
+      if (here()) {
+        modelError.value = e.message;
+        notice(`切换模型失败：${e.message}`, true);
+      }
+    } finally { switching.value = null; }
   }
 
   // 换思考强度（null = 不指定，按 Claude Code 自己的设置）。CLI 连着时服务器替用户发一句 /effort，Claude 正在回复也能换，
@@ -989,7 +1345,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     const tab = current.value;
     if (!tab || account === (tab.nextAccount || tab.account) || accountBusy.value) return;
     if (tab.fresh) {
-      const wasNative = nativeTab(tab);
+      const wasNative = nativeTab(tab), before = auraModel?.(tab);
       tab.account = account;
       if (nativeTab(tab) && !wasNative) {
         tab.beforeNative = { modes: tab.modes, webMode: tab.webMode, webModel: tab.webModel, webEffort: tab.webEffort };
@@ -1003,7 +1359,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
       } else if (wasNative && !nativeTab(tab) && tab.beforeNative) {
         Object.assign(tab, tab.beforeNative); delete tab.beforeNative;
       }
-      return;
+      return showFresh(tab, before);
     }
     if (!(await awsAccountOk(tab, account)) || current.value !== tab || accountBusy.value) return;
     const request = ++accountRequest;
@@ -1335,7 +1691,7 @@ export function useChat({ current, stickToBottom, readonly, createFrom, pushQuie
     composerInput, autoGrow, setComposerH, onEnter, onHistKey, sendChat, setVoiceBusy, handoffChat, stageChat, unstage, retrySend, restoreFailed, stopChat, quote, atMember, refill, answer, onPaste, onDropFiles, onPickFiles, onPickAny, onPickCancel, pickImages, pickUpload, dropFile, fileSize,
     redeliver: deliver,   // send-fix.js 重发用：照常排进这个会话的发送顺序，新编号
     ctx, reqWarn,
-    info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, askBox, askDone, awsAccountOk, awsModelOk, effortBusy, effortError, setEffort, runModeOf,
+    auraOf, auraHint, signaturePaths, modelAura, info, openInfo, loadInfo, modelList, claudeModels, isModel, modelBusy, modelError, setModel, askBox, askDone, awsAccountOk, awsModelOk, effortBusy, effortError, setEffort, runModeOf,
     MODE_TIPS, modeTip, shownModes, modeError, modeBusy, setMode, accountError, accountBusy, setAccount, nativeTab, nativeHas, nativeWhy, nativeDecision, nativeOptionLabel,
     nativePick, nativePickEfforts, nativePickReady, nativePickModel, nativePickDone, nativePreferred,
     composerHint: touch ? '输入消息…' : 'Enter 发送，Shift+Enter 换行，/ 输入指令',
