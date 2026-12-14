@@ -27,11 +27,9 @@
 .fresh-clouds > i:nth-child(1) { --c: color-mix(in srgb, var(--me-strong) 15%, white); }
 .fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 12%, white); }
 .fresh-clouds > i:nth-child(3) { --c: color-mix(in srgb, var(--me) 70%, white); }
-@media (prefers-color-scheme: dark) {
-  .fresh-clouds > i:nth-child(1) { --c: color-mix(in srgb, var(--me-strong) 26%, transparent); }
-  .fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 20%, transparent); }
-  .fresh-clouds > i:nth-child(3) { --c: var(--me); }
-}
+:where([data-appearance="dark"]) .fresh-clouds > i:nth-child(1) { --c: color-mix(in srgb, var(--me-strong) 26%, transparent); }
+:where([data-appearance="dark"]) .fresh-clouds > i:nth-child(2) { --c: color-mix(in srgb, var(--me-strong) 20%, transparent); }
+:where([data-appearance="dark"]) .fresh-clouds > i:nth-child(3) { --c: var(--me); }
 .fresh-clouds { --cx: 50%; --cy: 50%;   /* 对话区左右内边距一样（.logwrap .log），正文正中就是区域正中 */
                 position: absolute; inset: 0; overflow: hidden; pointer-events: none; transition: opacity 0.4s linear; }
 .fresh-clouds.gone { opacity: 0; }

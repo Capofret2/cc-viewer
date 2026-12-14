@@ -6,8 +6,53 @@
   <!-- interactive-widget：手机输入法弹出时，让页面跟着缩，而不是把顶部顶出屏幕 -->
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <!-- 手机状态栏的颜色：和页面底色一样，状态栏和上看板头顶那一小条连成一片 -->
-  <meta name="theme-color" content="#faf9f9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#faf9f9">
+  <script>
+  // 在启动样式和 Vue 之前决定明暗（跟随系统 / 浅色 / 深色），避免首屏闪烁；不替换浏览器的 matchMedia
+  window.ccAppearance = (function () {
+    var key = 'cc-appearance';
+    var system = matchMedia('(prefers-color-scheme: dark)');
+    var root = document.documentElement;
+    var meta = document.querySelector('meta[name="theme-color"]');
+    var scheme = new EventTarget();
+    var normalize = function (v) { return v === 'dark' || v === 'light' ? v : 'system'; };
+    var mode = 'system';
+    try { mode = normalize(localStorage.getItem(key)); } catch (e) {}
+    function sync() {
+      var color = mode === 'system' ? (system.matches ? 'dark' : 'light') : mode;
+      if (root.dataset.appearance === color) return;
+      root.dataset.appearance = color;
+      root.style.colorScheme = color;
+      scheme.matches = color === 'dark';
+      if (meta) meta.content = scheme.matches ? '#17181b' : '#faf9f9';
+      var links = document.querySelectorAll('link[data-highlight]');
+      for (var i = 0; i < links.length; i++)
+        links[i].media = links[i].dataset.highlight === color ? 'all' : 'not all';
+      scheme.dispatchEvent(new Event('change'));
+    }
+    function choose(value) {
+      mode = normalize(value);
+      sync();
+      scheme.dispatchEvent(new Event('preference'));
+    }
+    sync();
+    system.addEventListener('change', sync);
+    window.addEventListener('storage', function (e) {
+      if ((e.key === key || e.key === null) && e.storageArea === localStorage) choose(e.newValue);
+    });
+    return {
+      scheme: scheme,
+      get mode() { return mode; },
+      set: function (value) {
+        choose(value);
+        try {
+          if (mode === 'system') localStorage.removeItem(key);
+          else localStorage.setItem(key, mode);
+        } catch (e) {} // 禁用本机存储时仅当前页有效
+      }
+    };
+  })();
+  </script>
   <title>会话查看器</title>
   <!-- 装到桌面（PWA）：浏览器菜单里「安装」后单独一个窗口、没有地址栏。公网入口前面有网页密码，
        取 manifest 默认不带凭据会被拦，所以写 use-credentials；图标由 make_icons.py 画（小小蓝白拿放大镜，裁成圆形），浏览器标签页上也用它 -->
@@ -52,20 +97,17 @@
     #boot .boot-slow[hidden], #boot .boot-slow button[hidden] { display: none; }
     #boot .boot-slow button { font: inherit; font-size: 12px; color: #fff; background: var(--boot-c); border: 0; border-radius: 6px; padding: 4px 14px; }
     #boot .boot-slow button + button { color: #1f2328; background: #e3e5e8; }
-    @media (prefers-color-scheme: dark) {
-      #boot { background: #17181b; color: #e6e6e6; }
-      #boot .boot-bar { background: #33363c; }
-      #boot { --boot-c: #6bbd89; }
-      :root[data-theme="blue"] #boot { --boot-c: #6bb0e8; }  :root[data-theme="purple"] #boot { --boot-c: #a98ae8; }
-      :root[data-theme="pink"] #boot { --boot-c: #e88ab5; }  :root[data-theme="teal"] #boot { --boot-c: #5fc8c2; }
-      :root[data-theme="amber"] #boot { --boot-c: #e79a63; }
-      #boot .boot-err button { color: #17181b; }
-      #boot .boot-row, #boot .boot-file { color: #9aa0a8; }
-      #boot .boot-err { color: #ef6b5f; }
-      #boot .boot-slow button { color: #17181b; }
-      #boot .boot-slow button + button { color: #e6e6e6; background: #33363c; }
-      #boot .boot-bar::after { background: linear-gradient(90deg, transparent, rgb(255 255 255 / .18), transparent); }
-    }
+    :where([data-appearance="dark"]) #boot { background: #17181b; color: #e6e6e6; --boot-c: #6bbd89; }
+    :where([data-appearance="dark"]) #boot .boot-bar { background: #33363c; }
+    :root:where([data-appearance="dark"])[data-theme="blue"] #boot { --boot-c: #6bb0e8; }  :root:where([data-appearance="dark"])[data-theme="purple"] #boot { --boot-c: #a98ae8; }
+    :root:where([data-appearance="dark"])[data-theme="pink"] #boot { --boot-c: #e88ab5; }  :root:where([data-appearance="dark"])[data-theme="teal"] #boot { --boot-c: #5fc8c2; }
+    :root:where([data-appearance="dark"])[data-theme="amber"] #boot { --boot-c: #e79a63; }
+    :where([data-appearance="dark"]) #boot .boot-err button { color: #17181b; }
+    :where([data-appearance="dark"]) #boot .boot-row, :where([data-appearance="dark"]) #boot .boot-file { color: #9aa0a8; }
+    :where([data-appearance="dark"]) #boot .boot-err { color: #ef6b5f; }
+    :where([data-appearance="dark"]) #boot .boot-slow button { color: #17181b; }
+    :where([data-appearance="dark"]) #boot .boot-slow button + button { color: #e6e6e6; background: #33363c; }
+    :where([data-appearance="dark"]) #boot .boot-bar::after { background: linear-gradient(90deg, transparent, rgb(255 255 255 / .18), transparent); }
     @media (prefers-reduced-motion: reduce) { #boot .boot-bar::after { animation: none; } }
   </style>
   <script>
@@ -75,9 +117,9 @@
   (function () {
     // 顺序就是原来 head 里的顺序：样式表按它层叠，库脚本按它执行（async = false），点击诊断排在 app.js 前面，监听先挂上；开源版里它是空脚本
     var CSS = [
-      ['vendor/github.min.css', '(prefers-color-scheme: light)'], ['vendor/github-dark.min.css', '(prefers-color-scheme: dark)'],
-      'vendor/katex.min.css', 'css/01-core-theme-vars.css?v=2',
-      'css/02-accounts-round-quota-owner.css?v=3', 'css/03-core-layout-theme.css?v=2',
+      ['vendor/github.min.css', 'light'], ['vendor/github-dark.min.css', 'dark'],
+      'vendor/katex.min.css', 'css/01-core-theme-vars.css?v=3',
+      'css/02-accounts-round-quota-owner.css?v=4', 'css/03-core-layout-theme.css?v=3',
       'css/04-core-tabs.css?v=2', 'css/05-core-board-controls.css?v=2',
       'css/06-accounts-account-marks.css?v=2', 'css/07-remote-scope-workdev.css?v=2',
       'css/08-accounts-reserve-prices.css?v=2', 'css/09-remote-devices.css?v=2',
@@ -92,7 +134,7 @@
       'css/26-core-tool-cards.css?v=2', 'css/27-core-ask-cards-diagrams.css?v=5',
       'css/28-core-system-notes-attachments.css?v=2', 'css/29-core-find.css?v=2',
       'css/30-core-dial-paging.css?v=2', 'css/31-family-all-sessions.css?v=2',
-      'css/32-widgets-session-tags.css?v=2', 'css/33-convo-new-session.css?v=2',
+      'css/32-widgets-session-tags.css?v=3', 'css/33-convo-new-session.css?v=3',
       'css/34-accounts-new-session-accounts.css?v=2', 'css/35-core-mobile.css?v=2',
       'css/36-core-top-board.css?v=2', 'css/37-family-fork-pill.css?v=2',
       'css/38-convo-composer-pills.css?v=2', 'css/39-core-chip-row.css?v=4',
@@ -104,7 +146,7 @@
       'css/50-family-card-wall.css?v=2', 'css/51-convo-personas-settings.css?v=2',
       'css/52-core-reply-body.css?v=2', 'css/53-core-board-card-footer.css?v=2',
       'css/54-core-hover-cards-immerse.css?v=2', 'css/55-tools-todos.css?v=2',
-      'css/56-tools-review-board.css?v=2', 'css/57-family-group-chat.css?v=2',
+      'css/56-tools-review-board.css?v=2', 'css/57-family-group-chat.css?v=3',
       'css/58-ledger-balance-screen-time.css?v=3', 'css/59-convo-context-manage.css?v=2',
       'css/60-accounts-price-tags.css?v=1', 'css/60-core-latency.css?v=6',
       'css/61-tools-eat.css?v=6', 'css/62-accounts-selfadd.css?v=3',
@@ -114,7 +156,7 @@
       'vendor/purify.min.js', 'vendor/highlight.min.js', 'vendor/diff.min.js',
       'js/tap-diag.js?v=1',
     ];
-    var APP = 'js/app.js?v=10';
+    var APP = 'js/app.js?v=11';
     // app.js 静态 import 到的全部模块：一开始就一起取，不等 app.js 到了再一层层发现
     var MODS = [
       'util.js', 'flow.js', 'item-row.js', 'isle.js', 'glyph.js', 'tabs.js',
@@ -145,7 +187,10 @@
     CSS.forEach(function (c) {
       var l = document.createElement('link'), u = Array.isArray(c) ? c[0] : c;
       l.rel = 'stylesheet'; l.href = u;
-      if (Array.isArray(c)) l.media = c[1];
+      if (Array.isArray(c)) {
+        l.dataset.highlight = c[1];
+        l.media = document.documentElement.dataset.appearance === c[1] ? 'all' : 'not all';
+      }
       track(u, l, true); head.appendChild(l);
     });
     LIB.forEach(function (u) {
@@ -1052,6 +1097,10 @@
           <label class="switch">
             <input type="checkbox" v-model="perf.noSkip"><i></i>屏幕外不跳过渲染
           </label>
+          <div class="set-pick"><span>外观</span>
+            <ui-select aria-label="外观" :model-value="appearance" @change="setAppearance"
+                       :options="[{value:'system',label:'跟随系统'},{value:'light',label:'浅色'},{value:'dark',label:'深色'}]"></ui-select>
+          </div>
           <!-- 主题色永远排在设置卡片的最后一组：以后新增的本地偏好都加在它前面，全局设置加在最上面那组里 -->
           <div class="dd-title">主题色</div>
           <!-- 开着二次元风格界面时是一排按各自主题换好色的小小蓝白，选中的会动、一直举点赞牌（xxlb.js 的 XxlbThemes）；关着是原来的圆点 -->

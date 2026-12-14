@@ -13,15 +13,13 @@
   /* 简洁模式的实心浅底（代替细框线）：正文色压得很淡、半透明，白底灰底上都看得出一块，深色模式下自动变成浅一点的那块；-hi 是指上去的 */
   --fill: color-mix(in srgb, var(--text) 5.5%, transparent); --fill-hi: color-mix(in srgb, var(--text) 9.5%, transparent);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17181b; --panel: #1f2125; --text: #e6e6e6; --muted: #9aa0a8; --line: #33363c;
-    --me: #24473a; --ai: #25272c; --add: #1f3a28; --del: #45252a; --code: #2a2d33;
-    --me-strong: #6bbd89;
-    --paid: #ec7b6e;
-    --float-shadow: 0 6px 14px -8px rgb(0 0 0 / 0.7);
-    --tint-ok: #1e3428; --tint-err: #3b2426; --tint-wait: #37301f;
-    --warn-y: #e3be3c; --warn-o: #f58a3c; --warn-r: #ef6b5f;
-    --reserved: #6ea6ec;
-  }
+:root:where([data-appearance="dark"]) {
+  --bg: #17181b; --panel: #1f2125; --text: #e6e6e6; --muted: #9aa0a8; --line: #33363c;
+  --me: #24473a; --ai: #25272c; --add: #1f3a28; --del: #45252a; --code: #2a2d33;
+  --me-strong: #6bbd89;
+  --paid: #ec7b6e;
+  --float-shadow: 0 6px 14px -8px rgb(0 0 0 / 0.7);
+  --tint-ok: #1e3428; --tint-err: #3b2426; --tint-wait: #37301f;
+  --warn-y: #e3be3c; --warn-o: #f58a3c; --warn-r: #ef6b5f;
+  --reserved: #6ea6ec;
 }

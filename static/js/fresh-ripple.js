@@ -29,7 +29,7 @@ export const FreshRipple = {
   setup() {
     const el = ref(null);
     let ctx, list = [], W = 0, H = 0, start = 0, raf = 0, ro = null, mo = null;
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
+    const scheme = window.ccAppearance ? window.ccAppearance.scheme : matchMedia("(prefers-color-scheme: dark)");
     const still = matchMedia("(prefers-reduced-motion: reduce)");
     const clouds = () => [...el.value.parentElement.querySelectorAll(":scope > i")];
 

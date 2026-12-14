@@ -41,13 +41,11 @@ button.danger:hover { border-color: var(--err); color: var(--err); }
 :root[data-theme="pink"]   { --me: #f9dde8; --me-strong: #c2497f; --paid: #2f9a5a; }
 :root[data-theme="teal"]   { --me: #d5f0ef; --me-strong: #22857f; --paid: #c9453b; }
 :root[data-theme="amber"]  { --me: #fae4d3; --me-strong: #b8672c; --paid: #2c72b8; }
-@media (prefers-color-scheme: dark) {
-  :root[data-theme="blue"]   { --me: #1e3a52; --me-strong: #6bb0e8; --paid: #e8a063; }
-  :root[data-theme="purple"] { --me: #33294d; --me-strong: #a98ae8; --paid: #d8bf5a; }
-  :root[data-theme="pink"]   { --me: #4a2233; --me-strong: #e88ab5; --paid: #6bc48c; }
-  :root[data-theme="teal"]   { --me: #1d3d3c; --me-strong: #5fc8c2; --paid: #ec7b6e; }
-  :root[data-theme="amber"]  { --me: #4a2f1e; --me-strong: #e79a63; --paid: #6aa8e8; }
-}
+:root:where([data-appearance="dark"])[data-theme="blue"]   { --me: #1e3a52; --me-strong: #6bb0e8; --paid: #e8a063; }
+:root:where([data-appearance="dark"])[data-theme="purple"] { --me: #33294d; --me-strong: #a98ae8; --paid: #d8bf5a; }
+:root:where([data-appearance="dark"])[data-theme="pink"]   { --me: #4a2233; --me-strong: #e88ab5; --paid: #6bc48c; }
+:root:where([data-appearance="dark"])[data-theme="teal"]   { --me: #1d3d3c; --me-strong: #5fc8c2; --paid: #ec7b6e; }
+:root:where([data-appearance="dark"])[data-theme="amber"]  { --me: #4a2f1e; --me-strong: #e79a63; --paid: #6aa8e8; }
 /* 拖选文字的高亮跟着主题色走。用半透明的深色版，不用 --me：用户的气泡底色就是 --me，选中了会看不出来；
    半透明叠在白底、气泡底、深色模式上都看得出一块，字色不动 */
 ::selection { background: color-mix(in srgb, var(--me-strong) 32%, transparent); }

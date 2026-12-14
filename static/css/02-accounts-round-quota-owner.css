@@ -41,9 +41,7 @@
 .round-pop-leave-active .round-panel { transition: transform .18s ease; }
 .round-mask.round-pop-enter-from, .round-mask.round-pop-leave-to { opacity: 0; }
 .round-pop-leave-to .round-panel { transform: scale(.96) translateY(8px); }
-@media (prefers-color-scheme: dark) {
-  .round-panel { --round-selected: #3987e5; --round-left: #199e70; --round-used: #77818e; }
-}
+:where([data-appearance="dark"]) .round-panel { --round-selected: #3987e5; --round-left: #199e70; --round-used: #77818e; }
 @media (forced-colors: active) {
   .round-slice { fill: Canvas; stroke: CanvasText; }
   .round-slice.on { fill: Highlight; }
