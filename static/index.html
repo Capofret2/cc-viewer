@@ -114,7 +114,7 @@
       'vendor/purify.min.js', 'vendor/highlight.min.js', 'vendor/diff.min.js',
       'js/tap-diag.js?v=1',
     ];
-    var APP = 'js/app.js?v=10';
+    var APP = 'js/app.js?v=11';
     // app.js 静态 import 到的全部模块：一开始就一起取，不等 app.js 到了再一层层发现
     var MODS = [
       'util.js', 'flow.js', 'item-row.js', 'isle.js', 'glyph.js', 'tabs.js',
@@ -1016,6 +1016,11 @@
           <p v-if="!readonly && globalSettings.error" class="error global-note">{{ globalSettings.error }}</p>
           <div class="dd-group">本机偏好<small>仅本设备</small></div>
           <div class="dd-title">显示</div>
+          <!-- 桌面宠物看板娘（xxlb.js 的 usePet / mascot-pet.js）：仅启用 Live2D 看板娘时出现，关闭后仍可随时在此重新开启 -->
+          <label v-if="pet.available" class="switch">
+            <input type="checkbox" v-model="pet.enabled"><i></i>桌面宠物看板娘
+          </label>
+          <p v-if="pet.available" class="global-note">在页面角落常驻 Live2D 桌宠与快捷控制台；新会话页开着二次元界面时自动避让。</p>
           <!-- 全屏：收起手机顶上的时间电量栏（app.js 的 setFull），开着时退出全屏后点一下页面就回去；浏览器不支持就不出 -->
           <label v-if="canFull" class="switch full-switch">
             <input type="checkbox" :checked="full" @change="setFull($event.target.checked)"><i></i>全屏

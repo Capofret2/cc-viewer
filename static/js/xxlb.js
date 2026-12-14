@@ -361,3 +361,27 @@ export const XxlbCredit = {
     href="https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html"
     target="_blank" rel="noopener">Live2D 专有软件许可</a>使用</p>`,
 };
+
+// 桌面宠物看板娘（mascot-pet.js）：仅在看板娘可用（!broken）时按需动态加载，
+// 复用共用的离屏 PIXI 渲染器、单 WebGL 上下文与主题换色滤镜；未启用或加载失败时保持静默。
+export function usePet(host) {
+  let initialOn = true;
+  try { initialOn = JSON.parse(localStorage.getItem('cc.mascot.v1.on')) !== false; } catch {}
+  const state = Vue.reactive({ enabled: initialOn, available: false, ready: false, avoiding: false, done: null });
+  watch(broken, (off, _, cleanup) => {
+    state.available = !off;
+    if (off) { state.ready = false; state.avoiding = false; state.done = null; return; }
+    const ctrl = new AbortController();
+    cleanup(() => ctrl.abort());
+    import('./mascot-pet.js').then(m => {
+      if (!ctrl.signal.aborted) {
+        return m.mount({ MODEL, loadLibs, drawTo, newRecolor, applyRecolor, watchTheme, themeRecolor }, host, state, ctrl.signal);
+      }
+    }).catch(() => {
+      ctrl.abort();
+      state.ready = false;
+      state.available = false;
+    });
+  }, { immediate: true });
+  return state;
+}

@@ -22,7 +22,7 @@ import { useSearch } from './search.js';
 import { TagPicker } from './tag-picker.js';
 import { FreshRipple } from './fresh-ripple.js';
 import { UiSelect } from './ui-select.js';
-import { XxlbLive2d, XxlbCredit, XxlbThemes } from './xxlb.js';
+import { usePet, XxlbLive2d, XxlbCredit, XxlbThemes } from './xxlb.js';
 import { AcctTag, acctNumWidth, siteNames } from './acct-tag.js';
 import { vPriceTags } from './acct-ptags.js';
 import { PALETTE, autoColor, tagStyle, tagHue } from './tag-color.js';
@@ -141,7 +141,7 @@ createApp({
             loadEarlier, loadLater, loadHead, loadTail, trim, stepTab, ensureLoaded, newFresh, promote, pushQuiet, pushEvery, pushLost,
             retrySync, syncState, pendingText, retryQun, takeBirth } = useTabs({ show, onSettings: () => sessions.loadSettings(),
                                     // 侧边栏随推送下发（server.side_feed_tick）：消息交给 sessions.js，下发着没有由它决定停不停轮询
-                                    onSide: msg => (msg.done ? notify.onDone(msg.done) : sessions.onSide(msg)), onSideFeed: on => { sessions.sideFeed.value = on; },
+                                    onSide: msg => (msg.done ? (notify.onDone(msg.done), pet.done?.(msg.done)) : sessions.onSide(msg)), onSideFeed: on => { sessions.sideFeed.value = on; },
                                     // 推送断过又连上（多半是服务器重启）：侧边栏开着就马上重取第一页，不等下一个 30 秒
                                     onResume: () => sessions.sideOpen.value && !document.hidden && sessions.loadRecent({ flip: true }) });   // 标签页栏一直开着，不用 single
     // 屏幕时间实测（screen-clock.js）：后端有这个功能、登录了才开始记
@@ -934,6 +934,8 @@ createApp({
                                    rememberPersona: personas.rememberPersona, confirmPersona: personas.confirmPersona,
                                    // 新会话发话时交界面上显示的模型（modelOf 在下面定义，发话时才调，那时早就有了）
                                    shownModel: tab => modelOf(tab).model });
+    // 桌面宠物看板娘（xxlb.js 的 usePet / mascot-pet.js）：仅启用 Live2D 看板娘时按需加载
+    const pet = usePet({ tabs, sessions, select, openSid, active, current, theme, themes: THEMES });
     // 完工提醒（notify.js）：别的会话一轮做完了，页面在前台时左上角药丸提醒，在后台时弹系统通知（Chrome、火狐经网页推送；安卓壳自己弹）
     const notify = useNotify({ current, family: sessions.family, sideStates: sessions.sideStates, pushKey: sessions.notifyKey, openSid });
     // 端到端卡顿指示：纯前端定时探测现有轻量接口，刷新页面即可生效。
@@ -2197,7 +2199,7 @@ createApp({
       // 账号表里热名额展开的会话：点了收起账号面板、打开那个会话（quota.js 的 hotLine）
       openHotSid: sid => { closeAcctDrawer(); sessions.openDd.value = ''; openSid(sid); },
       show, filterLabels, follow, mdUser, canFull, full, setFull, perf, KEEP_CHOICES, THEMES, theme,
-      ...minimap, ...chat, ...sendFix, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...selfAdd, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review, ...notify,
+      pet, ...minimap, ...chat, ...sendFix, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...selfAdd, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review, ...notify,
       // 侧边栏里挑会话、开新会话、去搜索都先调它：待办页、吃什么页开着就收起（挑的正是眼下这个会话时 active 不变，上面那个 watch 接不到）
       sideDone: () => { closePages(); sessions.sideDone(); }, closePages, overPage,
       // 待办页、吃什么页互相顶替：开一个就收起另一个
