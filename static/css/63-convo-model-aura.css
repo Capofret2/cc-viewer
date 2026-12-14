@@ -1,0 +1,173 @@
+/* 模型品牌签名与输入区流光氛围（chat.js 的 auraOf / orbit，可在设置页「模型流光与氛围」独立关闭） */
+
+[data-aura="claude"], [data-sign="claude"]     { --a1: #D97757; --a2: #E8A87C; --ink: #a14629; --solid: #c56343; }
+[data-aura="gpt"], [data-sign="gpt"]           { --a1: #18181B; --a2: #71717A; --ink: var(--a1); --solid: var(--a1); }
+[data-aura="gemini"], [data-sign="gemini"]     { --a1: #4285F4; --a2: #34A853; --ink: #2364c7; --solid: #3071dd; }
+[data-aura="deepseek"], [data-sign="deepseek"] { --a1: #4D6BFE; --a2: #38BDF8; --ink: #254ae5; --solid: #315bf5; }
+[data-aura="cn"], [data-sign="cn"],
+[data-aura="default"], [data-sign="default"]   { --a1: #627da8; --a2: #93aec9; --ink: #405a85; --solid: #506d98; }
+
+form.composer[data-aura]          { --wash: 6%; --rim: 30%; --halo: 13%; --shine: 12%; }
+form.composer[data-aura="gpt"]    { --ice: 10%; --prism: 9%; --jade: 5%; --silver: 30%; }
+form.composer[data-aura="deepseek"] { --wash: 8.4%; --rim: 42%; --halo: 18%; --frost: 9%; }
+
+/* 深色适配：默认跟随系统深色，若页面存在独立明暗属性（data-appearance）则优先尊重它 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance="light"]) :is([data-aura="gpt"], [data-sign="gpt"]) { --a1: #F4F4F5; --a2: #A1A1AA; --ink: var(--a1); --solid: var(--a1); --on: #18181B; }
+  :root:not([data-appearance="light"]) [data-aura]:not([data-aura="gpt"])         { --ink: color-mix(in srgb, var(--a1) 50%, white); }
+  :root:not([data-appearance="light"]) form.composer[data-aura]                   { --wash: 10%; --rim: 42%; --halo: 19%; --shine: 17%; }
+  :root:not([data-appearance="light"]) form.composer[data-aura="gpt"]             { --ice: 14%; --prism: 14%; --jade: 7%; --silver: 42%; }
+  :root:not([data-appearance="light"]) form.composer[data-aura="deepseek"]        { --wash: 14%; --rim: 59%; --halo: 27%; --frost: 14%; }
+}
+:root[data-appearance="dark"] :is([data-aura="gpt"], [data-sign="gpt"]) { --a1: #F4F4F5; --a2: #A1A1AA; --ink: var(--a1); --solid: var(--a1); --on: #18181B; }
+:root[data-appearance="dark"] [data-aura]:not([data-aura="gpt"])        { --ink: color-mix(in srgb, var(--a1) 50%, white); }
+:root[data-appearance="dark"] form.composer[data-aura]                  { --wash: 10%; --rim: 42%; --halo: 19%; --shine: 17%; }
+:root[data-appearance="dark"] form.composer[data-aura="gpt"]            { --ice: 14%; --prism: 14%; --jade: 7%; --silver: 42%; }
+:root[data-appearance="dark"] form.composer[data-aura="deepseek"]       { --wash: 14%; --rim: 59%; --halo: 27%; --frost: 14%; }
+
+form.composer[data-aura]::before {
+  background-image:
+    radial-gradient(ellipse 45% 210% at 0% 100%, color-mix(in srgb, var(--a1) var(--wash), transparent), transparent),
+    radial-gradient(ellipse 42% 220% at 100% 0%, color-mix(in srgb, var(--a2) var(--wash), transparent), transparent);
+  box-shadow:
+    -8px 5px 22px -11px color-mix(in srgb, var(--a1) var(--halo), transparent),
+    8px 5px 22px -11px color-mix(in srgb, var(--a2) var(--halo), transparent);
+}
+form.composer[data-aura]:focus-within::before {
+  border-color: color-mix(in srgb, var(--a1) var(--rim), transparent);
+}
+
+/* 新会话页（46-convo-new-session-wide）叠有主题色阴影，开启流光时改用模型品牌阴影并允许外缘光带溢出 */
+.log.fresh-tab:not(.fresh-gone) > form.composer[data-aura] {
+  overflow: visible;
+  box-shadow: 0 1px 2px #0000000d, 0 9px 26px -13px color-mix(in srgb, var(--a1) var(--halo), transparent);
+}
+.log.fresh-tab:not(.fresh-gone) > form.composer[data-aura] textarea::placeholder { color: var(--muted); }
+
+/* 模型芯片与浮层提示内的品牌徽标 */
+.model-chip[data-aura] .chip-text { position: relative; padding-inline-start: 19px; }
+.model-chip .chip-text > .signature-mark,
+.ctx-tip > .signature-mark {
+  display: block; flex: none; width: 14px; height: 14px; pointer-events: none;
+  fill: var(--a1); fill-rule: evenodd; stroke: none; overflow: visible;
+}
+.model-chip .chip-text > .signature-mark { position: absolute; left: 0; top: calc(50% - 7px); }
+.signature-mark[data-sign="gemini"] path { stroke-width: .65; stroke: var(--a1); }
+.signature-mark[data-sign="gemini"] path:nth-child(2) { fill: #34A853; stroke: #34A853; }
+.signature-mark[data-sign="gemini"] path:nth-child(3) { fill: #FBBC05; stroke: #FBBC05; }
+.signature-mark[data-sign="gemini"] path:nth-child(4) { fill: #EA4335; stroke: #EA4335; }
+.signature-mark:is([data-sign="gpt"], [data-sign="claude"]) path {
+  stroke: var(--a1); fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.05;
+}
+.signature-mark[data-sign="claude"] path { stroke-width: 2.3; }
+.signature-mark[data-sign="deepseek"] path:first-child { fill: #3764ff; }
+.signature-mark[data-sign="deepseek"] path:nth-child(2) { fill: #72d8ff; }
+.signature-mark[data-sign="deepseek"] path:nth-child(3) { fill: white; }
+.signature-mark[data-sign="deepseek"] path:last-child { fill: var(--a2); }
+.model-chip .chip-text > .signature-mark[data-sign="gpt"],
+.ctx-tip > .signature-mark[data-sign="gpt"] { width: 15px; height: 15px; top: calc(50% - 7.5px); }
+.model-chip .chip-text > .signature-mark[data-sign="deepseek"],
+.ctx-tip > .signature-mark[data-sign="deepseek"] { width: 16px; height: 16px; top: calc(50% - 8px); }
+.model-chip:is([data-aura="gpt"], [data-aura="deepseek"]) .chip-text { padding-inline-start: 21px; }
+
+/* GPT 棱镜冷光层 */
+form.composer[data-aura="gpt"]::before {
+  background-image:
+    radial-gradient(ellipse 40% 185% at 0 90%, color-mix(in srgb, #38bdf8 var(--ice), transparent), transparent),
+    radial-gradient(ellipse 31% 155% at 25% -24%, color-mix(in srgb, #10a37f var(--jade), transparent), transparent),
+    radial-gradient(ellipse 38% 220% at 97% 5%, color-mix(in srgb, #a78bfa var(--prism), transparent), transparent),
+    linear-gradient(115deg, #e2e8f00c, transparent 48%, #e2e8f009);
+  box-shadow: -12px 6px 25px -13px #38bdf82a, 12px 6px 25px -13px #a78bfa30, inset 0 1px #f8ffff15;
+}
+form.composer[data-aura="gpt"]:focus-within::before {
+  border-color: color-mix(in srgb, #94a3b8 var(--silver), transparent);
+  border-left-color: #58bbd880;
+  border-right-color: #ae9cde90;
+  box-shadow: -11px 3px 19px -11px #38bdf83a, 11px 3px 20px -11px #a78bfa44, inset 0 1px #e2e8f026;
+}
+
+/* DeepSeek 靛蓝深海层 */
+form.composer[data-aura="deepseek"]::before {
+  background-image:
+    radial-gradient(ellipse 47% 235% at 0 86%, color-mix(in srgb, #4d6bfe var(--wash), transparent), transparent),
+    radial-gradient(ellipse 41% 220% at 100% 0, color-mix(in srgb, #38bdf8 var(--frost), transparent), transparent),
+    radial-gradient(ellipse 21% 90% at 89% 110%, #4d6bfe11, transparent);
+  box-shadow:
+    -9px 5px 21px -10px color-mix(in srgb, #4d6bfe var(--halo), transparent),
+    9px 5px 21px -10px color-mix(in srgb, #38bdf8 var(--halo), transparent),
+    inset 0 1px #ceefff26;
+}
+form.composer[data-aura="deepseek"]:focus-within::before {
+  border-right-color: #38bdf8aa;
+  border-bottom-color: #458cff75;
+}
+form.composer[data-aura="deepseek"] .icon-btn.send:is(:enabled, :disabled) {
+  background: linear-gradient(135deg, #38bdf8 0%, #447dff 44%, #3954ec 100%);
+  color: white;
+  box-shadow: 0 3px 11px -2px #286bf66b, inset 0 1px 1px #caeeff66;
+}
+form.composer[data-aura="deepseek"] .send:disabled { opacity: .86; }
+
+/* 发送与中断按钮随当前模型色呼应 */
+form.composer[data-aura] .send:disabled,
+form.composer[data-aura] .stop:not(.force) {
+  background: color-mix(in srgb, var(--a1) var(--shine), var(--panel));
+  color: var(--ink);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a1) 10%, transparent);
+}
+form.composer[data-aura] .send:not(:disabled) {
+  background: var(--solid);
+  color: var(--on, #fff);
+  box-shadow: 0 3px 10px -3px color-mix(in srgb, var(--a1) 48%, transparent);
+}
+form.composer[data-aura="gemini"] .send:is(:disabled, :enabled),
+form.composer[data-aura="gemini"] .stop:not(.force) {
+  color: var(--ink);
+  border: 1px solid transparent;
+  box-shadow: 0 1px 6px #4285f41c;
+  background:
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    conic-gradient(from 220deg, #4285f472, #34a85370, #fbbc0585, #ea433562, #4285f472) border-box;
+}
+form.composer[data-aura="gemini"] .send:enabled {
+  background:
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    conic-gradient(from 220deg, #4285f4, #34a853, #fbbc05, #ea4335, #4285f4) border-box;
+  box-shadow: 0 2px 9px #4285f443;
+}
+form.composer[data-aura="gpt"] .send:disabled {
+  background: var(--solid);
+  color: var(--on, #fff);
+  opacity: .76;
+}
+form.composer[data-aura="claude"] .send:disabled {
+  background: linear-gradient(150deg, #E8A87C, #D97757);
+  color: #421f15;
+  box-shadow: 0 2px 7px #d9775730;
+}
+form.composer[data-aura] .stop:not(.force):hover {
+  background-color: color-mix(in srgb, var(--a1) 23%, var(--panel));
+}
+/* 运行中保留真正的中断按钮，输入内容可插话时再恢复发送按钮 */
+form.composer[data-aura] .composer-btns:has(.stop:not(.btn-pop-leave-active)) .send:disabled { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  form.composer[data-aura] :is(.send, .stop):enabled {
+    transition: scale 150ms cubic-bezier(.25, 1.55, .45, 1), background-color 150ms ease, opacity 180ms ease, transform 180ms ease;
+  }
+  form.composer[data-aura] :is(.send, .stop):enabled:active { scale: .94; transition-timing-function: ease-out; }
+  .model-chip .signature-mark[data-live] { animation: signature-breathe 3.6s ease-in-out infinite; }
+  .model-chip .signature-mark[data-live][data-sign="claude"] { animation: signature-turn 14.4s linear infinite; }
+  .model-chip .signature-mark[data-live][data-sign="gemini"] { animation: signature-glint 7.2s ease-in-out infinite; }
+}
+@keyframes signature-turn { to { transform: rotate(360deg); } }
+@keyframes signature-breathe { 50% { opacity: .68; transform: scale(.91); } }
+@keyframes signature-glint {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(32deg) scale(.91); opacity: .72; }
+}
+@media (prefers-reduced-motion: reduce) {
+  form.composer[data-aura] :is(.send, .stop) { transition: none; }
+  .ctx-tip > .signature-mark { display: none; }
+}

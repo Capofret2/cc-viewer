@@ -53,9 +53,13 @@ export const api = async (url, { method = 'GET', body, signal } = {}) => {
   if (res.status === 401 && /^basic/i.test(res.headers.get('WWW-Authenticate') || '')) authOk = false;
   let data;
   try { data = await res.json(); } catch {
-    throw Object.assign(new Error(`服务器返回异常（${res.status} ${res.statusText}）`), { status: res.status });
+    const msg = res.status === 413 ? '请求内容过大，超出服务器限制（413）' : `服务器返回异常（${res.status} ${res.statusText}）`;
+    throw Object.assign(new Error(msg), { status: res.status });
   }
-  if (!res.ok) throw Object.assign(new Error(data.detail || `${res.status} ${res.statusText}`), { status: res.status });
+  if (!res.ok) {
+    const fallback = res.status === 413 ? '请求内容过大，超出服务器限制（413）' : `${res.status} ${res.statusText}`;
+    throw Object.assign(new Error(data.detail || fallback), { status: res.status });
+  }
   return data;
 };
 
