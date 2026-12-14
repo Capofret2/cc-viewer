@@ -762,6 +762,8 @@ async def no_cache(request, call_next):
         pass
     elif request.url.path.startswith(("/api/eat/img/", "/api/eat/av/")) and request.method == "GET" and response.status_code == 200:
         pass
+    elif request.url.path.startswith("/api/tabs/") and request.url.path.endswith("/file") and "preview" in request.query_params:
+        response.headers["Cache-Control"] = "private, no-store"
     elif "/image/" not in request.url.path:
         response.headers["Cache-Control"] = "no-cache"
     return response
