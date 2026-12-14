@@ -119,6 +119,7 @@ export const ASK_RE = /^ {0,3}(?:`{3,}|~{3,})[ \t]*申请[ \t]*$/m;
 const ASK_CARD = text => `<div class="ask-card"><div class="ask-text">${marked.parse(text)}</div><div class="ask-act"><div class="ask-btns">`
   + '<button type="button" class="ask-yes" data-ask="同意">同意</button><button type="button" class="ask-no" data-ask="不同意">不同意</button>'
   + '</div></div></div>';
+import { markPreview, bindPreview } from './preview.js';
 marked.use({
   renderer: {
     code({ text, lang, raw }) {
@@ -136,7 +137,7 @@ marked.use({
     // 指向服务器上文件的链接是下载按钮（Claude 只在用户要下载时才给，提示词在 chat.py）；点了先问服务器能不能下，见下面的 click
     link({ href, tokens }) {
       const path = localPath(href);
-      return path ? `<a class="file-dl" href="#" data-path="${esc(path)}" title="下载 ${esc(path)}">${this.parser.parseInline(tokens)}</a>` : false;
+      return path ? `<a class="file-dl" href="#" data-path="${esc(path)}" title="下载 ${esc(path)}"${markPreview(path)}>${this.parser.parseInline(tokens)}</a>` : false;
     },
   },
 });
@@ -158,6 +159,7 @@ export async function downloadPath(tid, path) {
     const url = `${fileUrl(tid, path)}&download=1`;
     let res;
     try { res = await fetch(`${url}&check=1`); } catch { throw new Error('无法连接服务器'); }
+    if ([401, 403, 410].includes(res.status)) window.dispatchEvent(new Event('cc-preview-denied'));
     if (!res.ok) throw new Error(await reason(res));
     const { name, size } = await res.json();
     const t = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -267,6 +269,7 @@ const renderMd = (el, { value }) => {
     }
   }
   patch(el, html);
+  bindPreview(el);
   // 外部链接一律在新标签页打开，点了不把查看器本身换掉（DOMPurify 会删掉 target，所以放到消毒之后再加）；
   // 页内锚点和服务器文件的下载链接不动
   for (const a of el.querySelectorAll('a[href]:not(.file-dl)')) {
@@ -355,7 +358,7 @@ function remember(view) {
   if (vizH.size > 300) vizH.delete(vizH.keys().next().value);
 }
 
-const fileUrl = (tid, path) => `/api/tabs/${tid}/file?path=${encodeURIComponent(path)}`;
+export const fileUrl = (tid, path) => `/api/tabs/${tid}/file?path=${encodeURIComponent(path)}`;
 const reason = async res => (await res.json().catch(() => null))?.detail || `${res.status} ${res.statusText}`;
 
 function showFile(img, tid) {

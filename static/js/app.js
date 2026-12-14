@@ -16,7 +16,8 @@ import { ComposerText } from './composer-text.js';
 import { useSessions } from './sessions.js';
 import { useNotify } from './notify.js';
 import { useMenu, ContextMenu } from './menu.js';
-import { ASK_RE, vMd } from './markdown.js';
+import { ASK_RE, vMd, fileUrl } from './markdown.js';
+import { installPreview } from './preview.js';
 import { exportMarkdown } from './export.js';
 import { useSearch } from './search.js';
 import { TagPicker } from './tag-picker.js';
@@ -1998,6 +1999,7 @@ createApp({
     // 这几步以前整页白着或空着。登录页、没有标签页、新会话页、打开出错（页面上写着原因）都直接收；
     // 不设自动超时收起：某一步等待较久时在启动画面上提供「先进去」「重新加载」按钮由用户选择
     const bootTabs = ref(false);   // 标签页恢复完了没有（下面 load 那条，成功失败都算完）
+    installPreview({ active, current, people, authGate, readonly, fileUrl });
     watch(authGate, g => g === 'app' && window.__boot?.stage?.('正在取会话内容'), { immediate: true });
     watch(() => {
       if (authGate.value === 'login') return true;

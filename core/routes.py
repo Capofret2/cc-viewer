@@ -512,6 +512,24 @@ async def get_live_state(tid: str, recover: int = 0, me: Who = Depends(who)):
     return {"id": tid, **out}
 
 
+# 只读文件预览允许的纯文本/代码扩展名与大小上限（256 KiB）
+PREVIEW_MAX_BYTES = 256 * 1024
+PREVIEW_EXTS = {
+    ".txt", ".md", ".log", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml",
+    ".py", ".js", ".ts", ".css", ".c", ".h", ".cpp", ".java", ".go", ".rs", ".sh",
+}
+
+
+def _reader_owner(tab, me):
+    """仅对多用户非只读模式下的本人未分享私有会话开放只读预览。"""
+    if config.readonly is not False or not users.MULTI or not me.name or me.stale:
+        return None
+    rec = users.owners.get(tab.sid)  # 不做隐式终端归属回退
+    if not rec or rec.get("owner") != me.name or rec.get("visible") != [] or rec.get("links"):
+        return None
+    return me.name
+
+
 @router.get("/api/tabs/{tid}/items")
 def get_items(tid: str, since: int = 0, gen: str = "", tail: int = 0, start: int = -1, end: int = -1,
               me: Who = Depends(who)):
@@ -529,9 +547,9 @@ def get_items(tid: str, since: int = 0, gen: str = "", tail: int = 0, start: int
         tab.live.records(s)
         if start >= 0:
             stop = len(s.items) if end < 0 else max(start, min(end, len(s.items)))
-            return Json({**tab.brief(), "start": start, "items": s.items[start:stop]})
+            return Json({**tab.brief(), "readerOwner": _reader_owner(tab, me), "start": start, "items": s.items[start:stop]})
         at = since if gen == s.gen else (max(0, len(s.items) - tail) if tail else 0)
-        return Json({**tab.brief(), "start": at, "items": s.items[at:]})
+        return Json({**tab.brief(), "readerOwner": _reader_owner(tab, me), "start": at, "items": s.items[at:]})
 
 
 class PushGap(BaseModel):
@@ -768,11 +786,12 @@ IMAGE_FILES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 
 @router.get("/api/tabs/{tid}/file")
-def get_file(tid: str, path: str, download: bool = False, check: bool = False, me: Who = Depends(who)):
+def get_file(tid: str, path: str, download: bool = False, check: bool = False, me: Who = Depends(who), preview: bool = False):
     """回复和示意图里引用的服务器上的图片（Claude 用脚本画好存成文件的图），相对路径按会话的工作目录算。
     看得到这个会话才给，而且只给图片（按软链接指向的真文件认），不然谁都能借它把服务器上的登录凭据之类下载走。
     文件会被重新画，不让浏览器长存；svg 里能带脚本，单独打开这个地址时不能让它以查看器的身份跑，所以加 sandbox。
-    download=1 是回复里的下载链接和看大图时的保存（见 download_file），check=1 只查能不能下、不回文件内容。"""
+    download=1 是回复里的下载链接和看大图时的保存（见 download_file），check=1 只查能不能下、不回文件内容。
+    preview=1 仅限本人未分享私有会话安全只读预览文本/代码文件，沿用原下载路径边界并限制 256 KiB。"""
     tab = seen_tab(tid, me)
     p = tab_path(tab, path)
     if not p.is_absolute():
@@ -781,6 +800,20 @@ def get_file(tid: str, path: str, download: bool = False, check: bool = False, m
         p = tab_path(tab, cwd) / p
     p = p.resolve()
     media = IMAGE_FILES.get(p.suffix.lower())
+    if preview:
+        owner = _reader_owner(tab, me)
+        if not owner or not download or media or p.suffix.lower() not in PREVIEW_EXTS:
+            raise HTTPException(403, "无法预览")
+        eligible = used_tab(tid, me)
+        if eligible is not tab:
+            raise HTTPException(403, "无法预览")
+        meta = download_file(tab, p, me, True)
+        if meta["size"] > PREVIEW_MAX_BYTES:
+            raise HTTPException(413, "文件过大")
+        result = JSONResponse(meta) if check else download_file(tab, p, me, False)
+        result.headers["X-Reader-Owner"] = quote(owner, safe="")
+        result.headers["Cache-Control"] = "private, no-store"
+        return result
     if download:
         # 图片照看图的规矩给：下载拿到的字节和看图时一模一样，不多露任何东西，再按下载的规矩拦就成了能看不能存。
         # 别的文件照旧要能往会话里发话，范围也照旧

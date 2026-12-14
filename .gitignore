@@ -44,4 +44,5 @@
 !/tools/
 !/private/
 !/ops/
+!/tests/
 __pycache__/

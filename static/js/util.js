@@ -50,6 +50,7 @@ export const api = async (url, { method = 'GET', body, signal } = {}) => {
   } catch {
     throw Object.assign(new Error('无法连接服务器'), { status: 0 });
   }
+  if ([401, 403, 410].includes(res.status)) window.dispatchEvent(new Event('cc-preview-denied'));
   if (res.status === 401 && /^basic/i.test(res.headers.get('WWW-Authenticate') || '')) authOk = false;
   let data;
   try { data = await res.json(); } catch {
