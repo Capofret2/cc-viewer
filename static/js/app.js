@@ -121,6 +121,10 @@ createApp({
     // 工具、系统消息没有开关了：以前关过的存档也一律显示
     const show = persistReactive('show', { tool: true, system: true, attachment: false }, s => ({ ...s, tool: true, system: true }));
     const follow = persistRef('follow', true);
+    // 外观明暗：跟随系统 / 浅色 / 深色（由 index.html 首屏初始化并同步多标签页）
+    const appearance = ref(window.ccAppearance ? window.ccAppearance.mode : 'system');
+    const setAppearance = value => window.ccAppearance?.set(value);
+    window.ccAppearance?.scheme.addEventListener('preference', () => { appearance.value = window.ccAppearance.mode; });
     // 主题色：只换强调色，工具调用的状态色不受影响
     const theme = persistRef('theme', 'green');
     watch(theme, v => { document.documentElement.dataset.theme = v; }, { immediate: true });
@@ -2196,7 +2200,7 @@ createApp({
       dragOn: { touchmovePassive: onTouchMove, touchcancelPassive: onTouchCancel }, peeks, pagerOn, sideDrag, acctDrag, acctDrawerOpen, acctTo, closeAcctDrawer, pickAccount,
       // 账号表里热名额展开的会话：点了收起账号面板、打开那个会话（quota.js 的 hotLine）
       openHotSid: sid => { closeAcctDrawer(); sessions.openDd.value = ''; openSid(sid); },
-      show, filterLabels, follow, mdUser, canFull, full, setFull, perf, KEEP_CHOICES, THEMES, theme,
+      show, filterLabels, follow, mdUser, canFull, full, setFull, perf, KEEP_CHOICES, THEMES, theme, appearance, setAppearance,
       ...minimap, ...chat, ...sendFix, ...sessions, ...finder, ...quota, ...people, ...reserve, ...devices, ...selfAdd, ...personas, ...avatar, ...todos, ...stats, ...latencyMonitor, ...round, accountRound, ...voice, ...review, ...notify,
       // 侧边栏里挑会话、开新会话、去搜索都先调它：待办页、吃什么页开着就收起（挑的正是眼下这个会话时 active 不变，上面那个 watch 接不到）
       sideDone: () => { closePages(); sessions.sideDone(); }, closePages, overPage,

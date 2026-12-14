@@ -6,10 +6,11 @@
 .tag, .tag-opt, .tag-item.hued, .menu-dot {
   --tag-bg: hsl(var(--h, 155) 42% 91%); --tag-fg: hsl(var(--h, 155) 32% 33%); --tag-dot: hsl(var(--h, 155) 40% 62%);
 }
-@media (prefers-color-scheme: dark) {
-  .tag, .tag-opt, .tag-item.hued, .menu-dot {
-    --tag-bg: hsl(var(--h, 155) 20% 25%); --tag-fg: hsl(var(--h, 155) 40% 80%); --tag-dot: hsl(var(--h, 155) 35% 60%);
-  }
+:where([data-appearance="dark"]) .tag,
+:where([data-appearance="dark"]) .tag-opt,
+:where([data-appearance="dark"]) .tag-item.hued,
+:where([data-appearance="dark"]) .menu-dot {
+  --tag-bg: hsl(var(--h, 155) 20% 25%); --tag-fg: hsl(var(--h, 155) 40% 80%); --tag-dot: hsl(var(--h, 155) 35% 60%);
 }
 .tag { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 9px; white-space: nowrap;
        background: var(--tag-bg); color: var(--tag-fg); }

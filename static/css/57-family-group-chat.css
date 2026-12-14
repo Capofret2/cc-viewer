@@ -8,14 +8,12 @@
 .qc-pink   { --qme: #f9dde8; --qstrong: #c2497f; }
 .qc-teal   { --qme: #d5f0ef; --qstrong: #22857f; }
 .qc-amber  { --qme: #fae4d3; --qstrong: #b8672c; }
-@media (prefers-color-scheme: dark) {
-  .qc-green  { --qme: #24473a; --qstrong: #6bbd89; }
-  .qc-blue   { --qme: #1e3a52; --qstrong: #6bb0e8; }
-  .qc-purple { --qme: #33294d; --qstrong: #a98ae8; }
-  .qc-pink   { --qme: #4a2233; --qstrong: #e88ab5; }
-  .qc-teal   { --qme: #1d3d3c; --qstrong: #5fc8c2; }
-  .qc-amber  { --qme: #4a2f1e; --qstrong: #e79a63; }
-}
+:where([data-appearance="dark"]) .qc-green  { --qme: #24473a; --qstrong: #6bbd89; }
+:where([data-appearance="dark"]) .qc-blue   { --qme: #1e3a52; --qstrong: #6bb0e8; }
+:where([data-appearance="dark"]) .qc-purple { --qme: #33294d; --qstrong: #a98ae8; }
+:where([data-appearance="dark"]) .qc-pink   { --qme: #4a2233; --qstrong: #e88ab5; }
+:where([data-appearance="dark"]) .qc-teal   { --qme: #1d3d3c; --qstrong: #5fc8c2; }
+:where([data-appearance="dark"]) .qc-amber  { --qme: #4a2f1e; --qstrong: #e79a63; }
 .log-body > .row.k-qun { animation: qun-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1); }
 @keyframes qun-in { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) { .log-body > .row.k-qun { animation: none; } }

@@ -135,7 +135,7 @@ function watchTheme() {
   themeWatched = true;
   readThemeRecolor();
   new MutationObserver(readThemeRecolor).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readThemeRecolor);
+  (window.ccAppearance ? window.ccAppearance.scheme : matchMedia('(prefers-color-scheme: dark)')).addEventListener('change', readThemeRecolor);
 }
 // 按这套参数设滤镜；没有参数（读不出主题色）就关掉，保持原样
 function applyRecolor(filter, p) {
